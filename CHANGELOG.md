@@ -1,5 +1,37 @@
 # Changelog
 
+## [Unreleased]
+
+Fork of doy/rbw. Fixes and hardening are cherry-picked from
+neumannt/rbw and torreirow/rbw, and the commits say where each came from.
+
+## Fixed
+
+* Rotated refresh tokens are saved, and rbw stops retrying once the
+  server rejects one. Cached entries stay readable when that happens
+  (doy/rbw#378).
+* `rbw add` and `rbw edit` send `encryptedFor`, which Vaultwarden 1.37
+  requires (doy/rbw#385).
+* `rbw edit` now edits the entry as the server has it. It no longer
+  drops passkeys, favorite, reprompt or archive state, and it encrypts
+  with the entry's own item key (doy/rbw#364).
+* `rbw edit` refuses empty piped input.
+* The db is saved atomically.
+* The agent no longer panics when a client disconnects before an error
+  response.
+* Lock and sync timers keep running while the system is suspended.
+* Pinentry uses the agent's own environment until a client connects.
+* The protocol version calculation is fixed.
+
+## Security
+
+* Vault data printed to a terminal can no longer carry escape sequences
+  or bidi overrides.
+* Each `locked::Vec` gets its own page-aligned pages, so dropping one no
+  longer munlocks memory that other secrets share.
+* Dependencies are updated for advisories in rustls, rustls-webpki,
+  bytes, quick-xml, anyhow, rand, rustix and tokio.
+
 ## [1.15.0] - 2025-12-31
 
 ## Added
