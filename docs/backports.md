@@ -11,6 +11,10 @@ twice or silently dropped. Policy: [ADR 0001](adr/0001-fork-policy.md).
 - **Pri:** P0 security, P1 dependencies or correctness against the official
   Bitwarden cloud, P2 useful feature, P3 nice to have.
 
+When a row from a new upstream is first taken or ported, add its author to
+the "Backports from" line of `rbw --version` (`LONG_VERSION` in
+`src/bin/rbw/main.rs`).
+
 Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 
 ## Taken or ported

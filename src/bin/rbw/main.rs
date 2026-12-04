@@ -19,8 +19,22 @@ struct FindArgs {
     ignorecase: bool,
 }
 
+// names only: no emails in every terminal. Add an upstream's author to
+// "Backports from" when its first row is taken or ported (docs/backports.md).
+const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\n🔗 ",
+    env!("CARGO_PKG_REPOSITORY"),
+    "\n👥 Authors: Jesse Luehrs, Dmytro Horkhover",
+    "\n🍒 Backports from: Thomas Neumann, Philipp Schmitt",
+);
+
 #[derive(Debug, clap::Parser)]
-#[command(version, about = "Unofficial Bitwarden CLI")]
+#[command(
+    version,
+    long_version = LONG_VERSION,
+    about = "Unofficial Bitwarden CLI"
+)]
 enum Opt {
     #[command(about = "Get or set configuration options")]
     Config {
@@ -315,7 +329,17 @@ impl Config {
 }
 
 fn main() {
-    let opt = Opt::parse();
+    let opt = Opt::try_parse().unwrap_or_else(|e| {
+        // clap always starts with the bare name, so add the lock here; only
+        // the multi-line --version gets it, -V stays plain for scripts
+        if e.kind() == clap::error::ErrorKind::DisplayVersion
+            && e.to_string().lines().count() > 1
+        {
+            print!("🔐 {e}");
+            std::process::exit(0);
+        }
+        e.exit()
+    });
 
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info"),
