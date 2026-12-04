@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 🔒 Security
+
+* 🐚 Bash completion no longer runs shell code hidden in vault entry names.
+  Before, pressing Tab after `rbw get` could run a command if an entry was
+  named like `$(...)`. Names are now inserted as one quoted word.
+
 ## [1.17.1] - 2026-12-04
 
 ## 🔒 Security

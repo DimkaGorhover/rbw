@@ -1,5 +1,5 @@
 _rbw_wrapper() {
-  local cur prev folder opts res name user
+  local cur prev folder opts res name user o q
   COMPREPLY=()
 
   if [[ "${COMP_WORDS[1]}" == "get" ]] && [[ $COMP_CWORD -gt 1 ]]; then
@@ -70,14 +70,15 @@ _rbw_wrapper() {
     fi
 
     if [[ "$cur" == -* ]]; then
-      res="-f --field --full --raw --clipboard -i --ignorecase -h --help $res"
+      res=$(printf '%s\n' -f --field --full --raw --clipboard -i --ignorecase -h --help)$'\n'"$res"
       if [ -z "$folder" ]; then
-        res="--folder $res"
+        res="--folder"$'\n'"$res"
       fi
     fi
 
     mapfile -t opts <<< "$res"
-    COMPREPLY=( $(compgen -W "${opts[*]}" -- "$cur") )
+    # Match on the raw name and quote it: compgen -W would expand $(...) in entry names.
+    for o in "${opts[@]}"; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("$q"); done
     return 0
   else
     _rbw "$@"
