@@ -427,17 +427,13 @@ impl DecryptedCipher {
     }
 
     /// Returns whether the field was found, not whether showing it worked.
-    fn display_field(
-        &self,
-        desc: &str,
-        field: &str,
-        clipboard: bool,
-    ) -> bool {
+    fn display_field(&self, field: &str, clipboard: bool) -> bool {
         let field = field.to_lowercase();
         let field = field.as_str();
         let value: Option<String> = match &self.data {
             DecryptedData::Login {
                 username,
+                password,
                 totp,
                 uris,
                 ..
@@ -459,13 +455,11 @@ impl DecryptedCipher {
                         uris.iter().map(|uri| uri.uri.clone()).collect();
                     uri_strs.join("\n")
                 }),
-                Ok(Field::Password) => {
-                    self.display_short(desc, clipboard);
-                    return true;
-                }
+                Ok(Field::Password) => password.clone(),
                 _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::Card {
+                number,
                 cardholder_name,
                 brand,
                 exp_month,
@@ -473,10 +467,7 @@ impl DecryptedCipher {
                 code,
                 ..
             } => match field.parse() {
-                Ok(Field::CardNumber) => {
-                    self.display_short(desc, clipboard);
-                    return true;
-                }
+                Ok(Field::CardNumber) => number.clone(),
                 Ok(Field::Expiration) => {
                     if let (Some(month), Some(year)) = (exp_month, exp_year) {
                         Some(format!("{month}/{year}"))
@@ -495,6 +486,10 @@ impl DecryptedCipher {
                 _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::Identity {
+                title,
+                first_name,
+                middle_name,
+                last_name,
                 address1,
                 address2,
                 address3,
@@ -511,8 +506,14 @@ impl DecryptedCipher {
                 ..
             } => match field.parse() {
                 Ok(Field::Name) => {
-                    self.display_short(desc, clipboard);
-                    return true;
+                    let names: Vec<_> =
+                        [title, first_name, middle_name, last_name]
+                            .iter()
+                            .copied()
+                            .flatten()
+                            .cloned()
+                            .collect();
+                    (!names.is_empty()).then(|| names.join(" "))
                 }
                 Ok(Field::Email) => email.clone(),
                 Ok(Field::Address) => {
@@ -541,22 +542,17 @@ impl DecryptedCipher {
                 _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::SecureNote => match field.parse() {
-                Ok(Field::Notes) => {
-                    self.display_short(desc, clipboard);
-                    return true;
-                }
+                Ok(Field::Notes) => self.notes.clone(),
                 _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::SshKey {
+                public_key,
                 fingerprint,
                 private_key,
                 ..
             } => match field.parse() {
                 Ok(Field::Fingerprint) => fingerprint.clone(),
-                Ok(Field::PublicKey) => {
-                    self.display_short(desc, clipboard);
-                    return true;
-                }
+                Ok(Field::PublicKey) => public_key.clone(),
                 Ok(Field::PrivateKey) => private_key.clone(),
                 Ok(Field::Notes) => self.notes.clone(),
                 _ => self.custom_field(field).map(str::to_string),
@@ -1336,7 +1332,7 @@ pub fn get(
     } else if full {
         decrypted.display_long(&desc, clipboard);
     } else if let Some(field) = field {
-        if !decrypted.display_field(&desc, field, clipboard) {
+        if !decrypted.display_field(field, clipboard) {
             return Err(anyhow::anyhow!(
                 "no field '{field}' on entry '{desc}'"
             ));
@@ -2864,6 +2860,25 @@ mod test {
         assert_eq!(cipher.custom_field("pin"), Some("1234"));
         assert_eq!(cipher.custom_field("spin"), Some("s"));
         assert_eq!(cipher.custom_field("nope"), None);
+    }
+
+    #[test]
+    fn test_display_field_password_missing_is_not_found() {
+        let cipher = DecryptedCipher {
+            id: String::new(),
+            folder: None,
+            name: String::new(),
+            data: DecryptedData::Login {
+                username: None,
+                password: None,
+                totp: None,
+                uris: None,
+            },
+            fields: vec![],
+            notes: None,
+            history: vec![],
+        };
+        assert!(!cipher.display_field("password", false));
     }
 
     #[test]
