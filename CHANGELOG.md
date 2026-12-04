@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-04
+
+## ✨ Added
+
+* ℹ️ `rbw --version` also prints the fork's URL, its authors and the people
+  whose upstream work was backported; `rbw -V` stays one line.
+
 ## 🔧 Changed
 
 * 📦 The fork ships source only: no prebuilt binaries, distro packages or
