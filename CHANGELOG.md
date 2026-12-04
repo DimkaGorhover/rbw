@@ -37,6 +37,9 @@
   The data stays usable, it just can be swapped to disk.
 * 💾 `config.json` is now written atomically (and with mode 0600). Before, a
   crash or full disk could leave it empty. A symlinked config stays a symlink.
+* 🔑 A refreshed login token is now kept even when the request that follows
+  it fails. Before, servers that rotate refresh tokens could force a new
+  `rbw login` after one failed request.
 
 ## [1.17.1] - 2026-12-04
 

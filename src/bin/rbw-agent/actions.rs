@@ -527,36 +527,44 @@ pub async fn sync(
         return Err(rbw::error::Error::RefreshTokenInvalid)
             .context("failed to sync database from server");
     }
-    let (
-        tokens,
-        (protected_key, protected_private_key, protected_org_keys, entries),
-    ) = match rbw::actions::sync(&access_token, &refresh_token).await {
-        Ok(res) => res,
-        // the server will never accept this refresh token again, so
-        // retrying on every sync interval would just repeat the same
-        // rejection. remember that instead, so that syncing fails without
-        // contacting the server until the next `rbw login`.
-        Err(rbw::error::Error::RefreshTokenInvalid) => {
-            log::warn!(
+    let (tokens, res) =
+        rbw::actions::sync(&access_token, &refresh_token).await;
+    // the retry after a token refresh can fail, but the old refresh token
+    // may already be consumed, so persist the new ones regardless. reload
+    // the db so a concurrent sync is not overwritten.
+    if let (Some(tokens), Err(_)) = (&tokens, &res) {
+        let mut current = load_db().await?;
+        tokens.clone().store(&mut current);
+        save_db(&current).await?;
+    }
+    let (protected_key, protected_private_key, protected_org_keys, entries) =
+        match res {
+            Ok(res) => res,
+            // the server will never accept this refresh token again, so
+            // retrying on every sync interval would just repeat the same
+            // rejection. remember that instead, so that syncing fails without
+            // contacting the server until the next `rbw login`.
+            Err(rbw::error::Error::RefreshTokenInvalid) => {
+                log::warn!(
                 "refresh token rejected: archive changes in Bitwarden are not seen until 'rbw login'"
             );
-            // a concurrent sync may have rotated the token while this
-            // request was in flight, in which case the stored one is still
-            // valid, so only mark it if it is still the one we sent
-            let mut current = load_db().await?;
-            if current.refresh_token.as_deref()
-                == Some(refresh_token.as_str())
-            {
-                current.refresh_token_rejected = true;
-                save_db(&current).await?;
+                // a concurrent sync may have rotated the token while this
+                // request was in flight, in which case the stored one is still
+                // valid, so only mark it if it is still the one we sent
+                let mut current = load_db().await?;
+                if current.refresh_token.as_deref()
+                    == Some(refresh_token.as_str())
+                {
+                    current.refresh_token_rejected = true;
+                    save_db(&current).await?;
+                }
+                return Err(rbw::error::Error::RefreshTokenInvalid)
+                    .context("failed to sync database from server");
             }
-            return Err(rbw::error::Error::RefreshTokenInvalid)
-                .context("failed to sync database from server");
-        }
-        Err(e) => {
-            return Err(e).context("failed to sync database from server");
-        }
-    };
+            Err(e) => {
+                return Err(e).context("failed to sync database from server");
+            }
+        };
     state.lock().await.set_master_password_reprompt(&entries);
     if let Some(tokens) = tokens {
         tokens.store(&mut db);

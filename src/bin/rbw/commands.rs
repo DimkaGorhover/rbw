@@ -1633,9 +1633,10 @@ pub fn add(
     let mut folder_id = None;
     if let Some(folder_name) = folder {
         let (access_token, refresh_token) = api_tokens(&db);
-        let (tokens, folders) =
-            rbw::actions::list_folders(access_token, refresh_token)?;
+        let (tokens, res) =
+            rbw::actions::list_folders(access_token, refresh_token);
         store_tokens(&mut db, tokens)?;
+        let folders = res?;
 
         let folders: Vec<(String, String)> = folders
             .iter()
@@ -1652,18 +1653,19 @@ pub fn add(
         }
         if folder_id.is_none() {
             let (access_token, refresh_token) = api_tokens(&db);
-            let (tokens, id) = rbw::actions::create_folder(
+            let (tokens, res) = rbw::actions::create_folder(
                 access_token,
                 refresh_token,
                 &crate::actions::encrypt(folder_name, None)?,
-            )?;
+            );
             store_tokens(&mut db, tokens)?;
+            let id = res?;
             folder_id = Some(id);
         }
     }
 
     let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, ()) = rbw::actions::add(
+    let (tokens, res) = rbw::actions::add(
         access_token,
         refresh_token,
         &name,
@@ -1675,8 +1677,9 @@ pub fn add(
         },
         notes.as_deref(),
         folder_id.as_deref(),
-    )?;
+    );
     store_tokens(&mut db, tokens)?;
+    res?;
 
     crate::actions::sync()?;
 
@@ -1717,9 +1720,10 @@ pub fn generate(
         let mut folder_id = None;
         if let Some(folder_name) = folder {
             let (access_token, refresh_token) = api_tokens(&db);
-            let (tokens, folders) =
-                rbw::actions::list_folders(access_token, refresh_token)?;
+            let (tokens, res) =
+                rbw::actions::list_folders(access_token, refresh_token);
             store_tokens(&mut db, tokens)?;
+            let folders = res?;
 
             let folders: Vec<(String, String)> = folders
                 .iter()
@@ -1736,18 +1740,19 @@ pub fn generate(
             }
             if folder_id.is_none() {
                 let (access_token, refresh_token) = api_tokens(&db);
-                let (tokens, id) = rbw::actions::create_folder(
+                let (tokens, res) = rbw::actions::create_folder(
                     access_token,
                     refresh_token,
                     &crate::actions::encrypt(folder_name, None)?,
-                )?;
+                );
                 store_tokens(&mut db, tokens)?;
+                let id = res?;
                 folder_id = Some(id);
             }
         }
 
         let (access_token, refresh_token) = api_tokens(&db);
-        let (tokens, ()) = rbw::actions::add(
+        let (tokens, res) = rbw::actions::add(
             access_token,
             refresh_token,
             &name,
@@ -1759,8 +1764,9 @@ pub fn generate(
             },
             None,
             folder_id.as_deref(),
-        )?;
+        );
         store_tokens(&mut db, tokens)?;
+        res?;
 
         crate::actions::sync()?;
     }
@@ -1800,9 +1806,10 @@ pub fn edit(
     // rbw doesn't know about, like passkeys or attachments) is sent back
     // untouched
     let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, mut cipher) =
-        rbw::actions::get_cipher(access_token, refresh_token, &entry.id)?;
+    let (tokens, res) =
+        rbw::actions::get_cipher(access_token, refresh_token, &entry.id);
     store_tokens(&mut db, tokens)?;
+    let mut cipher = res?;
     if !cipher.is_object() {
         return Err(anyhow::anyhow!("unexpected response from the server"));
     }
@@ -1901,13 +1908,14 @@ pub fn edit(
     prepare_cipher_update(&mut cipher);
 
     let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, ()) = rbw::actions::update_cipher(
+    let (tokens, res) = rbw::actions::update_cipher(
         access_token,
         refresh_token,
         &entry.id,
         &cipher,
-    )?;
+    );
     store_tokens(&mut db, tokens)?;
+    res?;
 
     crate::actions::sync()?;
     Ok(())
@@ -1941,9 +1949,10 @@ pub fn remove(
     .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
     let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, ()) =
-        rbw::actions::remove(access_token, refresh_token, &entry.id)?;
+    let (tokens, res) =
+        rbw::actions::remove(access_token, refresh_token, &entry.id);
     store_tokens(&mut db, tokens)?;
+    res?;
 
     crate::actions::sync()?;
 
