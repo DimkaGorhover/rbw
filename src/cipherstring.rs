@@ -13,7 +13,7 @@ pub enum CipherString {
         // ty: 2 (AES_256_CBC_HMAC_SHA256)
         iv: Vec<u8>,
         ciphertext: Vec<u8>,
-        mac: Option<Vec<u8>>,
+        mac: Vec<u8>,
     },
     Asymmetric {
         // ty: 4 (RSA_2048_OAEP_SHA1)
@@ -42,8 +42,11 @@ impl CipherString {
 
         match ty {
             2 => {
+                // the mac is required: without it nothing proves the data is
+                // unchanged, and a stripped copy would dodge the agent's
+                // master password reprompt check, which hashes the string
                 let parts: Vec<&str> = contents.split('|').collect();
-                if parts.len() < 2 || parts.len() > 3 {
+                if parts.len() != 3 {
                     return Err(Error::InvalidCipherString {
                         reason: format!(
                             "type 2 cipherstring with {} parts",
@@ -56,14 +59,8 @@ impl CipherString {
                     .map_err(|source| Error::InvalidBase64 { source })?;
                 let ciphertext = crate::base64::decode(parts[1])
                     .map_err(|source| Error::InvalidBase64 { source })?;
-                let mac =
-                    if parts.len() > 2 {
-                        Some(crate::base64::decode(parts[2]).map_err(
-                            |source| Error::InvalidBase64 { source },
-                        )?)
-                    } else {
-                        None
-                    };
+                let mac = crate::base64::decode(parts[2])
+                    .map_err(|source| Error::InvalidBase64 { source })?;
 
                 Ok(Self::Symmetric {
                     iv,
@@ -117,7 +114,7 @@ impl CipherString {
         Ok(Self::Symmetric {
             iv,
             ciphertext,
-            mac: Some(mac),
+            mac,
         })
     }
 
@@ -136,7 +133,7 @@ impl CipherString {
                 entry_key.unwrap_or(keys),
                 iv,
                 ciphertext,
-                mac.as_deref(),
+                mac,
             )?;
             cipher
                 .decrypt_padded_vec::<block_padding::Pkcs7>(ciphertext)
@@ -162,12 +159,7 @@ impl CipherString {
         {
             let mut res = crate::locked::Vec::new();
             res.extend(ciphertext.iter().copied());
-            let cipher = decrypt_common_symmetric(
-                keys,
-                iv,
-                ciphertext,
-                mac.as_deref(),
-            )?;
+            let cipher = decrypt_common_symmetric(keys, iv, ciphertext, mac)?;
             cipher
                 .decrypt_padded::<block_padding::Pkcs7>(res.data_mut())
                 .map_err(|source| Error::Decrypt { source })?;
@@ -217,18 +209,14 @@ fn decrypt_common_symmetric(
     keys: &crate::locked::Keys,
     iv: &[u8],
     ciphertext: &[u8],
-    mac: Option<&[u8]>,
+    mac: &[u8],
 ) -> Result<cbc::Decryptor<aes::Aes256>> {
-    if let Some(mac) = mac {
-        let mut key =
-            hmac::Hmac::<sha2::Sha256>::new_from_slice(keys.mac_key())
-                .map_err(|source| Error::CreateHmac { source })?;
-        key.update(iv);
-        key.update(ciphertext);
-
-        if key.verify_slice(mac).is_err() {
-            return Err(Error::InvalidMac);
-        }
+    let mut key = hmac::Hmac::<sha2::Sha256>::new_from_slice(keys.mac_key())
+        .map_err(|source| Error::CreateHmac { source })?;
+    key.update(iv);
+    key.update(ciphertext);
+    if key.verify_slice(mac).is_err() {
+        return Err(Error::InvalidMac);
     }
 
     cbc::Decryptor::<aes::Aes256>::new_from_slices(keys.enc_key(), iv)
@@ -245,12 +233,8 @@ impl std::fmt::Display for CipherString {
             } => {
                 let iv = crate::base64::encode(iv);
                 let ciphertext = crate::base64::encode(ciphertext);
-                if let Some(mac) = &mac {
-                    let mac = crate::base64::encode(mac);
-                    write!(f, "2.{iv}|{ciphertext}|{mac}")
-                } else {
-                    write!(f, "2.{iv}|{ciphertext}")
-                }
+                let mac = crate::base64::encode(mac);
+                write!(f, "2.{iv}|{ciphertext}|{mac}")
             }
             Self::Asymmetric { ciphertext } => {
                 let ciphertext = crate::base64::encode(ciphertext);
@@ -347,13 +331,19 @@ mod known_answer {
     #[test]
     fn test_decrypt_symmetric_rejects_bad_mac() {
         let mut cs = CipherString::new(SYMMETRIC).unwrap();
-        if let CipherString::Symmetric { mac: Some(mac), .. } = &mut cs {
+        if let CipherString::Symmetric { mac, .. } = &mut cs {
             mac[0] ^= 1;
         }
         assert!(matches!(
             cs.decrypt_symmetric(&keys(), None),
             Err(crate::error::Error::InvalidMac)
         ));
+    }
+
+    #[test]
+    fn test_symmetric_without_mac_is_rejected() {
+        let stripped = SYMMETRIC.rsplit_once('|').unwrap().0;
+        assert!(CipherString::new(stripped).is_err());
     }
 
     #[test]

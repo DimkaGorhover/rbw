@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 🔒 Security
+
+* 🔐 Encrypted vault values without a MAC are now rejected. Before, deleting
+  the MAC skipped the integrity check, and a program running as you could use
+  that to read items marked "master password re-prompt" with no prompt.
+
 ## [1.17.0] - 2026-12-04
 
 ## ✨ Added
