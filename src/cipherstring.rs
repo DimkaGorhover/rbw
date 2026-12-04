@@ -37,7 +37,7 @@ impl CipherString {
             });
         }
 
-        let ty = ty[0] - b'0';
+        let ty = ty[0].wrapping_sub(b'0');
         let contents = parts[1];
 
         match ty {
@@ -312,4 +312,9 @@ fn test_pkcs7_unpad() {
         let got = pkcs7_unpad(input);
         assert_eq!(got, expected);
     }
+}
+
+#[test]
+fn test_cipherstring_type_below_zero_is_error() {
+    assert!(CipherString::new("!.abc").is_err());
 }
