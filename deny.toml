@@ -40,6 +40,8 @@ skip = [
     { name = "base64", version = "0.22" },
     # mid-ecosystem transition to hashbrown 0.17
     { name = "hashbrown", version = "0.15" },
+    # tungstenite 0.28 is still on sha1 0.10
+    { name = "sha1", version = "0.10" },
     # until the rand 0.8 -> 0.9 transition finished making its way through
     # the crate ecosystem
     { name = "rand", version = "0.8.5" },
@@ -51,12 +53,11 @@ skip = [
     { name = "getrandom", version = "0.2.16" },
     { name = "getrandom", version = "0.3.4" },
 ]
-# both still pull the pre-0.11 RustCrypto stack (digest 0.10, rsa 0.9, ...)
+# still pulls the pre-0.11 RustCrypto stack (digest 0.10, rsa 0.9, ...)
 # that rbw itself has left; see docs/adr/0006-dependency-updates.md
 skip-tree = [
     # ssh-key 0.7 is still a release candidate
     { name = "ssh-agent-lib" },
-    { name = "totp-rs", version = "5" },
 ]
 
 [licenses]

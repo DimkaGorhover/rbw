@@ -2901,20 +2901,25 @@ fn generate_totp_algorithm_type(
 }
 
 fn generate_totp(secret: &str) -> anyhow::Result<String> {
+    Ok(build_totp(secret)?.generate_current().to_string())
+}
+
+fn build_totp(secret: &str) -> anyhow::Result<totp_rs::Totp> {
     let totp_params = parse_totp_secret(secret)?;
     let alg = totp_params.algorithm.as_str();
 
+    // noncompliant: vault secrets can be shorter than rfc 4226's 128 bits
     match alg {
-        "SHA1" | "SHA256" | "SHA512" => Ok(totp_rs::TOTP::new_unchecked(
-            generate_totp_algorithm_type(alg)?,
-            totp_params.digits,
-            1, // the library docs say this should be a 1
-            totp_params.period,
-            totp_params.secret,
-        )
-        .generate_current()?),
-        "STEAM" => Ok(totp_rs::TOTP::new_steam(totp_params.secret)
-            .generate_current()?),
+        "SHA1" | "SHA256" | "SHA512" => Ok(totp_rs::Builder::new()
+            .with_algorithm(generate_totp_algorithm_type(alg)?)
+            .with_digits(u8::try_from(totp_params.digits)?)
+            .with_skew(1) // the library docs say this should be a 1
+            .with_step_duration(totp_params.period)
+            .with_secret(totp_params.secret)
+            .build_noncompliant()),
+        "STEAM" => Ok(totp_rs::Builder::new_steam()
+            .with_secret(totp_params.secret)
+            .build_noncompliant()),
         _ => Err(anyhow::anyhow!(format!(
             "{alg} is not a valid totp algorithm"
         ))),
@@ -4207,6 +4212,22 @@ mod test {
             many_matches(entries, "https://two.com/", None, None, false),
             "two"
         );
+    }
+
+    // rfc 6238 appendix b, sha1, 8 digits
+    #[test]
+    fn test_build_totp_rfc6238() {
+        let totp = build_totp(
+            "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8",
+        )
+        .unwrap();
+        for (time, code) in [
+            (59, "94287082"),
+            (1_111_111_109, "07081804"),
+            (2_000_000_000, "69279037"),
+        ] {
+            assert_eq!(totp.generate(time).to_string(), code);
+        }
     }
 
     #[test]
