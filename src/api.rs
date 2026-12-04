@@ -1205,7 +1205,7 @@ impl Client {
             uris,
         } = data
         else {
-            unreachable!("only login entries are added")
+            return Err(Error::UnsupportedEntryType);
         };
         let uris = if uris.is_empty() {
             None

@@ -149,6 +149,9 @@ pub enum Error {
         range: String,
     },
 
+    #[error("only login entries can be added")]
+    UnsupportedEntryType,
+
     #[error("failed to run pbkdf2")]
     Pbkdf2,
 
