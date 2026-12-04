@@ -73,6 +73,8 @@
   adding an entry, and an unused error. No behaviour change.
 * 🧹 Unlock and the master-password re-prompt now share one prompt loop in the
   agent. No behaviour change.
+* 🧹 `rbw add` and `rbw generate` now share one folder lookup. No behaviour
+  change.
 
 ## [1.17.1] - 2026-12-04
 

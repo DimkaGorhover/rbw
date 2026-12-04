@@ -1487,6 +1487,36 @@ pub fn code(
     Ok(())
 }
 
+fn folder_id(
+    db: &mut rbw::db::Db,
+    folder_name: &str,
+) -> anyhow::Result<String> {
+    let (access_token, refresh_token) = api_tokens(db);
+    let (tokens, res) =
+        rbw::actions::list_folders(access_token, refresh_token);
+    store_tokens(db, tokens)?;
+    let folders = res?;
+
+    let mut found = None;
+    for (id, name) in folders {
+        if crate::actions::decrypt(&name, None, None)? == folder_name {
+            found = Some(id);
+        }
+    }
+    if let Some(id) = found {
+        return Ok(id);
+    }
+
+    let (access_token, refresh_token) = api_tokens(db);
+    let (tokens, res) = rbw::actions::create_folder(
+        access_token,
+        refresh_token,
+        &crate::actions::encrypt(folder_name, None)?,
+    );
+    store_tokens(db, tokens)?;
+    Ok(res?)
+}
+
 pub fn add(
     name: &str,
     username: Option<&str>,
@@ -1522,39 +1552,7 @@ pub fn add(
         })
         .collect::<anyhow::Result<_>>()?;
 
-    let mut folder_id = None;
-    if let Some(folder_name) = folder {
-        let (access_token, refresh_token) = api_tokens(&db);
-        let (tokens, res) =
-            rbw::actions::list_folders(access_token, refresh_token);
-        store_tokens(&mut db, tokens)?;
-        let folders = res?;
-
-        let folders: Vec<(String, String)> = folders
-            .iter()
-            .cloned()
-            .map(|(id, name)| {
-                Ok((id, crate::actions::decrypt(&name, None, None)?))
-            })
-            .collect::<anyhow::Result<_>>()?;
-
-        for (id, name) in folders {
-            if name == folder_name {
-                folder_id = Some(id);
-            }
-        }
-        if folder_id.is_none() {
-            let (access_token, refresh_token) = api_tokens(&db);
-            let (tokens, res) = rbw::actions::create_folder(
-                access_token,
-                refresh_token,
-                &crate::actions::encrypt(folder_name, None)?,
-            );
-            store_tokens(&mut db, tokens)?;
-            let id = res?;
-            folder_id = Some(id);
-        }
-    }
+    let folder_id = folder.map(|f| folder_id(&mut db, f)).transpose()?;
 
     let (access_token, refresh_token) = api_tokens(&db);
     let (tokens, res) = rbw::actions::add(
@@ -1609,39 +1607,7 @@ pub fn generate(
             })
             .collect::<anyhow::Result<_>>()?;
 
-        let mut folder_id = None;
-        if let Some(folder_name) = folder {
-            let (access_token, refresh_token) = api_tokens(&db);
-            let (tokens, res) =
-                rbw::actions::list_folders(access_token, refresh_token);
-            store_tokens(&mut db, tokens)?;
-            let folders = res?;
-
-            let folders: Vec<(String, String)> = folders
-                .iter()
-                .cloned()
-                .map(|(id, name)| {
-                    Ok((id, crate::actions::decrypt(&name, None, None)?))
-                })
-                .collect::<anyhow::Result<_>>()?;
-
-            for (id, name) in folders {
-                if name == folder_name {
-                    folder_id = Some(id);
-                }
-            }
-            if folder_id.is_none() {
-                let (access_token, refresh_token) = api_tokens(&db);
-                let (tokens, res) = rbw::actions::create_folder(
-                    access_token,
-                    refresh_token,
-                    &crate::actions::encrypt(folder_name, None)?,
-                );
-                store_tokens(&mut db, tokens)?;
-                let id = res?;
-                folder_id = Some(id);
-            }
-        }
+        let folder_id = folder.map(|f| folder_id(&mut db, f)).transpose()?;
 
         let (access_token, refresh_token) = api_tokens(&db);
         let (tokens, res) = rbw::actions::add(
