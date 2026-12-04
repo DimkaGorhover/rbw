@@ -1545,7 +1545,7 @@ fn sso_query_code(
 
     if received_state.split("_identifier=").next().unwrap() != state {
         return Err(Error::FailedToProcessSSOCallback {
-            msg: format!("SSO callback states do not match, sent: {state}, received: {received_state}"),
+            msg: "SSO callback state does not match".to_string(),
         });
     }
 
