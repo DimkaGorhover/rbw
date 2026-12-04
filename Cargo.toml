@@ -19,7 +19,7 @@ anyhow = "1.0.100"
 argon2 = "0.6.0"
 axum = "0.8.8"
 base32 = "0.5.1"
-base64 = "0.22.1"
+base64 = "0.23.1"
 block-padding = "0.4.2"
 cbc = { version = "0.2.1", features = ["alloc", "block-padding"] }
 clap_complete = "4.5.62"

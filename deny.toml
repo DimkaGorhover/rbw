@@ -36,8 +36,6 @@ deny = [
     { name = "openssl-sys" },
 ]
 skip = [
-    # hyper-util moved to base64 0.23, reqwest is still on 0.22
-    { name = "base64", version = "0.22" },
     # mid-ecosystem transition to hashbrown 0.17
     { name = "hashbrown", version = "0.15" },
 ]
