@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## ✨ Added
+
+* 🤖 `mise run renovate` runs Renovate in Docker against the fork on GitHub
+  and opens update PRs per `renovate.json`; the token comes from
+  `gh auth token`. Extra args pass through, e.g. `--dry-run=full`.
+
 ## [1.16.0] - 2026-12-04
 
 ## ✨ Added

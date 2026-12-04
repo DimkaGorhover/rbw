@@ -99,6 +99,12 @@ for lock in $(git ls-files '*mise.lock'); do
 done
 '''
 
+[tasks.renovate]
+description = "run renovate against the fork on GitHub; opens update PRs per renovate.json (extra args pass through, e.g. --dry-run=full)"
+dir = "{{config_root}}"
+# docker, not npm:renovate: mise's npm trust policy rejects a renovate dependency
+run = 'docker run --rm -e RENOVATE_TOKEN="$(gh auth token)" -e RENOVATE_PLATFORM=github renovate/renovate DimkaGorhover/rbw'
+
 [tasks.release]
 description = "tag the Cargo.toml version and publish a notes-only GitHub release from CHANGELOG.md"
 dir = "{{config_root}}"
