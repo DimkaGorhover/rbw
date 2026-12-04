@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-04
+
 ## ✨ Added
 
 * 🤖 `mise run renovate` runs Renovate in Docker against the fork on GitHub
@@ -9,6 +11,27 @@
   `gh auth token`. Extra args pass through, e.g. `--dry-run=full`. The
   container drops all capabilities, runs with a read-only root, and has
   pid and memory limits. The image is pinned by digest, and Renovate bumps it.
+
+## 🔧 Changed
+
+* 🔐 HTTPS connections to the Bitwarden server are checked by the operating
+  system's certificate verifier (Security.framework on macOS) instead of
+  against root certificates rbw loads itself, and TLS runs on aws-lc-rs
+  instead of ring. A CA you added to the system trust store keeps working.
+* 📦 Dependencies are updated: the RustCrypto crates (aes 0.9, cbc 0.2,
+  hmac 0.13, hkdf 0.13, pbkdf2 0.13, argon2 0.6, sha1 0.11, sha2 0.11,
+  rsa 0.10, ...), rand 0.10, reqwest 0.13, tokio-tungstenite 0.30,
+  totp-rs 6, ssh-agent-lib 0.6, base64 0.23, and Rust 1.100.0. Known-answer
+  tests check that vault decryption, key derivation, SSH signing and TOTP
+  codes come out the same
+  ([ADR 0006](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/0006-dependency-updates.md)).
+* 🤖 Renovate no longer pins every dependency to an exact version, and bumps
+  the RustCrypto crates and the mise tools as one PR each.
+
+## 🐛 Fixed
+
+* 🔐 A vault entry whose MAC has the wrong length now fails to decrypt with
+  an error instead of crashing the agent.
 
 ## [1.16.0] - 2026-12-04
 
