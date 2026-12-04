@@ -724,11 +724,12 @@ fn decrypt_entry_key(
 ) -> anyhow::Result<rbw::locked::Keys> {
     let key_cipherstring = rbw::cipherstring::CipherString::new(entry_key)
         .context("failed to parse individual item encryption key")?;
-    Ok(rbw::locked::Keys::new(
+    rbw::locked::Keys::new(
         key_cipherstring
             .decrypt_locked_symmetric(keys)
             .context("failed to decrypt individual item encryption key")?,
-    ))
+    )
+    .context("invalid individual item encryption key")
 }
 
 pub async fn encrypt(

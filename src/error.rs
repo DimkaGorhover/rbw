@@ -86,6 +86,9 @@ pub enum Error {
         editor: std::ffi::OsString,
     },
 
+    #[error("invalid key length {len}, expected at least 64")]
+    InvalidKeyLength { len: usize },
+
     #[error("invalid mac")]
     InvalidMac,
 

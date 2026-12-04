@@ -20,6 +20,8 @@
   Argon2id iterations (Bitwarden's own maximums). Before, a bad server could
   make unlock hang for hours. Vaultwarden only enforces minimums, so a
   Vaultwarden account set above these limits through the API is now refused.
+* 🔑 rbw now rejects item and organization keys shorter than 64 bytes. Before,
+  a member of a shared organization could crash the agent with a short key.
 
 ## 🐛 Fixed
 

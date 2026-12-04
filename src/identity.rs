@@ -103,7 +103,7 @@ impl Identity {
         hkdf.expand(b"mac", mac_key)
             .map_err(|_| Error::HkdfExpand)?;
 
-        let keys = crate::locked::Keys::new(keys);
+        let keys = crate::locked::Keys::new(keys)?;
         let master_password_hash = crate::locked::PasswordHash::new(hash);
 
         Ok(Self {

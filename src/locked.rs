@@ -181,8 +181,13 @@ pub struct Keys {
 }
 
 impl Keys {
-    pub fn new(keys: Vec) -> Self {
-        Self { keys }
+    pub fn new(keys: Vec) -> crate::error::Result<Self> {
+        // a short key from a malicious org member would panic the slicing below
+        let len = keys.data().len();
+        if len < 64 {
+            return Err(crate::error::Error::InvalidKeyLength { len });
+        }
+        Ok(Self { keys })
     }
 
     pub fn enc_key(&self) -> &[u8] {
@@ -272,6 +277,19 @@ mod test {
 
         vec.extend(std::iter::repeat_n(b'x', LEN - 4));
         assert_eq!(vec.data().len(), LEN);
+    }
+
+    #[test]
+    fn test_keys_length() {
+        let make = |n: u8| {
+            let mut v = Vec::new();
+            v.extend(0..n);
+            Keys::new(v)
+        };
+        assert!(make(48).is_err());
+        assert!(make(63).is_err());
+        assert!(make(64).is_ok());
+        assert!(make(80).is_ok());
     }
 
     #[test]

@@ -101,7 +101,7 @@ pub fn unlock<S: std::hash::BuildHasher>(
     let protected_key =
         crate::cipherstring::CipherString::new(protected_key)?;
     let key = match protected_key.decrypt_locked_symmetric(&identity.keys) {
-        Ok(master_keys) => crate::locked::Keys::new(master_keys),
+        Ok(master_keys) => crate::locked::Keys::new(master_keys)?,
         Err(Error::InvalidMac) => {
             return Err(Error::IncorrectPassword {
                 message: "Password is incorrect. Try again.".to_string(),
@@ -122,7 +122,7 @@ pub fn unlock<S: std::hash::BuildHasher>(
             crate::cipherstring::CipherString::new(protected_org_key)?;
         let org_key = crate::locked::Keys::new(
             protected_org_key.decrypt_locked_asymmetric(&private_key)?,
-        );
+        )?;
         org_keys.insert(org_id.clone(), org_key);
     }
 

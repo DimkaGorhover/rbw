@@ -316,7 +316,7 @@ mod known_answer {
     fn keys() -> crate::locked::Keys {
         let mut keys = crate::locked::Vec::new();
         keys.extend(0..64);
-        crate::locked::Keys::new(keys)
+        crate::locked::Keys::new(keys).unwrap()
     }
 
     #[test]
