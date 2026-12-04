@@ -40,8 +40,6 @@ skip = [
     { name = "base64", version = "0.22" },
     # mid-ecosystem transition to hashbrown 0.17
     { name = "hashbrown", version = "0.15" },
-    # tungstenite 0.28 is still on sha1 0.10
-    { name = "sha1", version = "0.10" },
     # until the rand 0.8 -> 0.9 transition finished making its way through
     # the crate ecosystem
     { name = "rand", version = "0.8.5" },
