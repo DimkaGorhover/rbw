@@ -50,7 +50,8 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | Source | SHA / ref | Summary | Pri | Status | Our commit | Reason |
 | -- | -- | -- | -- | -- | -- | -- |
 | deade1e | fix/disable_field_oracle (129b6ff), doy PR #2 on deade1e | Agent works as a field decryption oracle; bypasses master-password reprompt (doy#391) | P0 | pending | — | Next project; large refactor, diff not yet read ([ADR 0001](adr/0001-fork-policy.md)) |
-| own | RUSTSEC-2026-0387 | crypto-bigint 0.5 timing variability | P0 | pending | — | Ignored in deny.toml; needs ssh-key 0.7 |
+| own | RUSTSEC-2026-0387 | crypto-bigint 0.5 timing variability | P0 | pending | — | Ignored in deny.toml; rbw's own RSA is on crypto-bigint 0.7 since rsa 0.10, only the ssh-key path is left; needs ssh-key 0.7 ([ADR 0006](adr/0006-dependency-updates.md)) |
+| own | ssh-rsa signing | The agent errors on legacy `ssh-rsa` (SHA-1) sign requests: ssh-key 0.6 rejects the signature (`Encoding(Length)`) | P2 | pending | — | Found by the known-answer tests, present before the upgrade; OpenSSH has not asked for `ssh-rsa` by default since 8.8 ([ADR 0006](adr/0006-dependency-updates.md)) |
 | own | RUSTSEC-2026-0620 | curve25519-dalek 4.x AVX-512 bug | P0 | pending | — | Ignored in deny.toml; needs ssh-key 0.7 |
 | own | RUSTSEC-2026-0542 | humantime unmaintained | P1 | pending | — | Ignored in deny.toml; one call site (password history timestamp). neumannt 664d952 trims it |
 | pschmitt | 46186ec6 | Modern `Bitwarden-Client-Version` header: EU login `invalid_client_version` (doy#400), FIDO2 edits (doy#328), maybe doy#318, doy#267 | P1 | pending | — | Login sends the crate version, sync hardcodes `2024.12.0` (`src/api.rs`) |
