@@ -44,6 +44,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | — | prek git hooks; shellcheck fix in `bin/rbw-pinentry-keyring` (`printf '%b'`: a `%` in a prompt broke it) | P2 | taken | 0bd38ad | Deliberate one-off edit of an upstream script |
 | own | — | CI installs tools from mise.toml; lint job runs `mise run pre-commit` | P1 | taken | 0e5f1d8 | Not run until pushed |
 | own | — | GitHub Actions removed; Makefile replaced by mise tasks; README for the fork | P2 | taken | 2bd2bc8, 7a3ef82, 38c1d6e | [ADR 0005](adr/0005-source-only-distribution.md); reverts the workflows of e843b71 and 0e5f1d8 |
+| own | audit 2026-12-04 | Audit fixes: completion injection, git-credential lookalike hosts, exact `rm` to trash, editor `#` lines, sync_interval 0 loop, client cert on writes, pinentry/KDF/key-length/mlock hardening, atomic config, refresh-token keep, agent lock/accept/timeouts, TOTP, `--field`, skip undecryptable entries, 5 deps dropped, dead/duplicate code | P0 | taken | 12208e4..a1c0bd2 | [audit](superpowers/specs/2026-12-04-repo-audit.md) |
 
 ## Pending
 
