@@ -318,7 +318,10 @@ impl Db {
 
 // written to a temporary file in the same directory and renamed over the
 // old one, so a concurrent load never sees a truncated or partial file
-fn write_atomic(file: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(
+    file: &std::path::Path,
+    data: &[u8],
+) -> std::io::Result<()> {
     // unwrap is safe here because the db file is explicitly constructed as
     // a filename in a directory
     let dir = file.parent().unwrap();
@@ -357,6 +360,22 @@ mod test {
             archived_date: archived_date
                 .map(std::string::ToString::to_string),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_atomic_keeps_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.json");
+        let link = dir.path().join("link.json");
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&std::fs::canonicalize(&link).unwrap(), b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::prelude::*;
 
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -109,29 +109,17 @@ impl Config {
 
     pub fn save(&self) -> Result<()> {
         let file = crate::dirs::config_file();
-        // unwrap is safe here because Self::filename is explicitly
-        // constructed as a filename in a directory
-        std::fs::create_dir_all(file.parent().unwrap()).map_err(
-            |source| Error::SaveConfig {
-                source,
-                file: file.clone(),
-            },
-        )?;
-        let mut fh = std::fs::File::create(&file).map_err(|source| {
-            Error::SaveConfig {
+        let json = serde_json::to_string(self).map_err(|source| {
+            Error::SaveConfigJson {
                 source,
                 file: file.clone(),
             }
         })?;
-        fh.write_all(
-            serde_json::to_string(self)
-                .map_err(|source| Error::SaveConfigJson {
-                    source,
-                    file: file.clone(),
-                })?
-                .as_bytes(),
-        )
-        .map_err(|source| Error::SaveConfig { source, file })?;
+        // write through a symlink so a dotfile-managed config stays a link
+        let target =
+            std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        crate::db::write_atomic(&target, json.as_bytes())
+            .map_err(|source| Error::SaveConfig { source, file })?;
         Ok(())
     }
 
