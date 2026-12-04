@@ -18,6 +18,8 @@
 
 * 📝 `rbw edit` no longer deletes note lines that start with `#` (such as
   `# Backup codes`). Only the help text it adds itself is removed now.
+* ⏱️ `sync_interval = 0` now really means no automatic sync. Before, the first
+  push notification made the agent sync nonstop.
 
 ## [1.17.1] - 2026-12-04
 

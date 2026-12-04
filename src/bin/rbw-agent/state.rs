@@ -50,7 +50,10 @@ impl State {
     }
 
     pub fn set_sync_timeout(&self) {
-        self.sync_timeout.set(self.sync_timeout_duration);
+        // 0 means "no automatic sync"; a zero timer would fire at once
+        if !self.sync_timeout_duration.is_zero() {
+            self.sync_timeout.set(self.sync_timeout_duration);
+        }
     }
 
     // the way we structure the client/agent split in rbw makes the master
