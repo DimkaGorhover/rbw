@@ -15,7 +15,6 @@
 * 🗑️ `rbw rm` now matches the name exactly, and moves the entry to the trash
   instead of deleting it for good. Before, `rbw rm github` could delete an
   entry named `github-work` with no way back.
-
 * ⏳ rbw now refuses a server that asks for more than 2,000,000 PBKDF2 or 10
   Argon2id iterations (Bitwarden's own maximums). Before, a bad server could
   make unlock hang for hours. Vaultwarden only enforces minimums, so a
@@ -27,7 +26,10 @@
 
 * 🧩 One vault entry that can't be decrypted no longer makes `get`, `edit`,
   `rm`, `search` and `list` fail. The entry is skipped with a warning. Lookups
-  also stop decrypting notes and custom fields they never use.
+  also stop decrypting notes and custom fields they never use. If the agent
+  can't be reached, the command still stops.
+* 🖥️ A bad SSO callback no longer echoes the received `state` into the
+  terminal.
 * 🔢 TOTP secrets that are valid but unusual no longer crash or fail. Before,
   `period=0`, `digits` of 10 or more, or a `steam:` secret without `//` could
   crash rbw, and lowercase `algorithm=sha256` or a mixed-case secret was
@@ -64,8 +66,7 @@
 
 * 📦 Dropped four dependencies (`futures`, `futures-channel`, `is-terminal`,
   `urlencoding`) in favour of std and crates rbw already uses. No behaviour
-  change, except the SSO redirect URI now also escapes `-._~`, which servers
-  decode the same.
+  change.
 * 📦 Dropped `axum` (and the web stack it pulled in). The SSO login callback
   is now a small listener built on tokio. It ignores stray connections such
   as a browser's favicon request and still accepts the first real callback.
