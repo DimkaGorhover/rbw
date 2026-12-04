@@ -1717,6 +1717,14 @@ mod test {
     use super::*;
     use base64::Engine as _;
 
+    // rustls panics here, not at compile time, if no crypto provider (or
+    // more than one, without a default) is linked in
+    #[test]
+    fn test_tls_clients_build() {
+        reqwest::Client::builder().build().unwrap();
+        reqwest::blocking::Client::builder().build().unwrap();
+    }
+
     #[test]
     fn test_access_token_user_id() {
         let enc = |s: &str| {
