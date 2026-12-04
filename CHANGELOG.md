@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## 🔧 Changed
+
+* 📦 The fork ships source only: no prebuilt binaries, distro packages or
+  GitHub Actions. Install from a tag with mise's `cargo:` backend or
+  `cargo install --git`; releases are a tag plus notes
+  ([ADR 0005](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/0005-source-only-distribution.md)).
+* 🛠️ The Makefile is replaced by mise tasks (`build`, `check`, `clean`,
+  `completions`, `release`).
+* 📝 The README describes the fork and how to install it.
+
 ## [1.15.1] - 2026-12-04
 
 Fork of doy/rbw. Fixes are taken from other forks one reviewed commit at a

@@ -39,6 +39,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | — | Toolchain pinned with mise (Rust 1.96.0 exact, tools via mise.lock), tasks mirroring CI | P1 | taken | 1a9f791 | One tool list for local and CI; new Rust releases can't break `-Dwarnings` unannounced |
 | own | — | prek git hooks; shellcheck fix in `bin/rbw-pinentry-keyring` (`printf '%b'`: a `%` in a prompt broke it) | P2 | taken | 0bd38ad | Deliberate one-off edit of an upstream script |
 | own | — | CI installs tools from mise.toml; lint job runs `mise run pre-commit` | P1 | taken | 0e5f1d8 | Not run until pushed |
+| own | — | GitHub Actions removed; Makefile replaced by mise tasks; README for the fork | P2 | taken | 2bd2bc8, 7a3ef82, 38c1d6e | [ADR 0005](adr/0005-source-only-distribution.md); reverts the workflows of e843b71 and 0e5f1d8 |
 
 ## Pending
 
@@ -70,10 +71,9 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | neumannt | be534a9 | `rbw show` without secrets | P3 | pending | — |  |
 | nadzyah | — | Man page (doy PR #360) | P3 | pending | — |  |
 | NanShanFish | — | SSH public-key cache | P3 | pending | — |  |
-| own | review 2026-12-04 | gitleaks hook scans only the staged index, so CI's `mise run pre-commit` scans nothing; add a full `gitleaks git` CI step | P2 | pending | — | Final review of round 1 |
+| own | review 2026-12-04 | gitleaks hook scans only the staged index, so `mise run pre-commit` scans nothing; add a full `gitleaks git` run to `mise run ci` | P2 | pending | — | Final review of round 1 |
 | own | review 2026-12-04 | Old db + locked agent: ssh opens pinentry, then refuses keys; check `archive_aware` before `unlock_state` | P2 | pending | — | Final review of round 1 |
 | own | review 2026-12-04 | CLI `store_tokens` saves the db loaded at command start; a long `rbw edit` can write back pre-sync entries (pre-existing race) | P2 | pending | — | Final review of round 1 |
-| own | review 2026-12-04 | Release jobs install every mise tool; use `install_args: rust` | P3 | pending | — | Final review of round 1 |
 | own | review 2026-12-04 | No hint when a name matches only an archived entry in `code`/`edit`/`remove`/`history` | P3 | pending | — | Final review of round 1 |
 
 ## Skipped
@@ -87,6 +87,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | torreirow | 03c17d7 | "Tier 1" patches | — | skipped | — | Conflicts; panic fix covered by 44b194f, dependency bumps by df1c419 |
 | torreirow | e0f01b9, 8eb0f5e | Edit fixes | — | skipped | — | Replaced by 6604982 |
 | rylos | tui, polkit/howdy, face unlock, personal setup | — | — | skipped | — | Out of scope |
+| own | review 2026-12-04 | Release jobs install every mise tool | P3 | skipped | — | CI removed ([ADR 0005](adr/0005-source-only-distribution.md)) |
 | natsukagami | — | Skip master-password reprompt in `get`/`search` | — | skipped | — | Built before 1.15; superseded upstream |
 | pschmitt | 6d0c86c0 (idea) | Create config and device_id with mode 0600 | P1 | skipped | — | Data dir is forced to 0700 on every start, the db is written 0600 through `tempfile`, and config.json holds no secrets |
 | doy | 7c34109 | EU default URLs (doy#309, doy#234) | — | skipped | — | Already upstream, in 77464d4 |

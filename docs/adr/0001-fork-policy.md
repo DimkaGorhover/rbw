@@ -32,8 +32,8 @@ macOS. Vaultwarden fixes are welcome but are not a priority.
   hides archived items, and pins the toolchain. Next: the agent
   field-decryption oracle (deade1e). Later releases: rylos's folders, trash
   and attachments; deade1e's per-use SSH confirmation.
-- **Releases:** GitHub releases from this fork, installed with mise's
-  `github:` backend.
+- **Releases:** superseded by [ADR 0005](0005-source-only-distribution.md):
+  tag plus notes, built from source.
 
 ### Why the field-decryption oracle waits
 
