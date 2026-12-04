@@ -5,7 +5,7 @@ minimum_release_age = "7d"
 [tools]
 # the only exact pin: clippy runs with -Dwarnings, so a new rust release can
 # fail the build without a code change. renovate bumps it in its own pr.
-rust = { version = "1.100.0", components = "clippy,rustfmt" }
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
 cargo-deny = "latest"
 gh = "latest"           # backport research against other forks; the release task
 gitleaks = "latest"
