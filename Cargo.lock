@@ -2229,7 +2229,7 @@ dependencies = [
  "serde_repr",
  "sha1",
  "sha2 0.11.3",
- "signature 2.2.0",
+ "signature 3.0.0",
  "ssh-agent-lib",
  "tempfile",
  "terminal_size",
