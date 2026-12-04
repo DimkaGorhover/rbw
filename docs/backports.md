@@ -70,6 +70,11 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | neumannt | be534a9 | `rbw show` without secrets | P3 | pending | — |  |
 | nadzyah | — | Man page (doy PR #360) | P3 | pending | — |  |
 | NanShanFish | — | SSH public-key cache | P3 | pending | — |  |
+| own | review 2026-12-04 | gitleaks hook scans only the staged index, so CI's `mise run pre-commit` scans nothing; add a full `gitleaks git` CI step | P2 | pending | — | Final review of round 1 |
+| own | review 2026-12-04 | Old db + locked agent: ssh opens pinentry, then refuses keys; check `archive_aware` before `unlock_state` | P2 | pending | — | Final review of round 1 |
+| own | review 2026-12-04 | CLI `store_tokens` saves the db loaded at command start; a long `rbw edit` can write back pre-sync entries (pre-existing race) | P2 | pending | — | Final review of round 1 |
+| own | review 2026-12-04 | Release jobs install every mise tool; use `install_args: rust` | P3 | pending | — | Final review of round 1 |
+| own | review 2026-12-04 | No hint when a name matches only an archived entry in `code`/`edit`/`remove`/`history` | P3 | pending | — | Final review of round 1 |
 
 ## Skipped
 
