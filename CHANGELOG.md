@@ -4,6 +4,8 @@
 
 ## 🔒 Security
 
+* 🔐 A pinentry reply that rbw can't parse no longer ends up in the error
+  message. Before, the error could include a later line holding the password.
 * 🐚 Bash completion no longer runs shell code hidden in vault entry names.
   Before, pressing Tab after `rbw get` could run a command if an entry was
   named like `$(...)`. Names are now inserted as one quoted word.

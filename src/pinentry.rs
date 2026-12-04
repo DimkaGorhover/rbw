@@ -152,9 +152,7 @@ where
                 }
             } else {
                 return Err(Error::FailedToParsePinentry {
-                    out: String::from_utf8_lossy(data)
-                        .trim_end_matches('\0')
-                        .to_string(),
+                    out: String::from_utf8_lossy(&data[..nl]).to_string(),
                 });
             }
         } else {
@@ -209,6 +207,21 @@ fn percent_decode(buf: &mut [u8]) -> usize {
     }
 
     write_idx
+}
+
+#[test]
+fn test_parse_error_hides_later_lines() {
+    let mut buf = [0; 64];
+    let err = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(read_password(
+            0,
+            &mut buf,
+            &b"# comment\nD hunter2\nOK\n"[..],
+        ))
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(!msg.contains("hunter2"), "{msg}");
 }
 
 #[test]
