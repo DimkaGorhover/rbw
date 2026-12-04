@@ -16,6 +16,11 @@
   instead of deleting it for good. Before, `rbw rm github` could delete an
   entry named `github-work` with no way back.
 
+* ⏳ rbw now refuses a server that asks for more than 2,000,000 PBKDF2 or 10
+  Argon2id iterations (Bitwarden's own maximums). Before, a bad server could
+  make unlock hang for hours. Vaultwarden only enforces minimums, so a
+  Vaultwarden account set above these limits through the API is now refused.
+
 ## 🐛 Fixed
 
 * 📝 `rbw edit` no longer deletes note lines that start with `#` (such as

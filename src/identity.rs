@@ -23,13 +23,20 @@ impl Identity {
         // is cheap to brute force. the floors are the lowest any server lets
         // an account use (bitwarden and vaultwarden argon2 memory 15 MiB,
         // vaultwarden argon2 iterations 1); memory is also capped, so the
-        // server can't make the agent allocate gigabytes
+        // server can't make the agent allocate gigabytes. the iteration
+        // ceilings are bitwarden's server maxima, so a bad server can't make
+        // unlock hang for hours; vaultwarden only enforces minimums, so a
+        // vaultwarden account set above them through the API is refused
         match kdf {
             crate::api::KdfType::Pbkdf2 => {
-                check_kdf("kdf iterations", Some(iterations), 5_000..)?;
+                check_kdf(
+                    "kdf iterations",
+                    Some(iterations),
+                    5_000..=2_000_000,
+                )?;
             }
             crate::api::KdfType::Argon2id => {
-                check_kdf("kdf iterations", Some(iterations), 1..)?;
+                check_kdf("kdf iterations", Some(iterations), 1..=10)?;
                 check_kdf("kdf memory (MiB)", memory, 15..=1024)?;
                 check_kdf("kdf parallelism", parallelism, 1..=16)?;
             }
@@ -183,6 +190,13 @@ mod test {
         ));
         assert!(new(crate::api::KdfType::Argon2id, 0, Some(16), Some(1)));
         assert!(new(crate::api::KdfType::Argon2id, 1, Some(16), Some(0)));
+        assert!(new(crate::api::KdfType::Pbkdf2, 2_000_001, None, None));
+        assert!(new(crate::api::KdfType::Argon2id, 11, Some(15), Some(1)));
+        // the bounds themselves are fine (checked without hashing)
+        assert!(
+            super::check_kdf("i", Some(2_000_000), 5_000..=2_000_000).is_ok()
+        );
+        assert!(super::check_kdf("i", Some(10), 1..=10).is_ok());
         // the lowest settings a server accepts must still work
         assert!(!new(crate::api::KdfType::Argon2id, 1, Some(15), Some(1)));
         assert!(!new(crate::api::KdfType::Pbkdf2, 5_000, None, None));
