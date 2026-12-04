@@ -1285,13 +1285,9 @@ pub fn list(
         .iter()
         .filter(|entry| archive_visible(entry, archived))
         .filter_map(|entry| {
-            decrypt_list_cipher(entry, &fields)
-                .map_err(|e| {
-                    log::warn!("skipping entry {}: {e:#}", entry.id);
-                })
-                .ok()
+            skip_undecryptable(&entry.id, decrypt_list_cipher(entry, &fields))
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
     print_entry_list(&entries, &fields, raw)?;
@@ -1431,12 +1427,10 @@ pub fn search(
         .iter()
         .filter(|entry| archive_visible(entry, archived))
         .filter_map(|entry| {
-            decrypt_search_cipher(entry, true)
-                .map_err(|e| {
-                    log::warn!("skipping entry {}: {e:#}", entry.id);
-                })
-                .ok()
+            skip_undecryptable(&entry.id, decrypt_search_cipher(entry, true))
         })
+        .collect::<anyhow::Result<Vec<DecryptedSearchCipher>>>()?
+        .into_iter()
         .filter(|entry| entry.search_match(term, folder))
         .map(std::convert::Into::into)
         .collect();
@@ -1964,14 +1958,13 @@ fn find_entry_undecrypted(
         .iter()
         .filter(|entry| archive_visible(entry, archived))
         .filter_map(|entry| {
-            decrypt_search_cipher(entry, false)
-                .map(|decrypted| (entry.clone(), decrypted))
-                .map_err(|e| {
-                    log::warn!("skipping entry {}: {e:#}", entry.id);
-                })
-                .ok()
+            skip_undecryptable(
+                &entry.id,
+                decrypt_search_cipher(entry, false)
+                    .map(|decrypted| (entry.clone(), decrypted)),
+            )
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     let (entry, _) = find_entry_raw(
         &ciphers,
         &needle,
@@ -2099,6 +2092,21 @@ fn decrypt_field(
             log::warn!("failed to decrypt {name}: {e}");
             None
         }
+    }
+}
+
+// an entry the agent rejects is skipped with a warning; any other error
+// (agent gone, socket broken) aborts
+fn skip_undecryptable<T>(
+    id: &str,
+    res: anyhow::Result<T>,
+) -> Option<anyhow::Result<T>> {
+    match res {
+        Err(e) if e.is::<crate::actions::DecryptRejected>() => {
+            log::warn!("skipping entry {id}: {e:#}");
+            None
+        }
+        res => Some(res),
     }
 }
 

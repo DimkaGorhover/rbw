@@ -2,6 +2,12 @@ use std::{io::Read as _, os::unix::ffi::OsStringExt as _};
 
 use anyhow::Context as _;
 
+/// The agent answered but could not decrypt (bad data); unlike a connection
+/// error, the caller may skip such an entry.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to decrypt: {0}")]
+pub struct DecryptRejected(pub String);
+
 pub fn register() -> anyhow::Result<()> {
     simple_action(rbw::protocol::Action::Register)
 }
@@ -99,7 +105,7 @@ pub fn decrypt(
     match res {
         rbw::protocol::Response::Decrypt { plaintext } => Ok(plaintext),
         rbw::protocol::Response::Error { error } => {
-            Err(anyhow::anyhow!("failed to decrypt: {error}"))
+            Err(DecryptRejected(error).into())
         }
         _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
     }
