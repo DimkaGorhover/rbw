@@ -1,8 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended",
-    ":pinAllExceptPeerDependencies"
+    "config:recommended"
   ],
   "lockFileMaintenance": {
     "enabled": true
@@ -13,6 +12,49 @@
       "security"
     ]
   },
+  "packageRules": [
+    {
+      "description": "RustCrypto crates share trait crates (cipher, digest, signature), so they only build when bumped together",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "aes",
+        "argon2",
+        "block-padding",
+        "cbc",
+        "hkdf",
+        "hmac",
+        "pbkdf2",
+        "pkcs8",
+        "rsa",
+        "sha1",
+        "sha2",
+        "signature"
+      ],
+      "groupName": "rustcrypto"
+    },
+    {
+      "description": "dev tools in mise.lock; rust stays separate since a new toolchain can fail clippy -Dwarnings",
+      "matchManagers": [
+        "mise"
+      ],
+      "matchPackageNames": [
+        "!rust"
+      ],
+      "groupName": "mise tools"
+    },
+    {
+      "description": "rand_8 is the rand 0.8 alias kept for dependents still on it; bumping it defeats its purpose",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "rand_8"
+      ],
+      "enabled": false
+    }
+  ],
   "customManagers": [
     {
       "description": "the renovate image pinned in the mise renovate task",
