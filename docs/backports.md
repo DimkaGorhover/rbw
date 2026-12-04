@@ -36,6 +36,9 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | — | url 2.5.9 (RUSTSEC-2026-0592), pin-project-lite (yanked) | P0 | taken | 0dddf9e | Advisories published after df1c419 |
 | doy#399 | pschmitt e74bea80 (idea) | Archived items hidden from `list`/`search`/`get` and never served by the SSH agent; `--archived`; edit keeps archive and favorite state; 1.15.1 so old agents are replaced | P1 | ported | ea09712, 6bbe7a6, f4fabb6, dfad335, d2da5d2 | [ADR 0002](adr/0002-archived-items.md); reimplemented, pschmitt's version is mixed with TUI and nix code |
 | pschmitt | 3ea5eeec (part) | No panic on a cipherstring whose type byte is below `'0'` (`wrapping_sub`) | P1 | ported | 7773303 | Version-collision half already fixed by 294276b; `cargo deny check` passes with the ignores above (2026-12-04) |
+| own | — | Toolchain pinned with mise (Rust 1.96.0 exact, tools via mise.lock), tasks mirroring CI | P1 | taken | 1a9f791 | One tool list for local and CI; new Rust releases can't break `-Dwarnings` unannounced |
+| own | — | prek git hooks; shellcheck fix in `bin/rbw-pinentry-keyring` (`printf '%b'`: a `%` in a prompt broke it) | P2 | taken | 0bd38ad | Deliberate one-off edit of an upstream script |
+| own | — | CI installs tools from mise.toml; lint job runs `mise run pre-commit` | P1 | taken | 0e5f1d8 | Not run until pushed |
 
 ## Pending
 
