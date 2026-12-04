@@ -60,6 +60,13 @@
   `PIN`, not `Spinner`), and exits non-zero when the entry has no such field.
   Before, a typo or a missing username printed nothing and exited 0.
 
+## 🔧 Changed
+
+* 📦 Dropped four dependencies (`futures`, `futures-channel`, `is-terminal`,
+  `urlencoding`) in favour of std and crates rbw already uses. No behaviour
+  change, except the SSO redirect URI now also escapes `-._~`, which servers
+  decode the same.
+
 ## [1.17.1] - 2026-12-04
 
 ## 🔒 Security

@@ -2,7 +2,7 @@ use crate::prelude::*;
 
 use std::io::{Read as _, Write as _};
 
-use is_terminal::IsTerminal as _;
+use std::io::IsTerminal as _;
 
 // when editing existing contents, empty piped input is refused, since it is
 // much more likely to come from running in a context without any stdin than

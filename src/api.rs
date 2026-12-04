@@ -1117,9 +1117,12 @@ impl Client {
                 + "/#/sso?clientId="
                 + "cli"
                 + "&redirectUri="
-                + urlencoding::encode(callback_url.as_str())
-                    .into_owned()
-                    .as_str()
+                + percent_encoding::utf8_percent_encode(
+                    &callback_url,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string()
+                .as_str()
                 + "&state="
                 + state.as_str()
                 + "&codeChallenge="
