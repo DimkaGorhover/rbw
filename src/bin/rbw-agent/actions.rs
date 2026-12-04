@@ -5,10 +5,10 @@ pub async fn register(
     sock: &mut crate::sock::Sock,
     environment: &rbw::protocol::Environment,
 ) -> anyhow::Result<()> {
-    let db = load_db_or_new().await?;
+    let db = load_db_or_new()?;
 
     if db.needs_login() {
-        let url_str = config_base_url().await?;
+        let url_str = config_base_url()?;
         let url = reqwest::Url::parse(&url_str)
             .context("failed to parse base url")?;
         let Some(host) = url.host_str() else {
@@ -17,7 +17,7 @@ pub async fn register(
             ));
         };
 
-        let email = config_email().await?;
+        let email = config_email()?;
 
         let mut err_msg = None;
         for i in 1_u8..=3 {
@@ -29,7 +29,7 @@ pub async fn register(
                 None
             };
             let client_id = rbw::pinentry::getpin(
-                &config_pinentry().await?,
+                &config_pinentry()?,
                 "API key client__id",
                 &format!("Log in to {host}"),
                 err.as_deref(),
@@ -39,7 +39,7 @@ pub async fn register(
             .await
             .context("failed to read client_id from pinentry")?;
             let client_secret = rbw::pinentry::getpin(
-                &config_pinentry().await?,
+                &config_pinentry()?,
                 "API key client__secret",
                 &format!("Log in to {host}"),
                 err.as_deref(),
@@ -81,10 +81,10 @@ pub async fn login(
     environment: &rbw::protocol::Environment,
     explicit: bool,
 ) -> anyhow::Result<()> {
-    let db = load_db_or_new().await?;
+    let db = load_db_or_new()?;
 
     if db.needs_login() || (explicit && db.refresh_token_rejected) {
-        let url_str = config_base_url().await?;
+        let url_str = config_base_url()?;
         let url = reqwest::Url::parse(&url_str)
             .context("failed to parse base url")?;
         let Some(host) = url.host_str() else {
@@ -93,7 +93,7 @@ pub async fn login(
             ));
         };
 
-        let email = config_email().await?;
+        let email = config_email()?;
 
         let mut err_msg = None;
         'attempts: for i in 1_u8..=3 {
@@ -105,7 +105,7 @@ pub async fn login(
                 None
             };
             let password = rbw::pinentry::getpin(
-                &config_pinentry().await?,
+                &config_pinentry()?,
                 "Master Password",
                 &format!("Log in to {host}"),
                 err.as_deref(),
@@ -249,7 +249,7 @@ async fn two_factor(
             None
         };
         let code = rbw::pinentry::getpin(
-            &config_pinentry().await?,
+            &config_pinentry()?,
             provider.header(),
             provider.message(),
             err.as_deref(),
@@ -341,7 +341,7 @@ async fn login_success(
     save_db(&db).await?;
 
     sync(None, state.clone()).await?;
-    let db = load_db().await?;
+    let db = load_db()?;
 
     let Some(protected_private_key) = db.protected_private_key else {
         return Err(anyhow::anyhow!(
@@ -380,7 +380,7 @@ async fn prompt_master_password(
     rbw::locked::Keys,
     std::collections::HashMap<String, rbw::locked::Keys>,
 )> {
-    let db = load_db().await?;
+    let db = load_db()?;
 
     let Some(kdf) = db.kdf else {
         return Err(anyhow::anyhow!("failed to find kdf type in db"));
@@ -404,7 +404,7 @@ async fn prompt_master_password(
         ));
     };
 
-    let email = config_email().await?;
+    let email = config_email()?;
 
     let mut err_msg = None;
     for i in 1_u8..=3 {
@@ -416,7 +416,7 @@ async fn prompt_master_password(
             None
         };
         let password = rbw::pinentry::getpin(
-            &config_pinentry().await?,
+            &config_pinentry()?,
             "Master Password",
             description,
             err.as_deref(),
@@ -522,7 +522,7 @@ pub async fn sync(
     sock: Option<&mut crate::sock::Sock>,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
-    let mut db = load_db().await?;
+    let mut db = load_db()?;
 
     let access_token = if let Some(access_token) = &db.access_token {
         access_token.clone()
@@ -544,7 +544,7 @@ pub async fn sync(
     // may already be consumed, so persist the new ones regardless. reload
     // the db so a concurrent sync is not overwritten.
     if let (Some(tokens), Err(_)) = (&tokens, &res) {
-        let mut current = load_db().await?;
+        let mut current = load_db()?;
         tokens.clone().store(&mut current);
         save_db(&current).await?;
     }
@@ -562,7 +562,7 @@ pub async fn sync(
                 // a concurrent sync may have rotated the token while this
                 // request was in flight, in which case the stored one is still
                 // valid, so only mark it if it is still the one we sent
-                let mut current = load_db().await?;
+                let mut current = load_db()?;
                 if current.refresh_token.as_deref()
                     == Some(refresh_token.as_str())
                 {
@@ -611,7 +611,7 @@ async fn decrypt_cipher(
     let needs_reprompt = {
         let mut state = state.lock().await;
         if !state.master_password_reprompt_initialized() {
-            let db = load_db().await?;
+            let db = load_db()?;
             state.set_master_password_reprompt(&db.entries);
         }
         state
@@ -780,34 +780,34 @@ async fn respond_encrypt(
     Ok(())
 }
 
-async fn config_email() -> anyhow::Result<String> {
-    let config = rbw::config::Config::load_async().await?;
+fn config_email() -> anyhow::Result<String> {
+    let config = rbw::config::Config::load()?;
     config.email.map_or_else(
         || Err(anyhow::anyhow!("failed to find email address in config")),
         Ok,
     )
 }
 
-async fn load_db() -> anyhow::Result<rbw::db::Db> {
-    let config = rbw::config::Config::load_async().await?;
-    if let Some(email) = &config.email {
-        rbw::db::Db::load_async(&config.server_name(), email)
-            .await
-            .map_err(anyhow::Error::new)
-    } else {
-        Err(anyhow::anyhow!("failed to find email address in config"))
-    }
+fn load_db() -> anyhow::Result<rbw::db::Db> {
+    let config = rbw::config::Config::load()?;
+    config.email.as_ref().map_or_else(
+        || Err(anyhow::anyhow!("failed to find email address in config")),
+        |email| {
+            rbw::db::Db::load(&config.server_name(), email)
+                .map_err(anyhow::Error::new)
+        },
+    )
 }
 
 // a missing db means we were never logged in. any other error (a file we
 // can't read, invalid json) must not be taken for that, or we would start an
 // interactive login and overwrite the cached vault
-async fn load_db_or_new() -> anyhow::Result<rbw::db::Db> {
-    match load_db().await {
+fn load_db_or_new() -> anyhow::Result<rbw::db::Db> {
+    match load_db() {
         Err(e)
             if matches!(
                 e.downcast_ref::<rbw::error::Error>(),
-                Some(rbw::error::Error::LoadDbAsync { source, .. })
+                Some(rbw::error::Error::LoadDb { source, .. })
                     if source.kind() == std::io::ErrorKind::NotFound
             ) =>
         {
@@ -818,7 +818,7 @@ async fn load_db_or_new() -> anyhow::Result<rbw::db::Db> {
 }
 
 async fn save_db(db: &rbw::db::Db) -> anyhow::Result<()> {
-    let config = rbw::config::Config::load_async().await?;
+    let config = rbw::config::Config::load()?;
     if let Some(email) = &config.email {
         db.save_async(&config.server_name(), email)
             .await
@@ -828,13 +828,13 @@ async fn save_db(db: &rbw::db::Db) -> anyhow::Result<()> {
     }
 }
 
-async fn config_base_url() -> anyhow::Result<String> {
-    let config = rbw::config::Config::load_async().await?;
+fn config_base_url() -> anyhow::Result<String> {
+    let config = rbw::config::Config::load()?;
     Ok(config.base_url())
 }
 
-async fn config_pinentry() -> anyhow::Result<String> {
-    let config = rbw::config::Config::load_async().await?;
+fn config_pinentry() -> anyhow::Result<String> {
+    let config = rbw::config::Config::load()?;
     Ok(config.pinentry)
 }
 
@@ -845,12 +845,9 @@ pub async fn subscribe_to_notifications(
         return Ok(());
     }
 
-    let config = rbw::config::Config::load_async()
-        .await
-        .context("Config is missing")?;
+    let config = rbw::config::Config::load().context("Config is missing")?;
     let email = config.email.clone().context("Config is missing email")?;
-    let db = rbw::db::Db::load_async(config.server_name().as_str(), &email)
-        .await?;
+    let db = rbw::db::Db::load(config.server_name().as_str(), &email)?;
     let access_token =
         db.access_token.context("Error getting access token")?;
 
@@ -899,7 +896,7 @@ pub async fn get_ssh_public_keys(
     };
     unlock_state(state.clone(), &environment).await?;
 
-    let db = load_db().await?;
+    let db = load_db()?;
     let mut pubkeys = Vec::new();
 
     for entry in ssh_key_entries(&db)? {
@@ -937,7 +934,7 @@ pub async fn find_ssh_private_key(
 
     let request_bytes = request_public_key.to_bytes();
 
-    let db = load_db().await?;
+    let db = load_db()?;
 
     for entry in ssh_key_entries(&db)? {
         if let rbw::db::EntryData::SshKey {

@@ -75,6 +75,8 @@
   agent. No behaviour change.
 * 🧹 `rbw add` and `rbw generate` now share one folder lookup. No behaviour
   change.
+* 🧹 Config and db files are now loaded by one synchronous function instead
+  of a sync and an async copy. No behaviour change.
 
 ## [1.17.1] - 2026-12-04
 

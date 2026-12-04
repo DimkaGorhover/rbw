@@ -2,8 +2,6 @@ use crate::prelude::*;
 
 use std::io::{Read as _, Write as _};
 
-use tokio::io::AsyncReadExt as _;
-
 #[derive(
     serde::Serialize, serde::Deserialize, Debug, Clone, Eq, PartialEq,
 )]
@@ -237,27 +235,6 @@ impl Db {
                 source,
                 file: file.clone(),
             })?;
-        let slf: Self = serde_json::from_str(&json)
-            .map_err(|source| Error::LoadDbJson { source, file })?;
-        Ok(slf)
-    }
-
-    pub async fn load_async(server: &str, email: &str) -> Result<Self> {
-        let file = crate::dirs::db_file(server, email);
-        let mut fh =
-            tokio::fs::File::open(&file).await.map_err(|source| {
-                Error::LoadDbAsync {
-                    source,
-                    file: file.clone(),
-                }
-            })?;
-        let mut json = String::new();
-        fh.read_to_string(&mut json).await.map_err(|source| {
-            Error::LoadDbAsync {
-                source,
-                file: file.clone(),
-            }
-        })?;
         let slf: Self = serde_json::from_str(&json)
             .map_err(|source| Error::LoadDbJson { source, file })?;
         Ok(slf)

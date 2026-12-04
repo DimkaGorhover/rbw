@@ -4,7 +4,7 @@ pub async fn register(
     email: &str,
     apikey: crate::locked::ApiKey,
 ) -> Result<()> {
-    let (client, config) = api_client_async().await?;
+    let (client, config) = api_client()?;
 
     client
         .register(email, &crate::config::device_id(&config).await?, &apikey)
@@ -27,7 +27,7 @@ pub async fn login(
     Option<u32>,
     String,
 )> {
-    let (client, config) = api_client_async().await?;
+    let (client, config) = api_client()?;
     let (kdf, iterations, memory, parallelism) =
         client.prelogin(email).await?;
 
@@ -65,7 +65,7 @@ pub async fn send_two_factor_email(
     email: &str,
     sso_email_2fa_session_token: &str,
 ) -> Result<()> {
-    let (client, config) = api_client_async().await?;
+    let (client, config) = api_client()?;
     client
         .send_email_login(
             email,
@@ -160,7 +160,7 @@ async fn sync_once(
     std::collections::HashMap<String, String>,
     Vec<crate::db::Entry>,
 )> {
-    let (client, _) = api_client_async().await?;
+    let (client, _) = api_client()?;
     client.sync(access_token).await
 }
 
@@ -352,18 +352,6 @@ async fn exchange_refresh_token_async(
 
 fn api_client() -> Result<(crate::api::Client, crate::config::Config)> {
     let config = crate::config::Config::load()?;
-    let client = crate::api::Client::new(
-        &config.base_url(),
-        &config.identity_url(),
-        &config.ui_url(),
-        config.client_cert_path(),
-    );
-    Ok((client, config))
-}
-
-async fn api_client_async(
-) -> Result<(crate::api::Client, crate::config::Config)> {
-    let config = crate::config::Config::load_async().await?;
     let client = crate::api::Client::new(
         &config.base_url(),
         &config.identity_url(),
