@@ -7,6 +7,9 @@
 * 🐚 Bash completion no longer runs shell code hidden in vault entry names.
   Before, pressing Tab after `rbw get` could run a command if an entry was
   named like `$(...)`. Names are now inserted as one quoted word.
+* 🔑 The git credential helper now looks up the full URL only. Before, it also
+  tried the bare host name, which could return the password of a lookalike
+  host. Entries found only by name (no URI) no longer match; add a URI.
 
 ## [1.17.1] - 2026-12-04
 
