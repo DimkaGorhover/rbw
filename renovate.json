@@ -12,13 +12,5 @@
     "labels": [
       "security"
     ]
-  },
-  "packageRules": [
-    {
-      "matchManagers": [
-        "github-actions"
-      ],
-      "groupName": "github actions"
-    }
-  ]
+  }
 }

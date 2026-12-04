@@ -164,7 +164,7 @@ repos:
       - id: trailing-whitespace
         groups:
           - modify
-        files: &fork_owned ^(docs/|\.github/|mise\.toml$|\.pre-commit-config\.yaml$|\.yamllint\.yaml$|renovate\.json$)
+        files: &fork_owned ^(docs/|mise\.toml$|\.pre-commit-config\.yaml$|\.yamllint\.yaml$|renovate\.json$)
       - id: end-of-file-fixer
         groups:
           - modify
