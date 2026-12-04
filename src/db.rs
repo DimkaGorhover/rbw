@@ -19,11 +19,18 @@ pub struct Entry {
     pub history: Vec<HistoryEntry>,
     pub key: Option<String>,
     pub master_password_reprompt: crate::api::CipherRepromptType,
+    // set when the item is in the user's Bitwarden archive
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_date: Option<String>,
 }
 
 impl Entry {
     pub fn master_password_reprompt(&self) -> bool {
         self.master_password_reprompt != crate::api::CipherRepromptType::None
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.archived_date.is_some()
     }
 }
 
@@ -184,6 +191,11 @@ pub struct Db {
     // usable, so that this doesn't require network access to read them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refresh_token_rejected: bool,
+    // set by a sync that knows about bitwarden's archive. a db without it
+    // was written by an older version, so its entries carry no archive
+    // state and archived ssh keys can't be told apart from active ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archive_aware: bool,
 
     pub kdf: Option<crate::api::KdfType>,
     pub iterations: Option<u32>,
@@ -197,6 +209,17 @@ pub struct Db {
 }
 
 impl Db {
+    // the ssh key entries the agent may serve: none at all until the db has
+    // been written by an archive-aware sync, and never archived ones
+    pub fn ssh_key_entries(&self) -> Option<impl Iterator<Item = &Entry>> {
+        self.archive_aware.then(|| {
+            self.entries.iter().filter(|entry| {
+                matches!(entry.data, EntryData::SshKey { .. })
+                    && !entry.is_archived()
+            })
+        })
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -311,14 +334,64 @@ fn write_atomic(file: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
 mod test {
     use super::*;
 
+    // a db as written by versions before the optional flags existed
+    const OLD_DB_JSON: &str = r#"{"access_token":"a","refresh_token":"r","kdf":null,"iterations":null,"memory":null,"parallelism":null,"protected_key":null,"protected_private_key":null,"protected_org_keys":{},"entries":[]}"#;
+
+    fn ssh_entry(id: &str, archived_date: Option<&str>) -> Entry {
+        Entry {
+            id: id.to_string(),
+            org_id: None,
+            folder: None,
+            folder_id: None,
+            name: "encrypted name".to_string(),
+            data: EntryData::SshKey {
+                private_key: Some("encrypted private key".to_string()),
+                public_key: Some("encrypted public key".to_string()),
+                fingerprint: None,
+            },
+            fields: vec![],
+            notes: None,
+            history: vec![],
+            key: None,
+            master_password_reprompt: crate::api::CipherRepromptType::None,
+            archived_date: archived_date
+                .map(std::string::ToString::to_string),
+        }
+    }
+
+    #[test]
+    fn test_old_db_is_not_archive_aware() {
+        let db: Db = serde_json::from_str(OLD_DB_JSON).unwrap();
+        assert!(!db.archive_aware);
+        assert!(db.ssh_key_entries().is_none());
+    }
+
+    #[test]
+    fn test_ssh_key_entries_skip_archived() {
+        let mut note = ssh_entry("note", None);
+        note.data = EntryData::SecureNote;
+        let db = Db {
+            archive_aware: true,
+            entries: vec![
+                ssh_entry("active-key", None),
+                ssh_entry("archived-key", Some("2026-11-01T00:00:00Z")),
+                note,
+            ],
+            ..serde_json::from_str(OLD_DB_JSON).unwrap()
+        };
+        let ids: Vec<_> = db
+            .ssh_key_entries()
+            .unwrap()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["active-key"]);
+    }
+
     #[test]
     fn test_refresh_token_rejected_serialization() {
         // dbs written before the flag existed must still load, and the flag
         // shouldn't show up in the file unless it is set
-        let db: Db = serde_json::from_str(
-            r#"{"access_token":"a","refresh_token":"r","kdf":null,"iterations":null,"memory":null,"parallelism":null,"protected_key":null,"protected_private_key":null,"protected_org_keys":{},"entries":[]}"#,
-        )
-        .unwrap();
+        let db: Db = serde_json::from_str(OLD_DB_JSON).unwrap();
         assert!(!db.refresh_token_rejected);
         let json = serde_json::to_string(&db).unwrap();
         assert!(!json.contains("refresh_token_rejected"));

@@ -4232,6 +4232,7 @@ mod test {
                 history: vec![],
                 key: None,
                 master_password_reprompt: rbw::api::CipherRepromptType::None,
+                archived_date: None,
             },
             DecryptedSearchCipher {
                 id: id.to_string(),

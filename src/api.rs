@@ -429,6 +429,8 @@ struct SyncResCipher {
     fields: Option<Vec<CipherField>>,
     #[serde(rename = "DeletedDate", alias = "deletedDate")]
     deleted_date: Option<String>,
+    #[serde(rename = "ArchivedDate", alias = "archivedDate", default)]
+    archived_date: Option<String>,
     #[serde(rename = "Key", alias = "key")]
     key: Option<String>,
     #[serde(rename = "Reprompt", alias = "reprompt")]
@@ -556,6 +558,7 @@ impl SyncResCipher {
             history,
             key: self.key.clone(),
             master_password_reprompt: self.reprompt,
+            archived_date: self.archived_date.clone(),
         })
     }
 }
@@ -1731,5 +1734,35 @@ mod test {
         );
         assert_eq!(access_token_user_id(&token(r#"{"exp":1}"#)), None);
         assert_eq!(access_token_user_id("not a jwt"), None);
+    }
+
+    // a secure note as the cloud sends it in /sync, with `extra` spliced in
+    fn sync_cipher(extra: &str) -> SyncResCipher {
+        serde_json::from_str(&format!(
+            r#"{{"id":"0b6a4a4e-0000-4000-8000-000000000000","name":"2.a|b|c","secureNote":{{"type":0}},"reprompt":0{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn test_archived_date_parsed() {
+        let cipher = sync_cipher(r#","archivedDate":"2026-11-01T00:00:00Z""#);
+        assert!(cipher.to_entry(&[]).unwrap().is_archived());
+    }
+
+    #[test]
+    fn test_archived_date_null_or_absent_is_not_archived() {
+        let cipher = sync_cipher(r#","archivedDate":null"#);
+        assert!(!cipher.to_entry(&[]).unwrap().is_archived());
+        let cipher = sync_cipher("");
+        assert!(!cipher.to_entry(&[]).unwrap().is_archived());
+    }
+
+    #[test]
+    fn test_trashed_and_archived_is_dropped() {
+        let cipher = sync_cipher(
+            r#","archivedDate":"2026-11-01T00:00:00Z","deletedDate":"2026-11-02T00:00:00Z""#,
+        );
+        assert!(cipher.to_entry(&[]).is_none());
     }
 }
