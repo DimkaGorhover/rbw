@@ -25,6 +25,9 @@
 
 ## 🐛 Fixed
 
+* 🧩 One vault entry that can't be decrypted no longer makes `get`, `edit`,
+  `rm`, `search` and `list` fail. The entry is skipped with a warning. Lookups
+  also stop decrypting notes and custom fields they never use.
 * 🔢 TOTP secrets that are valid but unusual no longer crash or fail. Before,
   `period=0`, `digits` of 10 or more, or a `steam:` secret without `//` could
   crash rbw, and lowercase `algorithm=sha256` or a mixed-case secret was

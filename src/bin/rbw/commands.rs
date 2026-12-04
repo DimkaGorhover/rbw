@@ -1288,8 +1288,14 @@ pub fn list(
         .entries
         .iter()
         .filter(|entry| archive_visible(entry, archived))
-        .map(|entry| decrypt_list_cipher(entry, &fields))
-        .collect::<anyhow::Result<_>>()?;
+        .filter_map(|entry| {
+            decrypt_list_cipher(entry, &fields)
+                .map_err(|e| {
+                    log::warn!("skipping entry {}: {e:#}", entry.id);
+                })
+                .ok()
+        })
+        .collect();
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
     print_entry_list(&entries, &fields, raw)?;
@@ -1428,14 +1434,16 @@ pub fn search(
         .entries
         .iter()
         .filter(|entry| archive_visible(entry, archived))
-        .map(decrypt_search_cipher)
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .map_or(true, |entry| entry.search_match(term, folder))
+        .filter_map(|entry| {
+            decrypt_search_cipher(entry, true)
+                .map_err(|e| {
+                    log::warn!("skipping entry {}: {e:#}", entry.id);
+                })
+                .ok()
         })
-        .map(|entry| entry.map(std::convert::Into::into))
-        .collect::<Result<_, anyhow::Error>>()?;
+        .filter(|entry| entry.search_match(term, folder))
+        .map(std::convert::Into::into)
+        .collect();
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
     print_entry_list(&entries, &fields, raw)?;
@@ -1993,11 +2001,15 @@ fn find_entry_undecrypted(
         .entries
         .iter()
         .filter(|entry| archive_visible(entry, archived))
-        .map(|entry| {
-            decrypt_search_cipher(entry)
+        .filter_map(|entry| {
+            decrypt_search_cipher(entry, false)
                 .map(|decrypted| (entry.clone(), decrypted))
+                .map_err(|e| {
+                    log::warn!("skipping entry {}: {e:#}", entry.id);
+                })
+                .ok()
         })
-        .collect::<anyhow::Result<_>>()?;
+        .collect();
     let (entry, _) = find_entry_raw(
         &ciphers,
         &needle,
@@ -2208,6 +2220,7 @@ fn decrypt_list_cipher(
 
 fn decrypt_search_cipher(
     entry: &rbw::db::Entry,
+    with_text: bool,
 ) -> anyhow::Result<DecryptedSearchCipher> {
     let id = entry.id.clone();
     let name = crate::actions::decrypt(
@@ -2231,9 +2244,11 @@ fn decrypt_search_cipher(
         .as_ref()
         .map(|folder| crate::actions::decrypt(folder, None, None))
         .transpose()?;
+    // notes and custom fields are only needed by `search`
     let notes = entry
         .notes
         .as_ref()
+        .filter(|_| with_text)
         .map(|notes| {
             crate::actions::decrypt(
                 notes,
@@ -2260,6 +2275,7 @@ fn decrypt_search_cipher(
     let fields = entry
         .fields
         .iter()
+        .filter(|_| with_text)
         .filter_map(|field| {
             if field.ty == Some(rbw::api::FieldType::Hidden) {
                 None
