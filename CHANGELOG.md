@@ -66,6 +66,9 @@
   `urlencoding`) in favour of std and crates rbw already uses. No behaviour
   change, except the SSO redirect URI now also escapes `-._~`, which servers
   decode the same.
+* 📦 Dropped `axum` (and the web stack it pulled in). The SSO login callback
+  is now a small listener built on tokio. It ignores stray connections such
+  as a browser's favicon request and still accepts the first real callback.
 
 ## [1.17.1] - 2026-12-04
 

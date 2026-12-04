@@ -1516,77 +1516,80 @@ async fn find_free_port(bottom: u16, top: u16) -> Result<u16> {
     })
 }
 
-#[derive(Clone)]
-struct SSOHandlerState {
-    state: String,
-    sender: tokio::sync::mpsc::Sender<Result<String>>,
+const SSO_MAX_REQUEST: usize = 64 * 1024;
+const SSO_READ_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(5);
+
+/// Reads the request head; `None` if it times out, overflows or is not a
+/// `GET /?...` (browsers open idle spare sockets and fetch `/favicon.ico`).
+async fn read_sso_request(
+    conn: &mut tokio::net::TcpStream,
+) -> Option<std::collections::HashMap<String, String>> {
+    use tokio::io::AsyncReadExt as _;
+
+    let mut buf = Vec::new();
+    let read = async {
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            if buf.len() > SSO_MAX_REQUEST {
+                return false;
+            }
+            if !matches!(conn.read_buf(&mut buf).await, Ok(n) if n > 0) {
+                return false;
+            }
+        }
+        true
+    };
+    if !tokio::time::timeout(SSO_READ_TIMEOUT, read).await.ok()? {
+        return None;
+    }
+    let line = buf.split(|&b| b == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?;
+    let target = line.strip_prefix("GET /?")?.split(' ').next()?;
+    Some(
+        url::form_urlencoded::parse(target.as_bytes())
+            .into_owned()
+            .collect(),
+    )
 }
 
 async fn start_sso_callback_server(
     listener: tokio::net::TcpListener,
     state: &str,
 ) -> Result<String> {
-    let (shut_sender, shut_receiver) = tokio::sync::mpsc::channel(1);
-    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    use tokio::io::AsyncWriteExt as _;
 
-    let sso_handler_state = std::sync::Arc::new(SSOHandlerState {
-        state: state.to_string(),
-        sender: shut_sender,
-    });
-
-    let app = axum::Router::new()
-        .route("/", axum::routing::get(handle_sso_callback))
-        .with_state(sso_handler_state);
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown(sso_server_graceful_shutdown(
-            sender,
-            shut_receiver,
-        ))
-        .await
-        .map_err(|e| Error::FailedToProcessSSOCallback {
-            msg: e.to_string(),
+    loop {
+        let (mut conn, _) = listener.accept().await.map_err(|e| {
+            Error::FailedToProcessSSOCallback { msg: e.to_string() }
         })?;
-
-    receiver.recv().await.unwrap()
-}
-
-async fn sso_server_graceful_shutdown(
-    sender: tokio::sync::mpsc::Sender<Result<String>>,
-    mut receiver: tokio::sync::mpsc::Receiver<Result<String>>,
-) {
-    sender.send(receiver.recv().await.unwrap()).await.unwrap();
-}
-
-async fn handle_sso_callback(
-    axum::extract::State(state): axum::extract::State<
-        std::sync::Arc<SSOHandlerState>,
-    >,
-    axum::extract::Query(params): axum::extract::Query<
-        std::collections::HashMap<String, String>,
-    >,
-) -> axum::http::Response<String> {
-    match sso_query_code(&params, state.state.as_str()) {
-        Ok(sso_code) => {
-            state.sender.send(Ok(sso_code)).await.unwrap();
-
-            axum::http::Response::builder().status(axum::http::StatusCode::OK).
-            body(
-                "<html><head><title>Success | rbw</title></head><body> \
-                  <h1>Successfully authenticated with rbw</h1> \
-                  <p>You may now close this tab and return to the terminal.</p> \
-                  </body></html>".to_string()).unwrap()
-        }
-        Err(e) => {
-            state.sender.send(Err(e)).await.unwrap();
-
-            axum::http::Response::builder().status(axum::http::StatusCode::BAD_REQUEST).
-            body(
-                "<html><head><title>Failed | rbw</title></head><body> \
-                  <h1>Something went wrong logging into the rbw</h1> \
-                  <p>You may now close this tab and return to the terminal.</p> \
-                  </body></html>".to_string()).unwrap()
-        }
+        let Some(params) = read_sso_request(&mut conn).await else {
+            continue;
+        };
+        let result = sso_query_code(&params, state);
+        let (status, title, heading) = if result.is_ok() {
+            ("200 OK", "Success", "Successfully authenticated with rbw")
+        } else {
+            (
+                "400 Bad Request",
+                "Failed",
+                "Something went wrong logging into the rbw",
+            )
+        };
+        let body = format!(
+            "<html><head><title>{title} | rbw</title></head><body> \
+             <h1>{heading}</h1> \
+             <p>You may now close this tab and return to the terminal.</p> \
+             </body></html>"
+        );
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        // the browser reply is best effort; the code is already in hand
+        let _ = conn.write_all(resp.as_bytes()).await;
+        let _ = conn.shutdown().await;
+        return result;
     }
 }
 
@@ -1787,5 +1790,76 @@ mod test {
             r#","archivedDate":"2026-11-01T00:00:00Z","deletedDate":"2026-11-02T00:00:00Z""#,
         );
         assert!(cipher.to_entry(&[]).is_none());
+    }
+
+    async fn sso_roundtrip(
+        requests: &[&str],
+        state: &str,
+    ) -> (Result<String>, String) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = state.to_string();
+        let server = tokio::spawn(async move {
+            start_sso_callback_server(listener, &state).await
+        });
+        let mut last = String::new();
+        // keep idle sockets open until the server is done
+        let mut held = vec![];
+        for req in requests {
+            let mut conn =
+                tokio::net::TcpStream::connect(addr).await.unwrap();
+            if req.is_empty() {
+                held.push(conn);
+                continue;
+            }
+            conn.write_all(req.as_bytes()).await.unwrap();
+            if req.contains("code=") {
+                let mut buf = String::new();
+                conn.read_to_string(&mut buf).await.unwrap();
+                last = buf;
+            }
+            held.push(conn);
+        }
+        let res = server.await.unwrap();
+        drop(held);
+        (res, last)
+    }
+
+    #[tokio::test]
+    async fn test_sso_callback_ok() {
+        let (res, resp) = sso_roundtrip(
+            &["GET /?code=XYZ&state=abc_identifier=foo HTTP/1.1\r\nHost: x\r\n\r\n"],
+            "abc",
+        )
+        .await;
+        assert_eq!(res.unwrap(), "XYZ");
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn test_sso_callback_bad_state() {
+        let (res, resp) = sso_roundtrip(
+            &["GET /?code=XYZ&state=bad HTTP/1.1\r\nHost: x\r\n\r\n"],
+            "abc",
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn test_sso_callback_ignores_idle_and_favicon() {
+        let (res, _) = sso_roundtrip(
+            &[
+                "",
+                "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n",
+                "GET /?code=XYZ&state=abc_identifier=foo HTTP/1.1\r\nHost: x\r\n\r\n",
+            ],
+            "abc",
+        )
+        .await;
+        assert_eq!(res.unwrap(), "XYZ");
     }
 }
