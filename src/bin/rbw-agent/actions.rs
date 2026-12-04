@@ -537,6 +537,9 @@ pub async fn sync(
         // rejection. remember that instead, so that syncing fails without
         // contacting the server until the next `rbw login`.
         Err(rbw::error::Error::RefreshTokenInvalid) => {
+            log::warn!(
+                "refresh token rejected: archive changes in Bitwarden are not seen until 'rbw login'"
+            );
             // a concurrent sync may have rotated the token while this
             // request was in flight, in which case the stored one is still
             // valid, so only mark it if it is still the one we sent
@@ -906,6 +909,17 @@ pub async fn subscribe_to_notifications(
         .map_or_else(|| Ok(()), |err| Err(anyhow::anyhow!(err.to_string())))
 }
 
+const SSH_NEEDS_SYNC: &str = "SSH keys are unavailable until the vault is synced by this version of rbw: run 'rbw sync' (or 'rbw login' if the session was rejected)";
+
+fn ssh_key_entries(
+    db: &rbw::db::Db,
+) -> anyhow::Result<impl Iterator<Item = &rbw::db::Entry>> {
+    db.ssh_key_entries().ok_or_else(|| {
+        log::warn!("{SSH_NEEDS_SYNC}");
+        anyhow::anyhow!(SSH_NEEDS_SYNC)
+    })
+}
+
 pub async fn get_ssh_public_keys(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<Vec<String>> {
@@ -919,7 +933,7 @@ pub async fn get_ssh_public_keys(
     let db = load_db().await?;
     let mut pubkeys = Vec::new();
 
-    for entry in db.entries {
+    for entry in ssh_key_entries(&db)? {
         if let rbw::db::EntryData::SshKey {
             public_key: Some(encrypted),
             ..
@@ -956,7 +970,7 @@ pub async fn find_ssh_private_key(
 
     let db = load_db().await?;
 
-    for entry in db.entries {
+    for entry in ssh_key_entries(&db)? {
         if let rbw::db::EntryData::SshKey {
             private_key,
             public_key,
