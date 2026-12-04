@@ -2,35 +2,58 @@
 
 ## [Unreleased]
 
-Fork of doy/rbw. Fixes and hardening are cherry-picked from
-neumannt/rbw and torreirow/rbw, and the commits say where each came from.
+Fork of doy/rbw. Fixes are taken from other forks one reviewed commit at a
+time; [docs/backports.md](docs/backports.md) lists every item evaluated and
+[docs/adr/](docs/adr/) the bigger decisions. Sources are credited inline.
 
-## Fixed
+## 🔒 Security
 
-* Rotated refresh tokens are saved, and rbw stops retrying once the
-  server rejects one. Cached entries stay readable when that happens
-  (doy/rbw#378).
-* `rbw add` and `rbw edit` send `encryptedFor`, which Vaultwarden 1.37
-  requires (doy/rbw#385).
-* `rbw edit` now edits the entry as the server has it. It no longer
-  drops passkeys, favorite, reprompt or archive state, and it encrypts
-  with the entry's own item key (doy/rbw#364).
-* `rbw edit` refuses empty piped input.
-* The db is saved atomically.
-* The agent no longer panics when a client disconnects before an error
-  response.
-* Lock and sync timers keep running while the system is suspended.
-* Pinentry uses the agent's own environment until a client connects.
-* The protocol version calculation is fixed.
+* 🗄️ Items in your Bitwarden archive are no longer shown by `rbw list`,
+  `rbw search` or `rbw get`, and the SSH agent no longer offers or signs with
+  archived SSH keys once it has synced (doy#399,
+  [ADR 0002](docs/adr/0002-archived-items.md)). **After upgrading, run
+  `rbw stop-agent`** (or any `rbw` command) so the old agent is replaced. If
+  `ssh` then reports no identities, run `rbw sync` (or `rbw login` if your
+  session was rejected): the agent refuses SSH keys from a database written
+  by an older version.
+* 🖥️ Vault data printed to a terminal can no longer carry escape sequences
+  or bidi overrides (neumannt@8372c9b).
+* 🔐 Each `locked::Vec` gets its own page-aligned pages, so dropping one no
+  longer munlocks memory that other secrets share (neumannt@f05863b,
+  neumannt@1725906, [ADR 0004](docs/adr/0004-page-aligned-locked-memory.md)).
+* 📦 Dependencies are updated for advisories in rustls, rustls-webpki, bytes,
+  quick-xml, anyhow, rand, rustix, tokio and url, and a yanked
+  pin-project-lite is replaced.
 
-## Security
+## ✨ Added
 
-* Vault data printed to a terminal can no longer carry escape sequences
-  or bidi overrides.
-* Each `locked::Vec` gets its own page-aligned pages, so dropping one no
-  longer munlocks memory that other secrets share.
-* Dependencies are updated for advisories in rustls, rustls-webpki,
-  bytes, quick-xml, anyhow, rand, rustix and tokio.
+* 🗄️ `rbw list --archived`, `rbw search --archived` and `rbw get --archived`
+  show only archived items. `rbw get <uuid>` finds an item whether it is
+  archived or not (doy#399).
+
+## 🐛 Fixed
+
+* ✏️ `rbw edit` now edits the entry as the server has it. It no longer drops
+  passkeys, favorite, reprompt or archive state, and it encrypts with the
+  entry's own item key (neumannt@99dc658, doy#364,
+  [ADR 0003](docs/adr/0003-raw-cipher-edit.md)).
+* ✏️ `rbw edit` refuses empty piped input instead of wiping the password and
+  notes (neumannt@842dc71, doy#377).
+* ✏️ `rbw add` and `rbw edit` send `encryptedFor`, which Vaultwarden 1.37
+  requires (neumannt@4019e47, doy#385).
+* 🔑 Rotated refresh tokens are saved, and rbw stops retrying once the server
+  rejects one. Cached entries stay readable when that happens
+  (neumannt@6f3eae1, neumannt@b635571, neumannt@5ac3f99, doy#378).
+* 💾 The database is saved atomically, so the first sync after login no longer
+  fails (neumannt@5d70db9, doy#393).
+* 🤖 The agent no longer panics when a client disconnects before an error
+  response (neumannt@aebae27).
+* ⏱️ Lock and sync timers keep running while the system is suspended
+  (neumannt@feb7847).
+* 🔐 Pinentry uses the agent's own environment until a client connects
+  (neumannt@418a4f1).
+* 🤖 The protocol version calculation is fixed, so a mismatched agent is
+  always detected (neumannt@d153cf0).
 
 ## [1.15.0] - 2025-12-31
 

@@ -34,6 +34,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | 7690390 | Clippy lints from Rust 1.96 | P3 | taken | 7690390 | CI runs clippy with `-Dwarnings` |
 | own | e843b71 | Release workflow, Renovate, fork changelog | P2 | taken | e843b71 | Modelled on torreirow's release workflow |
 | own | — | url 2.5.9 (RUSTSEC-2026-0592), pin-project-lite (yanked) | P0 | taken | 0dddf9e | Advisories published after df1c419 |
+| doy#399 | pschmitt e74bea80 (idea) | Archived items hidden from `list`/`search`/`get` and never served by the SSH agent; `--archived`; edit keeps archive and favorite state; 1.15.1 so old agents are replaced | P1 | ported | ea09712, 6bbe7a6, f4fabb6, dfad335, this commit | [ADR 0002](adr/0002-archived-items.md); reimplemented, pschmitt's version is mixed with TUI and nix code |
 
 ## Pending
 
@@ -44,7 +45,6 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | RUSTSEC-2026-0620 | curve25519-dalek 4.x AVX-512 bug | P0 | pending | — | Ignored in deny.toml; needs ssh-key 0.7 |
 | own | RUSTSEC-2026-0542 | humantime unmaintained | P1 | pending | — | Ignored in deny.toml; one call site (password history timestamp). neumannt 664d952 trims it |
 | pschmitt | 3ea5eeec (part) | Crash on a malformed cipherstring (`ty[0] - b'0'` underflow) | P1 | pending | — | This round |
-| doy#399 | pschmitt e74bea80 (idea) | Archived items shown by `list`/`search`/`get` and served by the SSH agent | P1 | pending | — | This round ([ADR 0002](adr/0002-archived-items.md)) |
 | pschmitt | 46186ec6 | Modern `Bitwarden-Client-Version` header: EU login `invalid_client_version` (doy#400), FIDO2 edits (doy#328), maybe doy#318, doy#267 | P1 | pending | — | Login sends the crate version, sync hardcodes `2024.12.0` (`src/api.rs`) |
 | doy#401 | pschmitt 87fc5ed (reference) | New account crypto format (`data` blob, COSE keys) breaks sync | P1 | pending | — | Separate project with an ADR; owner's vault not affected |
 | doy#392 | pschmitt 762758c (bundled) | `rbw get` exits 0 when decryption failed | P1 | pending | — | Small own fix in `commands.rs` |
