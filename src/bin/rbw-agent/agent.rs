@@ -1,4 +1,3 @@
-use anyhow::Context as _;
 use futures_util::StreamExt as _;
 
 pub struct Agent {
@@ -66,9 +65,21 @@ impl Agent {
         while let Some(event) = stream.next().await {
             match event {
                 Event::Request(res) => {
-                    let mut sock = crate::sock::Sock::new(
-                        res.context("failed to accept incoming connection")?,
-                    );
+                    let stream = match res {
+                        Ok(stream) => stream,
+                        Err(e) => {
+                            eprintln!(
+                                "failed to accept incoming connection: {e}"
+                            );
+                            // without a pause, EMFILE would spin this loop
+                            tokio::time::sleep(
+                                std::time::Duration::from_millis(100),
+                            )
+                            .await;
+                            continue;
+                        }
+                    };
+                    let mut sock = crate::sock::Sock::new(stream);
                     let state = self.state.clone();
                     tokio::spawn(async move {
                         let res =

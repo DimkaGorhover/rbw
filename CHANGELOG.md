@@ -25,6 +25,9 @@
 
 ## 🐛 Fixed
 
+* 🔌 The agent keeps running when accepting a connection fails (for example
+  when it runs out of file descriptors). Before, one failed `accept` stopped
+  the agent for good.
 * 📝 `rbw edit` no longer deletes note lines that start with `#` (such as
   `# Backup codes`). Only the help text it adds itself is removed now.
 * ⏱️ `sync_interval = 0` now really means no automatic sync. Before, the first
