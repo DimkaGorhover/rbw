@@ -53,6 +53,9 @@
 * 🔓 The agent no longer stalls other requests while it sends an encrypt
   reply. Before, a client that stopped reading held the state lock and blocked
   every other agent request.
+* 🔎 `rbw get --field` now prefers an exact custom field name (`pin` finds
+  `PIN`, not `Spinner`), and exits non-zero when the entry has no such field.
+  Before, a typo or a missing username printed nothing and exited 0.
 
 ## [1.17.1] - 2026-12-04
 

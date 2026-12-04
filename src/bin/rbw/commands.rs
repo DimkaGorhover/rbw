@@ -408,61 +408,62 @@ impl DecryptedCipher {
         }
     }
 
-    fn display_field(&self, desc: &str, field: &str, clipboard: bool) {
+    /// Custom field by name: an exact (case-insensitive) match wins over the
+    /// first substring match.
+    fn custom_field(&self, field: &str) -> Option<&str> {
+        let field = field.to_lowercase();
+        let named =
+            |f: &&DecryptedField| f.name.as_deref().map(str::to_lowercase);
+        let f = self
+            .fields
+            .iter()
+            .find(|f| named(f).is_some_and(|n| n == field))
+            .or_else(|| {
+                self.fields
+                    .iter()
+                    .find(|f| named(f).is_some_and(|n| n.contains(&field)))
+            })?;
+        Some(f.value.as_deref().unwrap_or(""))
+    }
+
+    /// Returns whether the field was found, not whether showing it worked.
+    fn display_field(
+        &self,
+        desc: &str,
+        field: &str,
+        clipboard: bool,
+    ) -> bool {
         let field = field.to_lowercase();
         let field = field.as_str();
-        match &self.data {
+        let value: Option<String> = match &self.data {
             DecryptedData::Login {
                 username,
                 totp,
                 uris,
                 ..
             } => match field.parse() {
-                Ok(Field::Notes) => {
-                    if let Some(notes) = &self.notes {
-                        val_display_or_store(clipboard, notes);
-                    }
-                }
-                Ok(Field::Username) => {
-                    if let Some(username) = &username {
-                        val_display_or_store(clipboard, username);
-                    }
-                }
+                Ok(Field::Notes) => self.notes.clone(),
+                Ok(Field::Username) => username.clone(),
                 Ok(Field::Totp) => {
-                    if let Some(totp) = totp {
-                        match generate_totp(totp) {
-                            Ok(code) => {
-                                val_display_or_store(clipboard, &code);
-                            }
-                            Err(e) => {
-                                eprintln!("{e}");
-                            }
+                    let Some(totp) = totp else { return false };
+                    match generate_totp(totp) {
+                        Ok(code) => Some(code),
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return true;
                         }
                     }
                 }
-                Ok(Field::Uris) => {
-                    if let Some(uris) = uris {
-                        let uri_strs: Vec<_> =
-                            uris.iter().map(|uri| uri.uri.clone()).collect();
-                        val_display_or_store(clipboard, &uri_strs.join("\n"));
-                    }
-                }
+                Ok(Field::Uris) => uris.as_ref().map(|uris| {
+                    let uri_strs: Vec<_> =
+                        uris.iter().map(|uri| uri.uri.clone()).collect();
+                    uri_strs.join("\n")
+                }),
                 Ok(Field::Password) => {
                     self.display_short(desc, clipboard);
+                    return true;
                 }
-                _ => {
-                    for f in &self.fields {
-                        if let Some(name) = &f.name {
-                            if name.to_lowercase().as_str().contains(field) {
-                                val_display_or_store(
-                                    clipboard,
-                                    f.value.as_deref().unwrap_or(""),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
+                _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::Card {
                 cardholder_name,
@@ -474,58 +475,24 @@ impl DecryptedCipher {
             } => match field.parse() {
                 Ok(Field::CardNumber) => {
                     self.display_short(desc, clipboard);
+                    return true;
                 }
                 Ok(Field::Expiration) => {
                     if let (Some(month), Some(year)) = (exp_month, exp_year) {
-                        val_display_or_store(
-                            clipboard,
-                            &format!("{month}/{year}"),
-                        );
+                        Some(format!("{month}/{year}"))
+                    } else {
+                        None
                     }
                 }
-                Ok(Field::ExpMonth) => {
-                    if let Some(exp_month) = exp_month {
-                        val_display_or_store(clipboard, exp_month);
-                    }
-                }
-                Ok(Field::ExpYear) => {
-                    if let Some(exp_year) = exp_year {
-                        val_display_or_store(clipboard, exp_year);
-                    }
-                }
-                Ok(Field::Cvv) => {
-                    if let Some(code) = code {
-                        val_display_or_store(clipboard, code);
-                    }
-                }
+                Ok(Field::ExpMonth) => exp_month.clone(),
+                Ok(Field::ExpYear) => exp_year.clone(),
+                Ok(Field::Cvv) => code.clone(),
                 Ok(Field::Name | Field::Cardholder) => {
-                    if let Some(cardholder_name) = cardholder_name {
-                        val_display_or_store(clipboard, cardholder_name);
-                    }
+                    cardholder_name.clone()
                 }
-                Ok(Field::Brand) => {
-                    if let Some(brand) = brand {
-                        val_display_or_store(clipboard, brand);
-                    }
-                }
-                Ok(Field::Notes) => {
-                    if let Some(notes) = &self.notes {
-                        val_display_or_store(clipboard, notes);
-                    }
-                }
-                _ => {
-                    for f in &self.fields {
-                        if let Some(name) = &f.name {
-                            if name.to_lowercase().as_str().contains(field) {
-                                val_display_or_store(
-                                    clipboard,
-                                    f.value.as_deref().unwrap_or(""),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
+                Ok(Field::Brand) => brand.clone(),
+                Ok(Field::Notes) => self.notes.clone(),
+                _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::Identity {
                 address1,
@@ -545,147 +512,60 @@ impl DecryptedCipher {
             } => match field.parse() {
                 Ok(Field::Name) => {
                     self.display_short(desc, clipboard);
+                    return true;
                 }
-                Ok(Field::Email) => {
-                    if let Some(email) = email {
-                        val_display_or_store(clipboard, email);
-                    }
-                }
+                Ok(Field::Email) => email.clone(),
                 Ok(Field::Address) => {
-                    let mut strs = vec![];
-                    if let Some(address1) = address1 {
-                        strs.push(address1.clone());
-                    }
-                    if let Some(address2) = address2 {
-                        strs.push(address2.clone());
-                    }
-                    if let Some(address3) = address3 {
-                        strs.push(address3.clone());
-                    }
-                    if !strs.is_empty() {
-                        val_display_or_store(clipboard, &strs.join("\n"));
+                    let strs: Vec<_> = [address1, address2, address3]
+                        .iter()
+                        .copied()
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    if strs.is_empty() {
+                        None
+                    } else {
+                        Some(strs.join("\n"))
                     }
                 }
-                Ok(Field::City) => {
-                    if let Some(city) = city {
-                        val_display_or_store(clipboard, city);
-                    }
-                }
-                Ok(Field::State) => {
-                    if let Some(state) = state {
-                        val_display_or_store(clipboard, state);
-                    }
-                }
-                Ok(Field::PostalCode) => {
-                    if let Some(postal_code) = postal_code {
-                        val_display_or_store(clipboard, postal_code);
-                    }
-                }
-                Ok(Field::Country) => {
-                    if let Some(country) = country {
-                        val_display_or_store(clipboard, country);
-                    }
-                }
-                Ok(Field::Phone) => {
-                    if let Some(phone) = phone {
-                        val_display_or_store(clipboard, phone);
-                    }
-                }
-                Ok(Field::Ssn) => {
-                    if let Some(ssn) = ssn {
-                        val_display_or_store(clipboard, ssn);
-                    }
-                }
-                Ok(Field::License) => {
-                    if let Some(license_number) = license_number {
-                        val_display_or_store(clipboard, license_number);
-                    }
-                }
-                Ok(Field::Passport) => {
-                    if let Some(passport_number) = passport_number {
-                        val_display_or_store(clipboard, passport_number);
-                    }
-                }
-                Ok(Field::Username) => {
-                    if let Some(username) = username {
-                        val_display_or_store(clipboard, username);
-                    }
-                }
-                Ok(Field::Notes) => {
-                    if let Some(notes) = &self.notes {
-                        val_display_or_store(clipboard, notes);
-                    }
-                }
-                _ => {
-                    for f in &self.fields {
-                        if let Some(name) = &f.name {
-                            if name.to_lowercase().as_str().contains(field) {
-                                val_display_or_store(
-                                    clipboard,
-                                    f.value.as_deref().unwrap_or(""),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
+                Ok(Field::City) => city.clone(),
+                Ok(Field::State) => state.clone(),
+                Ok(Field::PostalCode) => postal_code.clone(),
+                Ok(Field::Country) => country.clone(),
+                Ok(Field::Phone) => phone.clone(),
+                Ok(Field::Ssn) => ssn.clone(),
+                Ok(Field::License) => license_number.clone(),
+                Ok(Field::Passport) => passport_number.clone(),
+                Ok(Field::Username) => username.clone(),
+                Ok(Field::Notes) => self.notes.clone(),
+                _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::SecureNote => match field.parse() {
                 Ok(Field::Notes) => {
                     self.display_short(desc, clipboard);
+                    return true;
                 }
-                _ => {
-                    for f in &self.fields {
-                        if let Some(name) = &f.name {
-                            if name.to_lowercase().as_str().contains(field) {
-                                val_display_or_store(
-                                    clipboard,
-                                    f.value.as_deref().unwrap_or(""),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
+                _ => self.custom_field(field).map(str::to_string),
             },
             DecryptedData::SshKey {
                 fingerprint,
                 private_key,
                 ..
             } => match field.parse() {
-                Ok(Field::Fingerprint) => {
-                    if let Some(fingerprint) = fingerprint {
-                        val_display_or_store(clipboard, fingerprint);
-                    }
-                }
+                Ok(Field::Fingerprint) => fingerprint.clone(),
                 Ok(Field::PublicKey) => {
                     self.display_short(desc, clipboard);
+                    return true;
                 }
-                Ok(Field::PrivateKey) => {
-                    if let Some(private_key) = private_key {
-                        val_display_or_store(clipboard, private_key);
-                    }
-                }
-                Ok(Field::Notes) => {
-                    if let Some(notes) = &self.notes {
-                        val_display_or_store(clipboard, notes);
-                    }
-                }
-                _ => {
-                    for f in &self.fields {
-                        if let Some(name) = &f.name {
-                            if name.to_lowercase().as_str().contains(field) {
-                                val_display_or_store(
-                                    clipboard,
-                                    f.value.as_deref().unwrap_or(""),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
+                Ok(Field::PrivateKey) => private_key.clone(),
+                Ok(Field::Notes) => self.notes.clone(),
+                _ => self.custom_field(field).map(str::to_string),
             },
-        }
+        };
+        value.is_some_and(|v| {
+            val_display_or_store(clipboard, &v);
+            true
+        })
     }
 
     fn display_long(&self, desc: &str, clipboard: bool) {
@@ -1450,7 +1330,11 @@ pub fn get(
     } else if full {
         decrypted.display_long(&desc, clipboard);
     } else if let Some(field) = field {
-        decrypted.display_field(&desc, field, clipboard);
+        if !decrypted.display_field(&desc, field, clipboard) {
+            return Err(anyhow::anyhow!(
+                "no field '{field}' on entry '{desc}'"
+            ));
+        }
     } else {
         decrypted.display_short(&desc, clipboard);
     }
@@ -2978,6 +2862,27 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_custom_field_prefers_exact_name() {
+        let field = |n: &str, v: &str| DecryptedField {
+            name: Some(n.into()),
+            value: Some(v.into()),
+            ty: None,
+        };
+        let cipher = DecryptedCipher {
+            id: String::new(),
+            folder: None,
+            name: String::new(),
+            data: DecryptedData::SecureNote,
+            fields: vec![field("Spinner", "s"), field("PIN", "1234")],
+            notes: None,
+            history: vec![],
+        };
+        assert_eq!(cipher.custom_field("pin"), Some("1234"));
+        assert_eq!(cipher.custom_field("spin"), Some("s"));
+        assert_eq!(cipher.custom_field("nope"), None);
+    }
 
     #[test]
     fn test_parse_editor_keeps_hash_lines() {
