@@ -861,7 +861,10 @@ impl Client {
         );
         let mut builder = reqwest::Client::builder()
             .user_agent(user_agent())
-            .default_headers(headers);
+            .default_headers(headers)
+            .connect_timeout(std::time::Duration::from_secs(30))
+            // per-read, not whole-request, so a big /sync on a slow link survives
+            .read_timeout(std::time::Duration::from_secs(60));
         if let Some(id) = self.identity()? {
             builder = builder.identity(id);
         }
@@ -1129,7 +1132,12 @@ impl Client {
         // open operation fails, instead of failing the whole process? E.g. docker container
         // case
 
-        let sso_code = callback_server.await?;
+        let sso_code = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            callback_server,
+        )
+        .await
+        .map_err(|_| Error::SsoCallbackTimeout)??;
 
         Ok((sso_code, sso_code_verifier, callback_url))
     }

@@ -84,16 +84,19 @@ pub async fn subscribe_to_notifications(
     >,
 ) -> Result<Connection, Box<dyn std::error::Error>> {
     let url = url::Url::parse(url.as_str())?;
-    let (ws_stream, _response) =
-        tokio_tungstenite::connect_async(url).await?;
+    let (ws_stream, _response) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        tokio_tungstenite::connect_async(url),
+    )
+    .await
+    .map_err(|_| "timed out connecting to the notifications server")??;
     let (mut write, read) = ws_stream.split();
 
     write
         .send(tokio_tungstenite::tungstenite::Message::Text(
             "{\"protocol\":\"messagepack\",\"version\":1}\x1e".into(),
         ))
-        .await
-        .unwrap();
+        .await?;
 
     let read_future = async move {
         let sending_channels = &sending_channels;

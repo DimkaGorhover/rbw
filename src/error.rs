@@ -21,6 +21,9 @@ pub enum Error {
     #[error("failed to create sso callback server: {err}")]
     CreateSSOCallbackServer { err: std::io::Error },
 
+    #[error("timed out waiting for the SSO login in the browser")]
+    SsoCallbackTimeout,
+
     #[error("failed to decrypt")]
     Decrypt { source: block_padding::Error },
 

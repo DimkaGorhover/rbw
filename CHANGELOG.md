@@ -25,6 +25,9 @@
 
 ## 🐛 Fixed
 
+* ⏱️ rbw no longer waits forever on a stalled server, a closed SSO browser
+  tab, or a push-notification server that never answers. Connecting now gives
+  up after 30 s, a silent server after 60 s, and SSO login after 5 minutes.
 * 🔌 The agent keeps running when accepting a connection fails (for example
   when it runs out of file descriptors). Before, one failed `accept` stopped
   the agent for good.
