@@ -1791,6 +1791,7 @@ pub fn edit(
         folder,
         ignore_case,
         false,
+        false,
     )
     .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
@@ -1931,6 +1932,7 @@ pub fn remove(
         folder,
         ignore_case,
         false,
+        true,
     )
     .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
@@ -2066,6 +2068,7 @@ fn find_entry(
         folder,
         ignore_case,
         archived,
+        false,
     )?;
     let decrypted_entry = decrypt_cipher(&entry)?;
     Ok((entry, decrypted_entry))
@@ -2079,6 +2082,7 @@ fn find_entry_undecrypted(
     folder: Option<&str>,
     ignore_case: bool,
     archived: bool,
+    exact_only: bool,
 ) -> anyhow::Result<rbw::db::Entry> {
     // an exact id is a deliberate pick, so it finds archived entries too
     if let Needle::Uuid(uuid, s) = needle {
@@ -2097,8 +2101,14 @@ fn find_entry_undecrypted(
                 .map(|decrypted| (entry.clone(), decrypted))
         })
         .collect::<anyhow::Result<_>>()?;
-    let (entry, _) =
-        find_entry_raw(&ciphers, &needle, username, folder, ignore_case)?;
+    let (entry, _) = find_entry_raw(
+        &ciphers,
+        &needle,
+        username,
+        folder,
+        ignore_case,
+        exact_only,
+    )?;
     Ok(entry)
 }
 
@@ -2139,6 +2149,7 @@ fn find_entry_raw(
     username: Option<&str>,
     folder: Option<&str>,
     ignore_case: bool,
+    exact_only: bool,
 ) -> anyhow::Result<(rbw::db::Entry, DecryptedSearchCipher)> {
     let mut matches: Vec<(rbw::db::Entry, DecryptedSearchCipher)> = vec![];
 
@@ -2160,7 +2171,8 @@ fn find_entry_raw(
             .collect()
     };
 
-    for exact in [true, false] {
+    let rounds: &[bool] = if exact_only { &[true] } else { &[true, false] };
+    for &exact in rounds {
         matches = find_matches(true, true, exact);
         if matches.len() == 1 {
             return Ok(matches[0].clone());
@@ -2944,6 +2956,25 @@ mod test {
             "a\u{fffd}[31mb\u{fffd}\u{fffd}\nc\td\u{fffd}"
         );
         assert_eq!(strip_unprintable("a\u{202e}b"), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn test_find_entry_exact_only() {
+        let entries = &[make_entry("github-work", None, None, &[])];
+        let find = |needle: &str, exact_only| {
+            find_entry_raw(
+                entries,
+                &parse_needle(needle).unwrap(),
+                None,
+                None,
+                false,
+                exact_only,
+            )
+        };
+        assert!(find("github", false).is_ok());
+        let err = find("github", true).unwrap_err();
+        assert!(err.to_string().contains("no entry found"));
+        assert!(find("github-work", true).is_ok());
     }
 
     #[test]
@@ -4253,6 +4284,7 @@ mod test {
                 username,
                 folder,
                 ignore_case,
+                false,
             )
             .unwrap(),
             &entries[idx],
@@ -4273,6 +4305,7 @@ mod test {
             username,
             folder,
             ignore_case,
+            false,
         );
         if let Err(e) = res {
             format!("{e}").contains("no entry found")
@@ -4295,6 +4328,7 @@ mod test {
             username,
             folder,
             ignore_case,
+            false,
         );
         if let Err(e) = res {
             format!("{e}").contains("multiple entries found")

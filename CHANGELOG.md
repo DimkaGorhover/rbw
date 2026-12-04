@@ -10,6 +10,9 @@
 * 🔑 The git credential helper now looks up the full URL only. Before, it also
   tried the bare host name, which could return the password of a lookalike
   host. Entries found only by name (no URI) no longer match; add a URI.
+* 🗑️ `rbw rm` now matches the name exactly, and moves the entry to the trash
+  instead of deleting it for good. Before, `rbw rm github` could delete an
+  entry named `github-work` with no way back.
 
 ## [1.17.1] - 2026-12-04
 

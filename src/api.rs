@@ -1355,7 +1355,7 @@ impl Client {
     pub fn remove(&self, access_token: &str, id: &str) -> Result<()> {
         let client = reqwest::blocking::Client::new();
         let res = client
-            .delete(self.api_url(&format!("/ciphers/{id}")))
+            .put(self.api_url(&format!("/ciphers/{id}/delete")))
             .header("Authorization", format!("Bearer {access_token}"))
             .send()
             .map_err(|source| Error::Reqwest { source })?;
