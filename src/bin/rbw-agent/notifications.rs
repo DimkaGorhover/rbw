@@ -32,43 +32,30 @@ impl Handler {
         }
     }
 
-    pub async fn connect(
-        &mut self,
-        url: String,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn channels(
+        &self,
+    ) -> std::sync::Arc<
+        tokio::sync::RwLock<Vec<tokio::sync::mpsc::UnboundedSender<Message>>>,
+    > {
+        self.sending_channels.clone()
+    }
+
+    // the connection is made without holding the agent's state lock, so two
+    // syncs can race to connect: keep the first, drop the second's reader
+    pub fn set_connection(&mut self, conn: Connection) {
+        let (write, read_handle) = conn;
         if self.is_connected() {
-            self.disconnect().await?;
+            read_handle.abort();
+            return;
         }
-
-        let (write, read_handle) =
-            subscribe_to_notifications(url, self.sending_channels.clone())
-                .await?;
-
         self.write = Some(write);
         self.read_handle = Some(read_handle);
-        Ok(())
     }
 
     pub fn is_connected(&self) -> bool {
         self.write.is_some()
             && self.read_handle.is_some()
             && !self.read_handle.as_ref().unwrap().is_finished()
-    }
-
-    pub async fn disconnect(
-        &mut self,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.sending_channels.write().await.clear();
-        if let Some(mut write) = self.write.take() {
-            write
-                .send(tokio_tungstenite::tungstenite::Message::Close(None))
-                .await?;
-            write.close().await?;
-            self.read_handle.take().unwrap().await?;
-        }
-        self.write = None;
-        self.read_handle = None;
-        Ok(())
     }
 
     pub async fn get_channel(
@@ -80,23 +67,22 @@ impl Handler {
     }
 }
 
-async fn subscribe_to_notifications(
+pub type Connection = (
+    futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio_tungstenite::tungstenite::Message,
+    >,
+    tokio::task::JoinHandle<()>,
+);
+
+pub async fn subscribe_to_notifications(
     url: String,
     sending_channels: std::sync::Arc<
         tokio::sync::RwLock<Vec<tokio::sync::mpsc::UnboundedSender<Message>>>,
     >,
-) -> Result<
-    (
-        futures_util::stream::SplitSink<
-            tokio_tungstenite::WebSocketStream<
-                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-            >,
-            tokio_tungstenite::tungstenite::Message,
-        >,
-        tokio::task::JoinHandle<()>,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Result<Connection, Box<dyn std::error::Error>> {
     let url = url::Url::parse(url.as_str())?;
     let (ws_stream, _response) =
         tokio_tungstenite::connect_async(url).await?;

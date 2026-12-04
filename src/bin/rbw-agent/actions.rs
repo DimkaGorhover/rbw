@@ -586,27 +586,23 @@ async fn decrypt_cipher(
     entry_key: Option<&str>,
     org_id: Option<&str>,
 ) -> anyhow::Result<String> {
-    let mut state = state.lock().await;
-    if !state.master_password_reprompt_initialized() {
-        let db = load_db().await?;
-        state.set_master_password_reprompt(&db.entries);
-    }
-    let Some(keys) = state.key(org_id) else {
-        return Err(anyhow::anyhow!(
-            "failed to find decryption keys in in-memory state"
-        ));
-    };
-    let entry_key = entry_key
-        .map(|entry_key| decrypt_entry_key(keys, entry_key))
-        .transpose()?;
-
     let mut sha256 = sha2::Sha256::new();
     sha256.update(cipherstring);
     let master_password_reprompt: [u8; 32] = sha256.finalize().into();
-    if state
-        .master_password_reprompt
-        .contains(&master_password_reprompt)
-    {
+    let needs_reprompt = {
+        let mut state = state.lock().await;
+        if !state.master_password_reprompt_initialized() {
+            let db = load_db().await?;
+            state.set_master_password_reprompt(&db.entries);
+        }
+        state
+            .master_password_reprompt
+            .contains(&master_password_reprompt)
+    };
+    // the lock is released while pinentry is open: holding it would stall
+    // the agent's main loop, so nothing else could run and the vault would
+    // never lock on timeout
+    if needs_reprompt {
         let db = load_db().await?;
 
         let Some(kdf) = db.kdf else {
@@ -681,6 +677,16 @@ async fn decrypt_cipher(
             }
         }
     }
+
+    let state = state.lock().await;
+    let Some(keys) = state.key(org_id) else {
+        return Err(anyhow::anyhow!(
+            "failed to find decryption keys in in-memory state"
+        ));
+    };
+    let entry_key = entry_key
+        .map(|entry_key| decrypt_entry_key(keys, entry_key))
+        .transpose()?;
 
     let cipherstring = rbw::cipherstring::CipherString::new(cipherstring)
         .context("failed to parse encrypted secret")?;
@@ -900,13 +906,21 @@ pub async fn subscribe_to_notifications(
     )
     .replace("https://", "wss://");
 
-    let mut state = state.lock().await;
+    // connect without holding the state lock, so a slow server can't stall
+    // the agent
+    let channels = state.lock().await.notifications_handler.channels();
+    let conn = crate::notifications::subscribe_to_notifications(
+        websocket_url,
+        channels,
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!(err.to_string()))?;
     state
-        .notifications_handler
-        .connect(websocket_url)
+        .lock()
         .await
-        .err()
-        .map_or_else(|| Ok(()), |err| Err(anyhow::anyhow!(err.to_string())))
+        .notifications_handler
+        .set_connection(conn);
+    Ok(())
 }
 
 const SSH_NEEDS_SYNC: &str = "SSH keys are unavailable until the vault is synced by this version of rbw: run 'rbw sync' (or 'rbw login' if the session was rejected)";

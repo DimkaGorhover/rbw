@@ -14,6 +14,13 @@
   hash that is cheap to brute force. Missing Argon2id settings now give an
   error instead of crashing.
 
+## 🐛 Fixed
+
+* ⏱️ While a master password re-prompt is open, the agent keeps working:
+  other `rbw` commands and SSH requests no longer hang, and the vault still
+  locks on its timeout. Connecting to the server's push notifications no
+  longer blocks the agent either.
+
 ## [1.17.0] - 2026-12-04
 
 ## ✨ Added
