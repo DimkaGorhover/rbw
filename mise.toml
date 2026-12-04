@@ -7,9 +7,9 @@ minimum_release_age = "7d"
 # fail the build without a code change. renovate bumps it in its own pr.
 rust = { version = "1.96.0", components = "clippy,rustfmt" }
 cargo-deny = "latest"
-gh = "latest"           # backport research against other forks
+gh = "latest"           # backport research against other forks; the release task
 gitleaks = "latest"
-jq = "latest"           # Makefile reads the crate name and version with it
+jq = "latest"           # the release task reads the crate version with it
 prek = "latest"
 ryl = "latest"
 shellcheck = "latest"
@@ -17,6 +17,33 @@ uv = "latest"           # runs the mdformat hook (language: python)
 
 [tool_alias]
 ryl = "github:owenlamont/ryl"
+
+[tasks.build]
+description = "release build for the host target"
+dir = "{{config_root}}"
+run = "cargo build --release"
+
+[tasks.check]
+description = "type-check all targets"
+dir = "{{config_root}}"
+run = "cargo check --all-targets --all-features"
+
+[tasks.clean]
+description = "remove build output"
+dir = "{{config_root}}"
+run = "cargo clean"
+
+[tasks.completions]
+description = "shell completions into target/release/completion"
+dir = "{{config_root}}"
+depends = ["build"]
+run = """
+set -eu
+mkdir -p target/release/completion
+for shell in bash zsh fish; do
+  target/release/rbw gen-completions "${shell}" > "target/release/completion/${shell}"
+done
+"""
 
 [tasks.fmt]
 description = "format rust code"
@@ -58,7 +85,7 @@ run = [
 ]
 
 [tasks.ci]
-description = "everything CI checks"
+description = "every check; the release gate"
 depends = ["pre-commit", "doc"]
 
 [tasks."lock:mise"]
@@ -70,4 +97,34 @@ for lock in $(git ls-files '*mise.lock'); do
   echo "==> ${lock}"
   mise --cd "$(dirname "${lock}")" lock --bump
 done
+'''
+
+[tasks.release]
+description = "tag the Cargo.toml version and publish a notes-only GitHub release from CHANGELOG.md"
+dir = "{{config_root}}"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+tag="v${version}"
+repo="$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')"
+notes="$(awk -v h="## [${version}]" 'index($0, h) == 1 { f = 1; next } f && /^## \[/ { exit } f' CHANGELOG.md)"
+if [[ -z "${notes//[[:space:]]/}" ]]; then
+  echo "CHANGELOG.md has no '## [${version}]' section" >&2
+  exit 1
+fi
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  echo "working tree has uncommitted changes" >&2
+  exit 1
+fi
+if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null \
+  || git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null; then
+  echo "tag ${tag} already exists" >&2
+  exit 1
+fi
+mise run ci
+git push origin HEAD
+git tag -a "${tag}" -m "${tag}"
+git push origin "refs/tags/${tag}"
+printf '%s\n' "${notes}" | gh release create "${tag}" --repo "${repo}" --verify-tag --title "${tag}" --notes-file -
 '''
