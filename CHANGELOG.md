@@ -2,16 +2,18 @@
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-04
+
 Fork of doy/rbw. Fixes are taken from other forks one reviewed commit at a
-time; [docs/backports.md](docs/backports.md) lists every item evaluated and
-[docs/adr/](docs/adr/) the bigger decisions. Sources are credited inline.
+time; [docs/backports.md](https://github.com/DimkaGorhover/rbw/blob/main/docs/backports.md) lists every item evaluated and
+[docs/adr/](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/) the bigger decisions. Sources are credited inline.
 
 ## 🔒 Security
 
 * 🗄️ Items in your Bitwarden archive are no longer shown by `rbw list`,
   `rbw search` or `rbw get`, and the SSH agent no longer offers or signs with
   archived SSH keys once it has synced (doy#399,
-  [ADR 0002](docs/adr/0002-archived-items.md)). **After upgrading, run
+  [ADR 0002](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/0002-archived-items.md)). **After upgrading, run
   `rbw stop-agent`** (or any `rbw` command) so the old agent is replaced. If
   `ssh` then reports no identities, run `rbw sync` (or `rbw login` if your
   session was rejected): the agent refuses SSH keys from a database written
@@ -20,7 +22,7 @@ time; [docs/backports.md](docs/backports.md) lists every item evaluated and
   or bidi overrides (neumannt@8372c9b).
 * 🔐 Each `locked::Vec` gets its own page-aligned pages, so dropping one no
   longer munlocks memory that other secrets share (neumannt@f05863b,
-  neumannt@1725906, [ADR 0004](docs/adr/0004-page-aligned-locked-memory.md)).
+  neumannt@1725906, [ADR 0004](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/0004-page-aligned-locked-memory.md)).
 * 📦 Dependencies are updated for advisories in rustls, rustls-webpki, bytes,
   quick-xml, anyhow, rand, rustix, tokio and url, and a yanked
   pin-project-lite is replaced.
@@ -36,7 +38,7 @@ time; [docs/backports.md](docs/backports.md) lists every item evaluated and
 * ✏️ `rbw edit` now edits the entry as the server has it. It no longer drops
   passkeys, favorite, reprompt or archive state, and it encrypts with the
   entry's own item key (neumannt@99dc658, doy#364,
-  [ADR 0003](docs/adr/0003-raw-cipher-edit.md)).
+  [ADR 0003](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/0003-raw-cipher-edit.md)).
 * ✏️ `rbw edit` refuses empty piped input instead of wiping the password and
   notes (neumannt@842dc71, doy#377).
 * ✏️ `rbw add` and `rbw edit` send `encryptedFor`, which Vaultwarden 1.37
@@ -54,6 +56,16 @@ time; [docs/backports.md](docs/backports.md) lists every item evaluated and
   (neumannt@418a4f1).
 * 🤖 The protocol version calculation is fixed, so a mismatched agent is
   always detected (neumannt@d153cf0).
+* 💥 A malformed encrypted value no longer crashes rbw; it is reported as an
+  error (idea from pschmitt@3ea5eeec).
+* 🔐 `rbw-pinentry-keyring` no longer breaks when a prompt, description or
+  profile name contains `%`.
+
+## 📚 Documentation
+
+* 🗂️ [docs/backports.md](https://github.com/DimkaGorhover/rbw/blob/main/docs/backports.md) lists every upstream and fork
+  change this fork has evaluated, with its status and reason, and
+  [docs/adr/](https://github.com/DimkaGorhover/rbw/blob/main/docs/adr/) records the bigger decisions.
 
 ## [1.15.0] - 2025-12-31
 
