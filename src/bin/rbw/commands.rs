@@ -1893,16 +1893,7 @@ pub fn edit(
         cipher["notes"] = encrypt(new_notes)?;
     }
 
-    // the server rejects the update if the entry was changed elsewhere since
-    // it was fetched above
-    if let Some(revision_date) = cipher.get("revisionDate").cloned() {
-        cipher["lastKnownRevisionDate"] = revision_date;
-    }
-    // attachments are returned as a list, but updates take a map from id to
-    // file name, and don't need it to keep the attachments
-    if let Some(cipher) = cipher.as_object_mut() {
-        cipher.remove("attachments");
-    }
+    prepare_cipher_update(&mut cipher);
 
     let (access_token, refresh_token) = api_tokens(&db);
     let (tokens, ()) = rbw::actions::update_cipher(
@@ -2109,6 +2100,22 @@ fn find_entry_undecrypted(
     let (entry, _) =
         find_entry_raw(&ciphers, &needle, username, folder, ignore_case)?;
     Ok(entry)
+}
+
+// turns the cipher json fetched from the server into an update request. every
+// other field is sent back as is: the server clears `archivedDate` and
+// `favorite` when an update leaves them out.
+fn prepare_cipher_update(cipher: &mut serde_json::Value) {
+    // the server rejects the update if the entry was changed elsewhere since
+    // it was fetched
+    if let Some(revision_date) = cipher.get("revisionDate").cloned() {
+        cipher["lastKnownRevisionDate"] = revision_date;
+    }
+    // attachments are returned as a list, but updates take a map from id to
+    // file name, and don't need it to keep the attachments
+    if let Some(cipher) = cipher.as_object_mut() {
+        cipher.remove("attachments");
+    }
 }
 
 // archived entries are only shown when asked for, and then only them,
@@ -3120,6 +3127,21 @@ mod test {
             many_matches(entries, "1password", None, None, false),
             "1password"
         );
+    }
+
+    #[test]
+    fn test_prepare_cipher_update_keeps_archive_and_favorite() {
+        let mut c = serde_json::json!({
+            "archivedDate": "2026-11-01T00:00:00Z",
+            "favorite": true,
+            "revisionDate": "2026-11-02T00:00:00Z",
+            "attachments": [{"id": "a"}]
+        });
+        prepare_cipher_update(&mut c);
+        assert_eq!(c["archivedDate"], "2026-11-01T00:00:00Z");
+        assert_eq!(c["favorite"], true);
+        assert_eq!(c["lastKnownRevisionDate"], "2026-11-02T00:00:00Z");
+        assert!(c.get("attachments").is_none());
     }
 
     #[test]
