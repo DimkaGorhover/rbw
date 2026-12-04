@@ -12,5 +12,18 @@
     "labels": [
       "security"
     ]
-  }
+  },
+  "customManagers": [
+    {
+      "description": "the renovate image pinned in the mise renovate task",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^mise\\.toml$/"
+      ],
+      "matchStrings": [
+        "(?<depName>renovate/renovate):(?<currentValue>[\\w.+-]+)@(?<currentDigest>sha256:[a-f0-9]+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ]
 }

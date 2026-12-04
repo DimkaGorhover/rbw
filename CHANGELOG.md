@@ -6,7 +6,9 @@
 
 * 🤖 `mise run renovate` runs Renovate in Docker against the fork on GitHub
   and opens update PRs per `renovate.json`; the token comes from
-  `gh auth token`. Extra args pass through, e.g. `--dry-run=full`.
+  `gh auth token`. Extra args pass through, e.g. `--dry-run=full`. The
+  container drops all capabilities, runs with a read-only root, and has
+  pid and memory limits. The image is pinned by digest, and Renovate bumps it.
 
 ## [1.16.0] - 2026-12-04
 

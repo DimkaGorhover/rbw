@@ -102,8 +102,32 @@ done
 [tasks.renovate]
 description = "run renovate against the fork on GitHub; opens update PRs per renovate.json (extra args pass through, e.g. --dry-run=full)"
 dir = "{{config_root}}"
-# docker, not npm:renovate: mise's npm trust policy rejects a renovate dependency
-run = 'docker run --rm -e RENOVATE_TOKEN="$(gh auth token)" -e RENOVATE_PLATFORM=github renovate/renovate DimkaGorhover/rbw'
+# docker, not npm:renovate: mise's npm trust policy rejects a renovate dependency.
+# the image (slim, installs cargo etc. at runtime as uid 12021) needs no
+# capabilities and only /tmp and /opt/containerbase writable. the named volume
+# keeps renovate's cache (tool downloads included) between runs; `docker volume
+# rm rbw-renovate-cache` resets it. /opt/containerbase is an anonymous volume so
+# it is seeded from the current image each run, never stale after a bump.
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+# exported and passed by name, so the token never shows up in docker's argv
+RENOVATE_TOKEN="$(gh auth token)"
+export RENOVATE_TOKEN
+docker run --rm \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  --read-only \
+  --tmpfs /tmp:exec,mode=1777 \
+  --pids-limit=512 \
+  --memory=4g \
+  -v rbw-renovate-cache:/tmp/renovate \
+  -v /opt/containerbase \
+  -e RENOVATE_TOKEN \
+  -e RENOVATE_PLATFORM=github \
+  renovate/renovate:45.15.1@sha256:0d37a781904ab1b7823111381afae912a12b669ea88ef7f63cd52fceb032158e \
+  "$@" DimkaGorhover/rbw
+'''
 
 [tasks.release]
 description = "tag the Cargo.toml version and publish a notes-only GitHub release from CHANGELOG.md"
