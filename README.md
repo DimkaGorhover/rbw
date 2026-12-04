@@ -11,63 +11,55 @@ similar to the way that `ssh-agent` or `gpg-agent` work. This allows the client
 to be used in a much simpler way, with the background agent taking care of
 maintaining the necessary state.
 
-## Maintenance
+## This fork
 
-I consider `rbw` to be essentially feature-complete for me at this point. While
-I still use it on a daily basis, and will continue to fix regressions as they
-occur, I am unlikely to spend time implementing new features on my own. If you
-would like to see new functionality in `rbw`, I am more than happy to review
-and merge pull requests implementing those features.
+This is a fork of [doy/rbw](https://github.com/doy/rbw), which has had no
+commits or releases since 1.15.0. It takes security and correctness fixes
+from other community forks, one reviewed commit at a time, and adds its own.
+Changes are not sent back upstream.
+
+What differs from upstream:
+
+* Items in the Bitwarden archive are hidden from `rbw list`, `rbw search` and
+  `rbw get`, and the SSH agent never offers archived SSH keys.
+* Fixes for refresh-token rotation, atomic database saves, `rbw edit` data
+  loss, terminal escape sequences in vault data, and dependency advisories.
+
+Records:
+
+* [CHANGELOG.md](CHANGELOG.md): what each release changed, with sources.
+* [docs/backports.md](docs/backports.md): every upstream or fork change
+  evaluated, and whether it was taken.
+* [docs/adr/](docs/adr/): the bigger decisions.
 
 ## Installation
 
-### Arch Linux
-
-`rbw` is available in the [extra
-repository](https://archlinux.org/packages/extra/x86_64/rbw/).
-Alternatively, you can install
-[`rbw-git`](https://aur.archlinux.org/packages/rbw-git/) from the AUR, which
-will always build from the latest master commit.
-
-### Debian/Ubuntu
-
-`rbw` is officially packaged for Debian as
-[`rust-rbw`](https://tracker.debian.org/pkg/rust-rbw) and is available in
-testing (forky). You can install it using `sudo apt install rbw`.
-
-Alternatively, you can download a Debian package from
-[https://git.tozt.net/rbw/releases/deb/
-](https://git.tozt.net/rbw/releases/deb/). The packages are signed by
-[`minisign`](https://github.com/jedisct1/minisign), and can be verified using
-the public key `RWTM0AZ5RpROOfAIWx1HvYQ6pw1+FKwN6526UFTKNImP/Hz3ynCFst3r`.
-
-### Fedora/EPEL
-
-`rbw` is available in [Fedora and EPEL 9](https://bodhi.fedoraproject.org/updates/?packages=rust-rbw)
-(for RHEL and compatible distributions).
-
-You can install it using `sudo dnf install rbw`.
-
-### Homebrew
-
-`rbw` is available in the [Homebrew repository](https://formulae.brew.sh/formula/rbw). You can install it via `brew install rbw`.
-
-### Nix
-
-`rbw` is available in the
-[NixOS repository](https://search.nixos.org/packages?show=rbw). You can try
-it out via `nix-shell -p rbw`.
-
-### Alpine
-
-`rbw` is available in the [community repository](https://pkgs.alpinelinux.org/packages?name=rbw). You can install it with `apk add rbw`.
-
-### Other
-
-With a working Rust installation, `rbw` can be installed via `cargo install
---locked rbw`. This requires that the
+There are no prebuilt binaries or distribution packages: build from source.
+This needs a Rust toolchain and the
 [`pinentry`](https://www.gnupg.org/related_software/pinentry/index.en.html)
-program is installed (to display password prompts).
+program (to display password prompts). Distribution packages (Homebrew, Arch,
+Debian, Nix, ...) install upstream doy/rbw, without this fork's changes.
+
+### mise
+
+With [mise](https://mise.jdx.dev/), pin a release tag:
+
+```toml
+[tools]
+rbw = "tag:v1.15.1"
+
+[tool_alias]
+rbw = "cargo:DimkaGorhover/rbw"
+```
+
+### cargo
+
+```sh
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.15.1 rbw
+```
+
+Releases are listed on the
+[releases page](https://github.com/DimkaGorhover/rbw/releases).
 
 ## Configuration
 
@@ -130,6 +122,10 @@ flag will show the output as JSON. In addition to matching against the name,
 you can pass a UUID as the name to search for the entry with that id, or a
 URL to search for an entry with a matching website entry.
 
+Items in the Bitwarden archive are hidden from `rbw list`, `rbw search` and
+`rbw get`. Pass `--archived` to any of them to see only archived items. A
+UUID passed to `rbw get` finds the item whether it is archived or not.
+
 *Note to users of the official Bitwarden server (at bitwarden.com)*: The
 official server has a tendency to detect command line traffic as bot traffic
 (see [this issue](https://github.com/bitwarden/cli/issues/383) for details). In
@@ -152,6 +148,11 @@ export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/rbw/ssh-agent-socket"
 
 If you're using a profile, the socket will be located at
 `"XDG_RUNTIME_DIR/rbw-<profile>/ssh-agent-socket"`.
+
+The agent never offers or signs with SSH keys that are in the Bitwarden
+archive. It refuses all SSH keys until the vault has been synced by this
+version of rbw: if `ssh` reports no identities after an upgrade, run
+`rbw sync` (or `rbw login` if the session was rejected).
 
 ### 2FA support
 
