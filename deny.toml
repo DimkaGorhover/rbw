@@ -20,6 +20,13 @@ ignore = [
     # ssh-agent-lib -> ssh-key -> p256/p384. it only affects ecdsa ssh key
     # signing inside the local agent; fixing it needs ssh-key 0.7
     "RUSTSEC-2026-0387",
+    # curve25519-dalek 4.x AVX-512 scalar multiplication bug, pulled in
+    # through ssh-agent-lib -> ssh-key -> ed25519-dalek. the fix is in 5.1,
+    # which also needs ssh-key 0.7
+    "RUSTSEC-2026-0620",
+    # humantime is unmaintained, with no replacement release. rbw only uses
+    # it to format the current time as rfc3339 for password history
+    "RUSTSEC-2026-0542",
 ]
 
 [bans]
