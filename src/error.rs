@@ -151,8 +151,12 @@ pub enum Error {
     #[error("failed to parse match type {s}")]
     ParseMatchType { s: String },
 
-    #[error("pbkdf2 requires at least 1 iteration (got 0)")]
-    Pbkdf2ZeroIterations,
+    #[error("the server asked for {name} = {value}, outside the allowed range {range}")]
+    KdfOutOfRange {
+        name: &'static str,
+        value: String,
+        range: String,
+    },
 
     #[error("failed to run pbkdf2")]
     Pbkdf2,

@@ -7,6 +7,12 @@
 * 🔐 Encrypted vault values without a MAC are now rejected. Before, deleting
   the MAC skipped the integrity check, and a program running as you could use
   that to read items marked "master password re-prompt" with no prompt.
+* 🔑 rbw now refuses KDF settings from the server that are weaker than any
+  Bitwarden or Vaultwarden account can have (PBKDF2 below 5000 iterations;
+  Argon2id below 1 iteration or 15 MiB, or parallelism outside 1–16), and
+  Argon2id memory above 1024 MiB. Before, a malicious server could ask for a
+  hash that is cheap to brute force. Missing Argon2id settings now give an
+  error instead of crashing.
 
 ## [1.17.0] - 2026-12-04
 

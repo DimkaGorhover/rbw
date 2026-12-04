@@ -19,8 +19,21 @@ impl Identity {
     ) -> Result<Self> {
         let email = email.trim().to_lowercase();
 
-        let iterations = std::num::NonZeroU32::new(iterations)
-            .ok_or(Error::Pbkdf2ZeroIterations)?;
+        // the server picks these, so a bad server could ask for a hash that
+        // is cheap to brute force. the floors are the lowest any server lets
+        // an account use (bitwarden and vaultwarden argon2 memory 15 MiB,
+        // vaultwarden argon2 iterations 1); memory is also capped, so the
+        // server can't make the agent allocate gigabytes
+        match kdf {
+            crate::api::KdfType::Pbkdf2 => {
+                check_kdf("kdf iterations", Some(iterations), 5_000..)?;
+            }
+            crate::api::KdfType::Argon2id => {
+                check_kdf("kdf iterations", Some(iterations), 1..)?;
+                check_kdf("kdf memory (MiB)", memory, 15..=1024)?;
+                check_kdf("kdf parallelism", parallelism, 1..=16)?;
+            }
+        }
 
         let mut keys = crate::locked::Vec::new();
         keys.extend(std::iter::repeat_n(0, 64));
@@ -32,7 +45,7 @@ impl Identity {
                 pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha256>>(
                     password.password(),
                     email.as_bytes(),
-                    iterations.get(),
+                    iterations,
                     enc_key,
                 )
                 .map_err(|_| Error::Pbkdf2)?;
@@ -46,13 +59,14 @@ impl Identity {
                 let argon2_config = argon2::Argon2::new(
                     argon2::Algorithm::Argon2id,
                     argon2::Version::V0x13,
+                    // checked above: both are set and small enough
                     argon2::Params::new(
-                        memory.unwrap() * 1024,
-                        iterations.get(),
-                        parallelism.unwrap(),
+                        memory.unwrap_or_default() * 1024,
+                        iterations,
+                        parallelism.unwrap_or_default(),
                         Some(32),
                     )
-                    .unwrap(),
+                    .map_err(|_| Error::Argon2)?,
                 );
                 argon2::Argon2::hash_password_into(
                     &argon2_config,
@@ -93,6 +107,22 @@ impl Identity {
     }
 }
 
+fn check_kdf(
+    name: &'static str,
+    value: Option<u32>,
+    range: impl std::ops::RangeBounds<u32> + std::fmt::Debug,
+) -> Result<()> {
+    match value {
+        Some(v) if range.contains(&v) => Ok(()),
+        _ => Err(Error::KdfOutOfRange {
+            name,
+            value: value
+                .map_or_else(|| "nothing".to_string(), |v| v.to_string()),
+            range: format!("{range:?}"),
+        }),
+    }
+}
+
 // expected values: python hashlib/cryptography/argon2-cffi, see src/testdata/README.md
 #[cfg(test)]
 mod test {
@@ -128,6 +158,37 @@ mod test {
     }
 
     #[test]
+    fn test_kdf_out_of_range_is_rejected() {
+        let password =
+            crate::locked::Password::new(crate::locked::Vec::new());
+        let new = |kdf, iterations, memory, parallelism| {
+            super::Identity::new(
+                "a@b.c",
+                &password,
+                kdf,
+                iterations,
+                memory,
+                parallelism,
+            )
+            .is_err()
+        };
+        assert!(new(crate::api::KdfType::Pbkdf2, 1, None, None));
+        assert!(new(crate::api::KdfType::Argon2id, 3, None, Some(1)));
+        assert!(new(crate::api::KdfType::Argon2id, 3, Some(1), Some(1)));
+        assert!(new(
+            crate::api::KdfType::Argon2id,
+            3,
+            Some(u32::MAX),
+            Some(1)
+        ));
+        assert!(new(crate::api::KdfType::Argon2id, 0, Some(16), Some(1)));
+        assert!(new(crate::api::KdfType::Argon2id, 1, Some(16), Some(0)));
+        // the lowest settings a server accepts must still work
+        assert!(!new(crate::api::KdfType::Argon2id, 1, Some(15), Some(1)));
+        assert!(!new(crate::api::KdfType::Pbkdf2, 5_000, None, None));
+    }
+
+    #[test]
     fn test_pbkdf2_known_answer() {
         let (keys, hash) =
             derive(crate::api::KdfType::Pbkdf2, 5000, None, None);
@@ -138,8 +199,8 @@ mod test {
     #[test]
     fn test_argon2id_known_answer() {
         let (keys, hash) =
-            derive(crate::api::KdfType::Argon2id, 3, Some(1), Some(1));
-        assert_eq!(keys, "6062a308643abc4da997875001d308fa544a955ae5cda6079b35bd7cabca95848d8809e4a372d9c8cb04d2adf24b8efa14a22c015146ae15e83ae004e9be24c5"); // gitleaks:allow (test-derived)
-        assert_eq!(hash, "49763db09e5ac8210b849f021dfd2d6ef46a0901c8764dd5d679d08125d8c390");
+            derive(crate::api::KdfType::Argon2id, 3, Some(16), Some(1));
+        assert_eq!(keys, "48b26e162372f072eca4894ccf258b25465d98ecefacbcccbb5d44a9d92a540b7e8a3ff7dd532ef776b3cc9cbc81cd0ec3d0192daa59799458cdfd42dd0a9daf"); // gitleaks:allow (test-derived)
+        assert_eq!(hash, "b1ed81fa290981b1c8f9d922c68afe7140b82f621769962334a7a0f6e2b0b6d2");
     }
 }
