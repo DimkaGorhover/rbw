@@ -43,16 +43,6 @@
         "!rust"
       ],
       "groupName": "mise tools"
-    },
-    {
-      "description": "rand_8 is the rand 0.8 alias kept for dependents still on it; bumping it defeats its purpose",
-      "matchManagers": [
-        "cargo"
-      ],
-      "matchDepNames": [
-        "rand_8"
-      ],
-      "enabled": false
     }
   ],
   "customManagers": [

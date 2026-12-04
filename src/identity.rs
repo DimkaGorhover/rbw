@@ -92,3 +92,54 @@ impl Identity {
         })
     }
 }
+
+// expected values: python hashlib/cryptography/argon2-cffi, see src/testdata/README.md
+#[cfg(test)]
+mod test {
+    fn hex(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        bytes.iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+    }
+
+    fn derive(
+        kdf: crate::api::KdfType,
+        iterations: u32,
+        memory: Option<u32>,
+        parallelism: Option<u32>,
+    ) -> (String, String) {
+        let mut password = crate::locked::Vec::new();
+        password.extend(b"correct horse battery staple".iter().copied());
+        let password = crate::locked::Password::new(password);
+        let identity = super::Identity::new(
+            "Test@Example.com ",
+            &password,
+            kdf,
+            iterations,
+            memory,
+            parallelism,
+        )
+        .unwrap();
+        let mut keys = identity.keys.enc_key().to_vec();
+        keys.extend_from_slice(identity.keys.mac_key());
+        (hex(&keys), hex(identity.master_password_hash.hash()))
+    }
+
+    #[test]
+    fn test_pbkdf2_known_answer() {
+        let (keys, hash) =
+            derive(crate::api::KdfType::Pbkdf2, 5000, None, None);
+        assert_eq!(keys, "51b580d993b9a66c85507da24f5f859b454a4b041d5f09026bd1505924f806236003abcbec7d9f1a5d22d286be567594936eee96ee66afea96f74a8040ec4b05"); // gitleaks:allow (test-derived)
+        assert_eq!(hash, "5f0ce1dfee292b02a2b53c693b8b79801ab2f25efea482771192c0fca1acecfb");
+    }
+
+    #[test]
+    fn test_argon2id_known_answer() {
+        let (keys, hash) =
+            derive(crate::api::KdfType::Argon2id, 3, Some(1), Some(1));
+        assert_eq!(keys, "6062a308643abc4da997875001d308fa544a955ae5cda6079b35bd7cabca95848d8809e4a372d9c8cb04d2adf24b8efa14a22c015146ae15e83ae004e9be24c5"); // gitleaks:allow (test-derived)
+        assert_eq!(hash, "49763db09e5ac8210b849f021dfd2d6ef46a0901c8764dd5d679d08125d8c390");
+    }
+}

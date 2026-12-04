@@ -1,0 +1,7 @@
+# keep the default rules; src/testdata holds throwaway keys for crypto known-answer tests
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "test fixtures"
+paths = ['''^src/testdata/''']

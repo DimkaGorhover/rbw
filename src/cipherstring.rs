@@ -1,11 +1,11 @@
 use crate::prelude::*;
 
 use aes::cipher::{
-    BlockDecryptMut as _, BlockEncryptMut as _, KeyIvInit as _,
+    BlockModeDecrypt as _, BlockModeEncrypt as _, KeyIvInit as _,
 };
-use hmac::Mac as _;
+use hmac::{KeyInit as _, Mac as _};
 use pkcs8::DecodePrivateKey as _;
-use rand::RngCore as _;
+use rand::Rng as _;
 use zeroize::Zeroize as _;
 
 pub enum CipherString {
@@ -99,12 +99,13 @@ impl CipherString {
     ) -> Result<Self> {
         let iv = random_iv();
 
-        let cipher = cbc::Encryptor::<aes::Aes256>::new(
-            keys.enc_key().into(),
-            iv.as_slice().into(),
-        );
+        let cipher = cbc::Encryptor::<aes::Aes256>::new_from_slices(
+            keys.enc_key(),
+            &iv,
+        )
+        .map_err(|source| Error::CreateBlockMode { source })?;
         let ciphertext =
-            cipher.encrypt_padded_vec_mut::<block_padding::Pkcs7>(plaintext);
+            cipher.encrypt_padded_vec::<block_padding::Pkcs7>(plaintext);
 
         let mut digest =
             hmac::Hmac::<sha2::Sha256>::new_from_slice(keys.mac_key())
@@ -138,7 +139,7 @@ impl CipherString {
                 mac.as_deref(),
             )?;
             cipher
-                .decrypt_padded_vec_mut::<block_padding::Pkcs7>(ciphertext)
+                .decrypt_padded_vec::<block_padding::Pkcs7>(ciphertext)
                 .map_err(|source| Error::Decrypt { source })
         } else {
             Err(Error::InvalidCipherString {
@@ -168,7 +169,7 @@ impl CipherString {
                 mac.as_deref(),
             )?;
             cipher
-                .decrypt_padded_mut::<block_padding::Pkcs7>(res.data_mut())
+                .decrypt_padded::<block_padding::Pkcs7>(res.data_mut())
                 .map_err(|source| Error::Decrypt { source })?;
             Ok(res)
         } else {
@@ -188,10 +189,10 @@ impl CipherString {
             let privkey_data = private_key.private_key();
             let privkey_data =
                 pkcs7_unpad(privkey_data).ok_or(Error::Padding)?;
-            let pkey = rsa::RsaPrivateKey::from_pkcs8_der(privkey_data)
+            let pkey = rsa::PrivateKey::from_pkcs8_der(privkey_data)
                 .map_err(|source| Error::RsaPkcs8 { source })?;
             let mut bytes = pkey
-                .decrypt(rsa::Oaep::new::<sha1::Sha1>(), ciphertext)
+                .decrypt(rsa::Oaep::<sha1::Sha1>::new(), ciphertext)
                 .map_err(|source| Error::Rsa { source })?;
 
             // XXX it'd be great if the rsa crate would let us decrypt
@@ -225,7 +226,7 @@ fn decrypt_common_symmetric(
         key.update(iv);
         key.update(ciphertext);
 
-        if key.verify(mac.into()).is_err() {
+        if key.verify_slice(mac).is_err() {
             return Err(Error::InvalidMac);
         }
     }
@@ -317,4 +318,66 @@ fn test_pkcs7_unpad() {
 #[test]
 fn test_cipherstring_type_below_zero_is_error() {
     assert!(CipherString::new("!.abc").is_err());
+}
+
+// expected values: python cryptography, see src/testdata/README.md
+#[cfg(test)]
+mod known_answer {
+    use super::CipherString;
+
+    const PLAINTEXT: &[u8] = b"hello rbw, this is a vault secret";
+    const SYMMETRIC: &str = "2.ZGVmZ2hpamtsbW5vcHFycw==|3whrhanoJOIIoXdJPBt7biV82GFLDGh2Ui3Asa8T6CFFxNVQZvQ0NofsHW6aR1H/|/EVP3CgBHgfPI283FGqJT19fiOb1OAZrBqB7YeSY0/Q=";
+    const ASYMMETRIC: &str = "4.Ymnukzt3kqdsYsfpStappXs2hk8q1IihLfKvKmw7XJvcYqqP4ZePZ8jVO4AbX00ZVo2M0q5reONIab+EyIYA0DuougesJpbqCKGzzUOREGiKQAmvb7xTPfor/MT0ci6M/YFAJt3AE1vaGpv6wohhyCYe63qWCnwmVFxRyRCq8yVNw0XGH6OuyL43B/bK/WoVx/wUsmNb1wvQXpVCslEQ5oSjug8qutZb2N1s2oYqz1Khq/yTDTH2p4xkhOSv4ILng9+/4Mj3ghX6d4/6R5D0b1fJlsN4Cr+X5iQCNJtzNjaTGME04KxiQbQkY8feNMgbcg1Ev1gRd/7osvejIzUEUA==";
+
+    fn keys() -> crate::locked::Keys {
+        let mut keys = crate::locked::Vec::new();
+        keys.extend(0..64);
+        crate::locked::Keys::new(keys)
+    }
+
+    #[test]
+    fn test_decrypt_symmetric() {
+        let cs = CipherString::new(SYMMETRIC).unwrap();
+        assert_eq!(cs.decrypt_symmetric(&keys(), None).unwrap(), PLAINTEXT);
+        // the locked variant decrypts in place and leaves the padding
+        let locked = cs.decrypt_locked_symmetric(&keys()).unwrap();
+        assert_eq!(super::pkcs7_unpad(locked.data()), Some(PLAINTEXT));
+    }
+
+    #[test]
+    fn test_decrypt_symmetric_rejects_bad_mac() {
+        let mut cs = CipherString::new(SYMMETRIC).unwrap();
+        if let CipherString::Symmetric { mac: Some(mac), .. } = &mut cs {
+            mac[0] ^= 1;
+        }
+        assert!(matches!(
+            cs.decrypt_symmetric(&keys(), None),
+            Err(crate::error::Error::InvalidMac)
+        ));
+    }
+
+    #[test]
+    fn test_encrypt_symmetric_round_trip() {
+        let cs = CipherString::encrypt_symmetric(&keys(), PLAINTEXT).unwrap();
+        let cs = CipherString::new(&cs.to_string()).unwrap();
+        assert_eq!(cs.decrypt_symmetric(&keys(), None).unwrap(), PLAINTEXT);
+    }
+
+    #[test]
+    fn test_decrypt_asymmetric() {
+        // the vault stores the pkcs8 key pkcs7-padded, as it came out of aes-cbc
+        let mut der = crate::base64::decode(
+            include_str!("testdata/rsa2048.pk8.b64").trim(),
+        )
+        .unwrap();
+        let pad = 16 - der.len() % 16;
+        der.extend(std::iter::repeat_n(u8::try_from(pad).unwrap(), pad));
+        let mut key = crate::locked::Vec::new();
+        key.extend(der.into_iter());
+        let key = crate::locked::PrivateKey::new(key);
+
+        let cs = CipherString::new(ASYMMETRIC).unwrap();
+        let plain = cs.decrypt_locked_asymmetric(&key).unwrap();
+        assert_eq!(plain.data(), (0..64).collect::<Vec<u8>>());
+    }
 }

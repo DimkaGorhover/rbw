@@ -152,6 +152,7 @@ repos:
         groups:
           - validate
         priority: 100
+        exclude: ^src/testdata/ # throwaway keys for crypto known-answer tests
       - id: check-merge-conflict
         groups:
           - validate
