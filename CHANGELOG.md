@@ -71,6 +71,8 @@
   as a browser's favicon request and still accepts the first real callback.
 * 🧹 Removed dead code: the unreachable card, identity and note branches of
   adding an entry, and an unused error. No behaviour change.
+* 🧹 Unlock and the master-password re-prompt now share one prompt loop in the
+  agent. No behaviour change.
 
 ## [1.17.1] - 2026-12-04
 
