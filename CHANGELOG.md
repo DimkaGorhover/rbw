@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-04
+
 ## 🔒 Security
 
 * 🔐 Encrypted vault values without a MAC are now rejected. Before, deleting
