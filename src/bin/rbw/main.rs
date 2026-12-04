@@ -67,6 +67,8 @@ enum Opt {
         fields: Vec<String>,
         #[structopt(long, help = "Display output as JSON")]
         raw: bool,
+        #[arg(long, help = "Show only archived entries")]
+        archived: bool,
     },
 
     #[command(about = "Display the password for a given entry")]
@@ -84,6 +86,8 @@ enum Opt {
         clipboard: bool,
         #[structopt(short, long, help = "List fields in this entry")]
         list_fields: bool,
+        #[arg(long, help = "Show only archived entries")]
+        archived: bool,
     },
 
     #[command(about = "Search for entries")]
@@ -103,6 +107,8 @@ enum Opt {
         folder: Option<String>,
         #[structopt(long, help = "Display output as JSON")]
         raw: bool,
+        #[arg(long, help = "Show only archived entries")]
+        archived: bool,
     },
 
     #[command(
@@ -338,7 +344,11 @@ fn main() {
         Opt::Unlock => commands::unlock(),
         Opt::Unlocked => commands::unlocked(),
         Opt::Sync => commands::sync(),
-        Opt::List { fields, raw } => commands::list(&fields, raw),
+        Opt::List {
+            fields,
+            raw,
+            archived,
+        } => commands::list(&fields, raw, archived),
         Opt::Get {
             find_args,
             field,
@@ -347,6 +357,7 @@ fn main() {
             #[cfg(feature = "clipboard")]
             clipboard,
             list_fields,
+            archived,
         } => commands::get(
             find_args.needle.clone(),
             find_args.user.as_deref(),
@@ -360,13 +371,17 @@ fn main() {
             false,
             find_args.ignorecase,
             list_fields,
+            archived,
         ),
         Opt::Search {
             term,
             fields,
             folder,
             raw,
-        } => commands::search(&term, &fields, folder.as_deref(), raw),
+            archived,
+        } => {
+            commands::search(&term, &fields, folder.as_deref(), raw, archived)
+        }
         Opt::Code {
             find_args,
             #[cfg(feature = "clipboard")]

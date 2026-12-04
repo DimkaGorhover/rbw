@@ -1387,7 +1387,11 @@ pub fn sync() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn list(fields: &[String], raw: bool) -> anyhow::Result<()> {
+pub fn list(
+    fields: &[String],
+    raw: bool,
+    archived: bool,
+) -> anyhow::Result<()> {
     let fields: Vec<ListField> = if raw {
         ListField::all()
     } else {
@@ -1403,6 +1407,7 @@ pub fn list(fields: &[String], raw: bool) -> anyhow::Result<()> {
     let mut entries: Vec<DecryptedListCipher> = db
         .entries
         .iter()
+        .filter(|entry| archive_visible(entry, archived))
         .map(|entry| decrypt_list_cipher(entry, &fields))
         .collect::<anyhow::Result<_>>()?;
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -1423,6 +1428,7 @@ pub fn get(
     clipboard: bool,
     ignore_case: bool,
     list_fields: bool,
+    archived: bool,
 ) -> anyhow::Result<()> {
     unlock()?;
 
@@ -1435,7 +1441,7 @@ pub fn get(
     );
 
     let (_, decrypted) =
-        find_entry(&db, needle, user, folder, ignore_case)
+        find_entry(&db, needle, user, folder, ignore_case, archived)
             .with_context(|| format!("couldn't find entry for '{desc}'"))?;
     if list_fields {
         decrypted.display_fields_list();
@@ -1519,6 +1525,7 @@ pub fn search(
     fields: &[String],
     folder: Option<&str>,
     raw: bool,
+    archived: bool,
 ) -> anyhow::Result<()> {
     let fields: Vec<ListField> = if raw {
         ListField::all()
@@ -1536,6 +1543,7 @@ pub fn search(
     let mut entries: Vec<DecryptedListCipher> = db
         .entries
         .iter()
+        .filter(|entry| archive_visible(entry, archived))
         .map(decrypt_search_cipher)
         .filter(|entry| {
             entry
@@ -1569,7 +1577,7 @@ pub fn code(
     );
 
     let (_, decrypted) =
-        find_entry(&db, needle, user, folder, ignore_case)
+        find_entry(&db, needle, user, folder, ignore_case, false)
             .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
     if let DecryptedData::Login { totp, .. } = decrypted.data {
@@ -1776,9 +1784,15 @@ pub fn edit(
         name
     );
 
-    let entry =
-        find_entry_undecrypted(&db, name, username, folder, ignore_case)
-            .with_context(|| format!("couldn't find entry for '{desc}'"))?;
+    let entry = find_entry_undecrypted(
+        &db,
+        name,
+        username,
+        folder,
+        ignore_case,
+        false,
+    )
+    .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
     // edit the entry as the server currently has it, and only change the
     // values that were edited, so that everything else (including anything
@@ -1919,9 +1933,15 @@ pub fn remove(
         name
     );
 
-    let entry =
-        find_entry_undecrypted(&db, name, username, folder, ignore_case)
-            .with_context(|| format!("couldn't find entry for '{desc}'"))?;
+    let entry = find_entry_undecrypted(
+        &db,
+        name,
+        username,
+        folder,
+        ignore_case,
+        false,
+    )
+    .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
     let (access_token, refresh_token) = api_tokens(&db);
     let (tokens, ()) =
@@ -1949,8 +1969,9 @@ pub fn history(
         name
     );
 
-    let (_, decrypted) = find_entry(&db, name, username, folder, ignore_case)
-        .with_context(|| format!("couldn't find entry for '{desc}'"))?;
+    let (_, decrypted) =
+        find_entry(&db, name, username, folder, ignore_case, false)
+            .with_context(|| format!("couldn't find entry for '{desc}'"))?;
     for history in decrypted.history {
         println!(
             "{}: {}",
@@ -2045,9 +2066,16 @@ fn find_entry(
     username: Option<&str>,
     folder: Option<&str>,
     ignore_case: bool,
+    archived: bool,
 ) -> anyhow::Result<(rbw::db::Entry, DecryptedCipher)> {
-    let entry =
-        find_entry_undecrypted(db, needle, username, folder, ignore_case)?;
+    let entry = find_entry_undecrypted(
+        db,
+        needle,
+        username,
+        folder,
+        ignore_case,
+        archived,
+    )?;
     let decrypted_entry = decrypt_cipher(&entry)?;
     Ok((entry, decrypted_entry))
 }
@@ -2059,12 +2087,12 @@ fn find_entry_undecrypted(
     username: Option<&str>,
     folder: Option<&str>,
     ignore_case: bool,
+    archived: bool,
 ) -> anyhow::Result<rbw::db::Entry> {
+    // an exact id is a deliberate pick, so it finds archived entries too
     if let Needle::Uuid(uuid, s) = needle {
-        for cipher in &db.entries {
-            if uuid::Uuid::parse_str(&cipher.id) == Ok(uuid) {
-                return Ok(cipher.clone());
-            }
+        if let Some(entry) = find_by_uuid(&db.entries, uuid) {
+            return Ok(entry.clone());
         }
         needle = Needle::Name(s);
     }
@@ -2072,6 +2100,7 @@ fn find_entry_undecrypted(
     let ciphers: Vec<(rbw::db::Entry, DecryptedSearchCipher)> = db
         .entries
         .iter()
+        .filter(|entry| archive_visible(entry, archived))
         .map(|entry| {
             decrypt_search_cipher(entry)
                 .map(|decrypted| (entry.clone(), decrypted))
@@ -2080,6 +2109,21 @@ fn find_entry_undecrypted(
     let (entry, _) =
         find_entry_raw(&ciphers, &needle, username, folder, ignore_case)?;
     Ok(entry)
+}
+
+// archived entries are only shown when asked for, and then only them,
+// like `bw list items --archived`
+fn archive_visible(entry: &rbw::db::Entry, archived: bool) -> bool {
+    entry.is_archived() == archived
+}
+
+fn find_by_uuid(
+    entries: &[rbw::db::Entry],
+    uuid: uuid::Uuid,
+) -> Option<&rbw::db::Entry> {
+    entries
+        .iter()
+        .find(|entry| uuid::Uuid::parse_str(&entry.id) == Ok(uuid))
 }
 
 fn find_entry_raw(
@@ -3076,6 +3120,31 @@ mod test {
             many_matches(entries, "1password", None, None, false),
             "1password"
         );
+    }
+
+    #[test]
+    fn test_archive_visible() {
+        let active = make_entry("active", None, None, &[]).0;
+        let mut archived = make_entry("archived", None, None, &[]).0;
+        archived.archived_date = Some("2026-11-01T00:00:00Z".to_string());
+
+        assert!(archive_visible(&active, false));
+        assert!(!archive_visible(&active, true));
+        assert!(!archive_visible(&archived, false));
+        assert!(archive_visible(&archived, true));
+    }
+
+    #[test]
+    fn test_find_by_uuid_ignores_archive() {
+        let active = make_entry("active", None, None, &[]).0;
+        let mut archived = make_entry("archived", None, None, &[]).0;
+        archived.archived_date = Some("2026-11-01T00:00:00Z".to_string());
+        let entries = vec![active.clone(), archived.clone()];
+
+        let uuid = |e: &rbw::db::Entry| uuid::Uuid::parse_str(&e.id).unwrap();
+        assert_eq!(find_by_uuid(&entries, uuid(&archived)), Some(&archived));
+        assert_eq!(find_by_uuid(&entries, uuid(&active)), Some(&active));
+        assert_eq!(find_by_uuid(&entries, uuid::Uuid::new_v4()), None);
     }
 
     #[test]
