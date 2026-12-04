@@ -30,6 +30,9 @@
 * 🔐 Adding, editing and deleting entries now use your client certificate and
   the same headers as reading. Before, they ignored `client_cert_path`, so
   writes failed behind a client-certificate proxy.
+* 🔒 rbw no longer panics when the system's locked-memory limit (`ulimit -l`)
+  is reached. Before, a buffer that couldn't be locked crashed the command.
+  The data stays usable, it just can be swapped to disk.
 
 ## [1.17.1] - 2026-12-04
 

@@ -14,7 +14,10 @@ impl Default for Vec {
     fn default() -> Self {
         let mut data = Pages::new(LEN);
         match REGION_LOCK_WORKS.get() {
-            Some(true) => data.lock().unwrap(),
+            // lock limit reached; memory stays usable, just swappable
+            Some(true) => {
+                let _ = data.lock();
+            }
             Some(false) => {}
             None => match data.lock() {
                 Ok(()) => {
