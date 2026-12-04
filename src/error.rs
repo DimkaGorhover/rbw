@@ -154,9 +154,6 @@ pub enum Error {
     #[error("invalid padding")]
     Padding,
 
-    #[error("failed to parse match type {s}")]
-    ParseMatchType { s: String },
-
     #[error("the server asked for {name} = {value}, outside the allowed range {range}")]
     KdfOutOfRange {
         name: &'static str,

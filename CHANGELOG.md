@@ -69,6 +69,8 @@
 * 📦 Dropped `axum` (and the web stack it pulled in). The SSO login callback
   is now a small listener built on tokio. It ignores stray connections such
   as a browser's favicon request and still accepts the first real callback.
+* 🧹 Removed dead code: the unreachable card, identity and note branches of
+  adding an entry, and an unused error. No behaviour change.
 
 ## [1.17.1] - 2026-12-04
 
