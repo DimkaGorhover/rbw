@@ -40,6 +40,9 @@
 * 🔑 A refreshed login token is now kept even when the request that follows
   it fails. Before, servers that rotate refresh tokens could force a new
   `rbw login` after one failed request.
+* 🔓 The agent no longer stalls other requests while it sends an encrypt
+  reply. Before, a client that stopped reading held the state lock and blocked
+  every other agent request.
 
 ## [1.17.1] - 2026-12-04
 

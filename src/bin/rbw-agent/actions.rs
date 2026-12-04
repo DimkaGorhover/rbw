@@ -761,8 +761,11 @@ pub async fn encrypt(
         plaintext.as_bytes(),
     )
     .context("failed to encrypt plaintext secret")?;
+    let cipherstring = cipherstring.to_string();
+    // Release the lock before the socket write, which a stalled client can block.
+    drop(state);
 
-    respond_encrypt(sock, cipherstring.to_string()).await?;
+    respond_encrypt(sock, cipherstring).await?;
 
     Ok(())
 }
