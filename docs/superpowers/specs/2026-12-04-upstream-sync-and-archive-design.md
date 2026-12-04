@@ -13,7 +13,7 @@ drive this round:
    dropped 16 reviewed commits (kept on `backup/handoff-e843b71`). The owner
    wants to see, in committed docs, what was taken, from where, and what was
    skipped and why, so nothing is backported twice or silently lost.
-2. **Archived items leak.** Bitwarden's Archive feature (`archivedDate` on a
+1. **Archived items leak.** Bitwarden's Archive feature (`archivedDate` on a
    cipher) hides items in every official client, and the desktop SSH agent
    skips archived keys (`!c.isDeleted && !c.isArchived`). rbw ignores the
    flag, so archived logins appear in `list`/`search`/`get` and archived SSH
@@ -95,7 +95,7 @@ draft were already shipped (doy 7c34109 is upstream; `lastKnownRevisionDate`
 is sent by restored 6604982).
 
 | Pri | Item | Source | This round? |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | P0 | 16 reviewed commits (atomic DB save, refresh tokens #378, escape-sequence strip, locked memory, encryptedFor #385, raw-cipher edit #364, dependency advisories, release workflow, …) | `backup/handoff-e843b71` | yes |
 | P0 | rustls / rustls-webpki / spin / anyhow advisories | covered by restored df1c419 | confirm with `cargo deny check` only |
 | P0 | crypto-bigint RUSTSEC-2026-0387 | needs ssh-key 0.7 | no — pending |
@@ -312,17 +312,17 @@ CI red with no code change. One pinned tool list for local and CI.
 ## Order
 
 1. Fast-forward `main` to `e843b71`, so the restored SHAs match the ledger.
-2. Ledger and research commit; ADRs 0001, 0003, 0004.
-3. Archive with plain `cargo` (data → agent → CLI → edit split → tests),
+1. Ledger and research commit; ADRs 0001, 0003, 0004.
+1. Archive with plain `cargo` (data → agent → CLI → edit split → tests),
    version bump to 1.15.1, ADR 0002, changelog. First, because it is the
    only user-facing security fix this round and must not wait on CI
    plumbing.
-4. `wrapping_sub` fix in `src/cipherstring.rs`; `cargo deny check`; record
+1. `wrapping_sub` fix in `src/cipherstring.rs`; `cargo deny check`; record
    both in the ledger.
-5. Toolchain: `mise.toml`, `mise.lock`, tasks, `.pre-commit-config.yaml`,
+1. Toolchain: `mise.toml`, `mise.lock`, tasks, `.pre-commit-config.yaml`,
    `.yamllint.yaml`, shellcheck fix, `prek install`, CI on mise-action. From
    here on, `mise run ci` is the check.
-6. Manual checks against the real vault: unlock, sync, get, the archived-SSH
+1. Manual checks against the real vault: unlock, sync, get, the archived-SSH
    key case, and the edit check above.
 
 ## Left to the builder

@@ -6,7 +6,7 @@ Issues are disabled on the repo; 0 PRs; 0 releases/tags. Author Thomas Neumann, 
 ## NEW since previous evaluation
 
 | SHA | Description | Category | Prio | Effort | Risks / deps |
-|---|---|---|---|---|---|
+| -- | -- | -- | -- | -- | -- |
 | 53bd782 | Bump rustls 0.23.35->0.23.46, rustls-webpki 0.103.8->0.103.16 (TLS cert-verification/handshake advisories), bytes, rand, anyhow, spin (yanked); deny.toml: ignore RUSTSEC-2026-0386 (tokio AsyncFd), `[sources]` crates.io only | security/dependency | **P0** | S - redo as `cargo update -p rustls -p rustls-webpki -p bytes -p rand -p anyhow -p spin`, don't cherry-pick Cargo.lock | deny.toml hunks assume dependency removals (drops skip entries for bitflags/thiserror, MPL-2.0 license); our tree still has ssh-agent-lib/region etc., so keep those entries. Verify with `cargo deny check`. |
 | ae179b4 | `--locked` on all cargo invocations, GH Actions pinned by commit SHA, CI token read-only | infra (supply-chain) | P1 | S | Workflow file may differ; adapt by hand |
 | 6ae6b8d | Over SSH (SSH_CONNECTION set) drop DBUS_SESSION_BUS_ADDRESS for pinentry so gnome3 pinentry falls back to tty; treat empty env vars as unset | bugfix | P2 | S (+tests included) | Builds on 418a4f1 (pinentry env), so port after it. Behaviour change for users who deliberately want desktop prompt over ssh |
@@ -29,7 +29,7 @@ Issues are disabled on the repo; 0 PRs; 0 releases/tags. Author Thomas Neumann, 
 ## Previously evaluated (approved, now only in reflog e843b71; NOT on main)
 
 | SHA | Description | Category | Prio | Status |
-|---|---|---|---|---|
+| -- | -- | -- | -- | -- |
 | d153cf0 | fix protocol version calculation | bugfix | P1 | approved, needs re-apply |
 | 5d70db9 | atomic db save | bugfix (data loss) | P1 | approved, re-apply |
 | 6f3eae1 + b635571 | keep rotated refresh tokens / stop retrying on rejected token (#378) | bugfix (official cloud) | P1 | approved, re-apply |
@@ -52,8 +52,9 @@ Issues are disabled on the repo; 0 PRs; 0 releases/tags. Author Thomas Neumann, 
 - **SSH agent key filtering**: no new filtering in neumannt. Keys come from `db.entries`, so trashed keys stay excluded (unchanged); archived keys are NOT excluded. 09a849e only touches the signing path.
 
 ## Suggested order
+
 1. 53bd782 (as cargo update) - P0
-2. Re-apply reflog e843b71 approved set (P0/P1)
-3. ae179b4 CI hardening
-4. 6ae6b8d, then cfe3a59 + 4f4a9b0 (coordinate with rylos DecryptMany origin), f411e26
-5. Optional: be534a9, TUI (only if choosing neumannt's over rylos'), arboard `exclude_from_history` instead of 1fa3be3
+1. Re-apply reflog e843b71 approved set (P0/P1)
+1. ae179b4 CI hardening
+1. 6ae6b8d, then cfe3a59 + 4f4a9b0 (coordinate with rylos DecryptMany origin), f411e26
+1. Optional: be534a9, TUI (only if choosing neumannt's over rylos'), arboard `exclude_from_history` instead of 1fa3be3

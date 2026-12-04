@@ -1,0 +1,193 @@
+# Uses prek-only features (`repo: builtin`, `groups`); upstream `pre-commit` cannot run this file.
+#
+# Groups: `modify` = hooks that rewrite files, `validate` = read-only checks.
+# Validate hooks share `priority: 100`: they run concurrently, after every modify hook.
+# cargo test and cargo deny are pre-push hooks (slower; deny needs the network).
+# Everything, as CI runs it: `mise run pre-commit` (both stages).
+#
+# This is a fork: hooks that rewrite files only touch fork-owned paths (FORK_OWNED below),
+# so cherry-picks of upstream files keep applying cleanly. See docs/adr/0001-fork-policy.md.
+minimum_prek_version: "0.5.12"
+
+default_install_hook_types:
+  - pre-commit
+  - pre-push
+
+default_stages:
+  - pre-commit
+
+repos:
+  - repo: meta # validates this file: flags hooks that match nothing and excludes that exclude nothing
+    hooks:
+      - id: check-hooks-apply
+        groups:
+          - validate
+        priority: 100
+      - id: check-useless-excludes
+        groups:
+          - validate
+        priority: 100
+
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        groups:
+          - modify
+        name: cargo fmt
+        language: system
+        entry: mise run fmt
+        pass_filenames: false
+        types:
+          - rust
+
+      - id: clippy
+        groups:
+          - validate
+        priority: 100
+        name: clippy and format check
+        language: system
+        entry: mise run lint
+        pass_filenames: false
+        types:
+          - rust
+
+      - id: cargo-test
+        groups:
+          - validate
+        priority: 100
+        stages:
+          - pre-push
+        name: cargo test
+        language: system
+        entry: mise run test
+        pass_filenames: false
+        always_run: true
+
+      - id: cargo-deny
+        groups:
+          - validate
+        priority: 100
+        stages:
+          - pre-push
+        name: cargo deny
+        language: system
+        entry: mise run deny
+        pass_filenames: false
+        always_run: true
+
+      - id: shellcheck
+        groups:
+          - validate
+        priority: 100
+        name: shellcheck
+        language: system
+        entry: shellcheck
+        types:
+          - shell
+        # the scripts; upstream's completion files are zsh (not supported) and the bash completion idiom
+        files: ^(bin|tools)/
+
+      # https://github.com/gitleaks/gitleaks/blob/master/.pre-commit-hooks.yaml
+      - id: gitleaks
+        groups:
+          - validate
+        priority: 100
+        pass_filenames: false
+        name: Detect hardcoded secrets
+        description: Detect hardcoded secrets using Gitleaks
+        language: system
+        entry: gitleaks
+        args:
+          - git
+          - --pre-commit
+          - --redact
+          - --no-banner
+          - --staged
+          - --verbose
+          - --max-target-megabytes=10
+
+      - id: ryl
+        groups:
+          - validate
+        priority: 100
+        name: Lint YAML
+        language: system
+        entry: ryl
+        args:
+          - --no-warnings
+        types:
+          - yaml
+
+      - id: mdformat
+        groups:
+          - modify
+        name: Format Markdown
+        language: python
+        entry: mdformat
+        args:
+          - --compact-tables # one new ledger row must not re-pad every other row
+        additional_dependencies:
+          - mdformat
+          - mdformat-gfm
+          - mdformat-frontmatter
+        types:
+          - markdown
+        files: ^docs/
+
+  - repo: builtin
+    hooks:
+      - id: check-added-large-files
+        groups:
+          - validate
+        priority: 100
+      - id: check-case-conflict
+        groups:
+          - validate
+        priority: 100
+      - id: check-json
+        groups:
+          - validate
+        priority: 100
+      - id: detect-private-key
+        groups:
+          - validate
+        priority: 100
+      - id: check-merge-conflict
+        groups:
+          - validate
+        priority: 100
+      - id: check-executables-have-shebangs
+        groups:
+          - validate
+        priority: 100
+      # FORK_OWNED: the rewriting hooks below only run on these paths
+      - id: trailing-whitespace
+        groups:
+          - modify
+        files: &fork_owned ^(docs/|\.github/|mise\.toml$|\.pre-commit-config\.yaml$|\.yamllint\.yaml$|renovate\.json$)
+      - id: end-of-file-fixer
+        groups:
+          - modify
+        files: *fork_owned
+      - id: mixed-line-ending
+        groups:
+          - modify
+        args:
+          - --fix=lf # Enforce Linux/macOS style (LF)
+        files: *fork_owned
+      - id: pretty-format-json
+        groups:
+          - modify
+        args:
+          - --autofix
+          - --no-sort-keys
+          - --no-ensure-ascii
+        files: *fork_owned
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: forbid-submodules
+        groups:
+          - validate
+        priority: 100

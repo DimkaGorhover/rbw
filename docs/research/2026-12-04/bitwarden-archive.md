@@ -21,10 +21,12 @@ dani-garcia/vaultwarden and bitwarden.com docs/blog.
 - Vaultwarden also supports it: it emits `json_object["archivedDate"]` (`src/db/models/cipher.rs`), stored per user in an `archives` table (migration `2026-03-09-005927_add_archives`).
 
 ### Write-path gotcha for rbw (important)
+
 `PUT /ciphers/{id}` **clears the archive when the request body has no `archivedDate`**:
+
 - `src/Api/Vault/Models/Request/CipherRequestModel.cs:195` `existingCipher.ArchivedDate = ArchivedDate;` and `:257` `UpdateUserSpecificJsonField(existingCipher.Archives, userIdKey, ArchivedDate)`
 - `CipherDetails_Update.sql:55-63`: `ELSE JSON_MODIFY([Archives], @UserIdPath, NULL)`, so a null value removes the user's archive entry.
-`Favorite` works the same way. If rbw `edit` (src/api.rs:1320, PUT at :1454) does not echo back `archivedDate` (and `favorite`), editing an archived item silently unarchives it and unfavorites it. rbw must store `archived_date` and send it back on edit.
+  `Favorite` works the same way. If rbw `edit` (src/api.rs:1320, PUT at :1454) does not echo back `archivedDate` (and `favorite`), editing an archived item silently unarchives it and unfavorites it. rbw must store `archived_date` and send it back on edit.
 
 ## 2. Official client behavior
 
@@ -57,6 +59,7 @@ private toAgentKeys(ciphers: CipherView[]) {
     .map((c) => ({ name: c.name, privateKey: c.sshKey.privateKey, cipherId: c.id }));
 }
 ```
+
 So **both archived and trashed ciphers are excluded** from the agent. In that file I found no `reprompt` check on SSH keys; sign requests are gated by the separate "prompt" approval setting.
 
 ## 4. Archive and trash together; premium
@@ -69,7 +72,7 @@ So **both archived and trashed ciphers are excluded** from the agent. In that fi
 ## 5. Other cipher-level visibility rules a third-party client should respect
 
 | Field / mechanism | Where | Official behavior |
-|---|---|---|
+| -- | -- | -- |
 | `deletedDate` | CipherMini | In the trash: hidden everywhere except the trash view; excluded from autofill and the SSH agent. |
 | `archivedDate` | CipherResponse (per user) | Hidden from list, search, autofill and the SSH agent; shown in the archive view; included in export. |
 | `reprompt` (0 None, 1 Password) | CipherMini | Asks for the master password again before showing or copying secrets or autofilling. rbw already parses it (`src/api.rs:429`, `master_password_reprompt`). |
@@ -80,7 +83,8 @@ So **both archived and trashed ciphers are excluded** from the agent. In that fi
 | Disabled orgs | server sync `withOrganizations: hasEnabledOrgs`; browser `hasAccessibleOrganization` | Ciphers of disabled orgs are hidden. |
 
 ## Suggested rbw design (minimal)
+
 1. In `SyncResCipher` add `#[serde(rename = "ArchivedDate", alias = "archivedDate")] archived_date: Option<String>` (serde default is None, so older servers keep working).
-2. Store it on `db::Entry` (for example `archived: bool`, or the date string). Do not drop the entry in `to_entry`: the official CLI can still list and restore archived items, and edit has to echo the value back.
-3. Exclude archived entries from `list`, `search`, the default `get` fuzzy match and the SSH agent key set, matching the desktop `!isDeleted && !isArchived`. Optionally add `rbw list --archived`.
-4. On `edit` (PUT /ciphers/{id}), send `archivedDate` (and `favorite`) back unchanged, or the server unarchives the item.
+1. Store it on `db::Entry` (for example `archived: bool`, or the date string). Do not drop the entry in `to_entry`: the official CLI can still list and restore archived items, and edit has to echo the value back.
+1. Exclude archived entries from `list`, `search`, the default `get` fuzzy match and the SSH agent key set, matching the desktop `!isDeleted && !isArchived`. Optionally add `rbw list --archived`.
+1. On `edit` (PUT /ciphers/{id}), send `archivedDate` (and `favorite`) back unchanged, or the server unarchives the item.

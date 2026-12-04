@@ -11,7 +11,7 @@ Fork key: tor = torreirow, dea = deade1e, neu = neumannt, ryl = rylos (`enhanced
 ## P0 / P1 issues
 
 | # | Title | Category | Pri | Fix available (PR / fork) | Notes |
-|---|---|---|---|---|---|
+| -- | -- | -- | -- | -- | -- |
 | 400 | Login fails HTTP 400 `invalid_client_version` on Bitwarden EU | breakage (BW cloud) | **P1 (top)** | PR #328 (edit path only); psc `v2-encryption` 46186ec + b6f65bd "Spoof a modern Bitwarden-Client-Version" | `reqwest_client` sends `Bitwarden-Client-Version: 1.15.0`; server now rejects. Fix: send a current official-looking version (e.g. 2026.x) everywhere, one constant. Will hit bitwarden.com too sooner or later. |
 | 401 | Sync fails `ciphers[0].name: invalid type: null` on new BW accounts | breakage (BW cloud, new cipher format / encryption v2) | **P1 (top)** | Partial only: psc `v2-encryption` 87fc5ed (read-only COSE account keys); ryl 6ca8ae7 refuses edit of "blob-encrypted entries, whose content is all in data", 4c6b2d6 stops sending stale `data` back. No fork decrypts the `data` blob on sync as far as commit titles show. | New accounts store the whole cipher in an encrypted `data` string, `name`/`notes` null. Sync dies for the whole vault. Needs: `name: Option`, parse + decrypt `data` (JSON of the cipher body, encrypted with item key). Largest piece of work; likely ADR. |
 | 318 | Login 400 with email 2FA (`version_header_missing`) | breakage (BW cloud, login) | P1 | PR #319 (email 2FA); same root cause as #400 per comments (inconsistent client-version header) | Fix #400 first, then re-test. |
@@ -28,77 +28,77 @@ Fork key: tor = torreirow, dea = deade1e, neu = neumannt, ryl = rylos (`enhanced
 ## P2 issues (useful features / non-critical bugs)
 
 | # | Title | Category | Pri | Fix available | Notes |
-|---|---|---|---|---|---|
+| -- | -- | -- | -- | -- | -- |
 | 349 | SSO login hangs waiting for callback | bug (SSO) | P2 | neu 0b71497 "serve sso callback without axum", 5e12dc5 "ignore sso callback requests without expected state" | Can't test without SSO org. |
 | 270 | SSO + forced email 2FA loop / reprompt JSON parse | bug (SSO) | P3 | — | Self-hosted BW. |
 | 311 | Key Connector support | feature (SSO) | P3 | — | Only for Key-Connector orgs. |
-| 353 | Better ssh-agent flow (lazy unlock, no-daemonize) | feature (ssh) | P2 | PR #348 (pinentry stuck on ssh req); tor 4a8d3d9, 269de60 | |
+| 353 | Better ssh-agent flow (lazy unlock, no-daemonize) | feature (ssh) | P2 | PR #348 (pinentry stuck on ssh req); tor 4a8d3d9, 269de60 |  |
 | 335 (PR) | Confirm each SSH signature (`confirm_ssh`) | security hardening (ssh) | P2 | PR #335 / dea `feature/confirm_ssh` | Mitigates "agent exposes keys to any process"; recommended. No separate issue about SSH agent leaking keys exists. |
-| 294 | SSH agent fails for RSA 3072 (sha1 / rsa-sha2) | bug (ssh) | P2 | neu 09a849e (own ssh-agent impl), 88e0c88 | |
-| 267 | SSH keys not returned by server | breakage (client version) | P2 | Same as #400 (version header) | |
-| 289 | ssh-agent with multiple keys | question | P3 | PR #313 (keep key comments) | |
-| 281 | `-sk` FIDO SSH keys | feature | P3 | — | |
-| 361 | Update ssh-agent-lib | maintenance | P2 | PR #376, #325; neu dropped the lib | |
-| 352 | pinentry-tty not killed on Ctrl+C | bug | P2 | psc 8b280d9 (author OK with porting) | |
+| 294 | SSH agent fails for RSA 3072 (sha1 / rsa-sha2) | bug (ssh) | P2 | neu 09a849e (own ssh-agent impl), 88e0c88 |  |
+| 267 | SSH keys not returned by server | breakage (client version) | P2 | Same as #400 (version header) |  |
+| 289 | ssh-agent with multiple keys | question | P3 | PR #313 (keep key comments) |  |
+| 281 | `-sk` FIDO SSH keys | feature | P3 | — |  |
+| 361 | Update ssh-agent-lib | maintenance | P2 | PR #376, #325; neu dropped the lib |  |
+| 352 | pinentry-tty not killed on Ctrl+C | bug | P2 | psc 8b280d9 (author OK with porting) |  |
 | 358 | direnv freezes when agent auto-starts | bug | P2 | PR #388 / neu 418a4f1, 6ae6b8d; PR #322 (daemonize) | Likely stdio inheritance on daemonize. |
-| 354 | Shared agent in container, pinentry | bug | P3 | PR #388 | |
+| 354 | Shared agent in container, pinentry | bug | P3 | PR #388 |  |
 | 324 / 355 (PR) | Biometrics / Touch ID unlock | feature (macOS) | P2 | PR #355 (via BW desktop), PR #395 (Touch ID + FIDO2, huge) | Relevant to macOS owner. |
 | 320 | Doc macOS pinentry for Touch ID | docs (macOS) | P2 | — | Cheap. |
-| 156 / PR #334 / PR #383 | FIDO2/WebAuthn 2FA | feature | P2 | PRs #334, #383, #395 | |
-| 365 | `rbw edit --field` | feature | P2 | PR #367 | |
-| 35 / 21 | rename entry / edit username; no-op edit should not save | feature | P3 | PR #367 partly | |
-| 11 | Getting passwords is slow | perf | P2 | PRs #344, #359; neu "decrypt entries with a single agent request" | |
-| 130 | Attachments | feature | P3 | PR #389; ryl, psc | |
-| 102 | Orgs/collections on add | feature | P3 | PRs #379, #351 | |
-| 101 / 67 | custom fields of secure notes / field type | feature | P3 | PR #384 (set custom fields) | |
-| 333 | Export vault | feature | P3 | psc | |
-| 246 / 304 | template/inject, `serve` | feature | P3 | PR #323 (inject/run); psc REST API | |
+| 156 / PR #334 / PR #383 | FIDO2/WebAuthn 2FA | feature | P2 | PRs #334, #383, #395 |  |
+| 365 | `rbw edit --field` | feature | P2 | PR #367 |  |
+| 35 / 21 | rename entry / edit username; no-op edit should not save | feature | P3 | PR #367 partly |  |
+| 11 | Getting passwords is slow | perf | P2 | PRs #344, #359; neu "decrypt entries with a single agent request" |  |
+| 130 | Attachments | feature | P3 | PR #389; ryl, psc |  |
+| 102 | Orgs/collections on add | feature | P3 | PRs #379, #351 |  |
+| 101 / 67 | custom fields of secure notes / field type | feature | P3 | PR #384 (set custom fields) |  |
+| 333 | Export vault | feature | P3 | psc |  |
+| 246 / 304 | template/inject, `serve` | feature | P3 | PR #323 (inject/run); psc REST API |  |
 | 65 | unlock password via CLI param | feature | P3 | PR #336 (stdin) | Security trade-off. |
-| 297 | PIN unlock | feature | P3 | PR #308 | |
+| 297 | PIN unlock | feature | P3 | PR #308 |  |
 | 207 (PR) | Timers continue during sleep | bug | P2 | PR #207; neu | macOS sleep relevant. |
 | 185 | 4 KB limit on encrypted fields (ArrayVec panic) | bug | P2 | neu 1725906 "plain array for locked::Vec", "allocate whole pages" | Panic on long notes/keys. |
 | 231 | AesCbc256_B64 (type 0) cipher | bug | P3 | — | Legacy, unclear. |
-| 168 | HTTPS_PROXY ignored | bug | P3 | — | |
+| 168 | HTTPS_PROXY ignored | bug | P3 | — |  |
 | 254 | Private CA cert not trusted | bug | P3 | — | rustls-native-certs config. |
 | 339 / PR #340 | Document `client_cert_path` | docs | P3 | PR #340 | Trivial. |
-| 237 | Automated releases / ARM | infra | P3 | tor release workflow | |
+| 237 | Automated releases / ARM | infra | P3 | tor release workflow |  |
 | 330 | AUR points at dead git.tozt.net | packaging | P3 | — | Fork-irrelevant. |
 | 143 | Agent crash at login (mlock PermissionDenied) | bug | P3 | — | Old, Linux/macOS 1.12. |
 
 ## Vaultwarden-only / skip
 
 | # | Title | Pri | Notes |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 316 | Email 2FA mail never sent (VW) | P3 | PR #319 may help |
 | 161 | 1.9.0 vs vaultwarden | Skip | stale |
 | 329 (PR) | RecoveryCode 2FA provider (new VW installs) | P3 | Cheap enum add, harmless for cloud |
-| 68 | port in config.json | Skip | |
+| 68 | port in config.json | Skip |  |
 | 87 | systemd service | P3 | see #353 |
-| 106 | distrobox pinentry | Skip | |
-| 100 | Windows build | Skip | |
+| 106 | distrobox pinentry | Skip |  |
+| 100 | Windows build | Skip |  |
 | 266 | Linux clipboard selection | Skip | Linux |
-| 253 | WSL2 login redirect | Skip | |
+| 253 | WSL2 login redirect | Skip |  |
 | 224 | secret service spec | Skip | Linux |
-| 382, 153 | yubikey challenge-response | P3 | |
-| 357 | keyring instead of agent | Skip | |
-| 350 | register: sequential pinentry dialogs | P3 | |
-| 347, 302, 220, 210, 195, 119, 77, 58, 337 | misc features (python frontend, pass migration, batch create, match type, sort, TOTP filter, strip spaces, Send, search) | P3/Skip | |
-| 317, 106 | pinentry dupes | P3 | |
-| 338, 364, 378, 385 | already handled | — | |
+| 382, 153 | yubikey challenge-response | P3 |  |
+| 357 | keyring instead of agent | Skip |  |
+| 350 | register: sequential pinentry dialogs | P3 |  |
+| 347, 302, 220, 210, 195, 119, 77, 58, 337 | misc features (python frontend, pass migration, batch create, match type, sort, TOTP filter, strip spaces, Send, search) | P3/Skip |  |
+| 317, 106 | pinentry dupes | P3 |  |
+| 338, 364, 378, 385 | already handled | — |  |
 
 ## Open PRs worth taking (beyond issues above)
 
 | PR | Title | Pri | Note |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 328 | client version header for edit | P1 | superseded by global #400 fix |
-| 362 | clear error on rejected refresh token | P1 | |
+| 362 | clear error on rejected refresh token | P1 |  |
 | 376 / 325 | lints + RUSTSEC advisories | P0 (deps security) | Re-run `cargo audit`; tor/dea also patched RUSTSEC-2026-0097/0190/0194 |
 | 332 | don't panic when client disconnected | P2 | also in neu |
-| 348 | avoid tty stuck forever (pinentry pile-up at 100% CPU) | P2 | |
-| 322 | daemonize -> daemonix (unmaintained dep) | P2 | |
-| 313 | keep ssh key comments | P3 | |
+| 348 | avoid tty stuck forever (pinentry pile-up at 100% CPU) | P2 |  |
+| 322 | daemonize -> daemonix (unmaintained dep) | P2 |  |
+| 313 | keep ssh key comments | P3 |  |
 | 344 / 359 | batch decrypt | P2 | overlapping; pick one |
-| 335 | confirm SSH signatures | P2 | |
-| 319 | email 2FA | P2 | |
+| 335 | confirm SSH signatures | P2 |  |
+| 319 | email 2FA | P2 |  |
 | 395 | multi-account + FIDO2 + Touch ID | P3 | huge, review risk |
-| 187 | apikey login | P3 | |
+| 187 | apikey login | P3 |  |

@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=https://json.schemastore.org/yamllint.json
+
+extends: default
+
+# For all rules
+ignore: |
+  .git/
+  target/
+
+rules:
+  line-length:
+    max: 120
+    level: warning
+
+  document-start:
+    present: false
+    level: warning
+
+  # GitHub Actions uses a bare `on:` key
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+
+  indentation:
+    spaces: 2
+    level: error
+
+  comments:
+    require-starting-space: true
+    ignore-shebangs: true
+    min-spaces-from-content: 1
+    level: error
+
+  empty-lines:
+    max: 1
+    max-start: 0
+    max-end: 0
+    level: error
+
+  colons:
+    max-spaces-before: 0
+    max-spaces-after: 1
+    level: error
+
+  commas:
+    max-spaces-before: 0
+    min-spaces-after: 1
+    max-spaces-after: 1
+    level: error
+
+  braces:
+    min-spaces-inside: 1
+    max-spaces-inside: 1
+    min-spaces-inside-empty: 0
+    max-spaces-inside-empty: 0
+    level: error
+
+  brackets:
+    min-spaces-inside: 0
+    max-spaces-inside: 0
+    min-spaces-inside-empty: 0
+    max-spaces-inside-empty: 0
+    level: error
+
+  hyphens:
+    max-spaces-after: 1
+    level: error

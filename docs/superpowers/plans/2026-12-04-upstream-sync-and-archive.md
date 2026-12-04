@@ -24,16 +24,17 @@
 ## Review Focus
 
 1. Server sends `"archivedDate": null` (not absent) → entry is not archived. Test in Task 3.
-2. Item both trashed and archived → still dropped at sync, never shown with `--archived`. Test in Task 3.
-3. Sign request for an archived key whose public key matches → refused, same as listing. Both SSH paths use `Db::ssh_key_entries`; test in Task 3.
-4. `rbw get <uuid-of-archived-item>` without `--archived`, and `rbw get --archived <uuid-of-active-item>` → both found. Test in Task 5.
-5. Agent upgraded but DB still old (no marker), possibly offline → SSH keys refused with a log line naming `rbw sync` / `rbw login`, never silently served from archive-less data. Test in Task 3 (marker), log wording pinned in Task 4.
+1. Item both trashed and archived → still dropped at sync, never shown with `--archived`. Test in Task 3.
+1. Sign request for an archived key whose public key matches → refused, same as listing. Both SSH paths use `Db::ssh_key_entries`; test in Task 3.
+1. `rbw get <uuid-of-archived-item>` without `--archived`, and `rbw get --archived <uuid-of-active-item>` → both found. Test in Task 5.
+1. Agent upgraded but DB still old (no marker), possibly offline → SSH keys refused with a log line naming `rbw sync` / `rbw login`, never silently served from archive-less data. Test in Task 3 (marker), log wording pinned in Task 4.
 
----
+______________________________________________________________________
 
 ### Task 1: Restore main and commit the spec
 
 **Files:**
+
 - Commit: `docs/superpowers/specs/2026-12-04-upstream-sync-and-archive-design.md`, `docs/research/2026-12-04/*.md`, this plan
 
 - [ ] **Step 1: Fast-forward**
@@ -56,12 +57,15 @@ git commit -m "docs: design, plan and research for upstream sync round 1"
 ### Task 2: Backport ledger and ADRs 0001, 0003, 0004
 
 **Files:**
+
 - Create: `docs/backports.md`, `docs/adr/0001-fork-policy.md`, `docs/adr/0003-raw-cipher-edit.md`, `docs/adr/0004-page-aligned-locked-memory.md`
+
 - Modify: `HANDOFF.local.md` (not committed)
 
 - [ ] **Step 1: Write `docs/backports.md`**
 
 Columns exactly: `Source | SHA / ref | Summary | Pri | Status | Our commit | Reason`. Status ∈ `taken`, `ported`, `skipped`, `pending`. Source ∈ fork name, `doy#N`, or `own`. Rows:
+
 - the 16 commits from HANDOFF's table (our SHAs from `git log 77464d4..HEAD`); df1c419, 7690390, e843b71 have source `own`;
 - HANDOFF "Skipped on purpose" items;
 - every row of the spec's priority table (re-check each against the current tree first: grep for the fix before marking `pending`);
@@ -73,7 +77,9 @@ Rows for this round's own work (archive, `wrapping_sub`, shellcheck fix, toolcha
 - [ ] **Step 2: Write ADRs** (short MADR: Context / Decision / Consequences)
 
 - 0001 fork policy: trust model, upstream tiers (from `AGENTS.local.md`), release sequencing, why the field-decryption oracle is deferred (diff unread, large refactor) not deprioritised. Links to `docs/backports.md` for the never-port list; does not repeat it.
+
 - 0003 raw-cipher edit: neumannt 99dc658 → our 6604982; edit fetches `GET /ciphers/{id}` and PUTs it back so unknown fields survive.
+
 - 0004 page-aligned locked memory: neumannt f05863b + 1725906 + part of fdd0d8e → our 5118b08; drops `arrayvec`, `region`.
 
 - [ ] **Step 3: Trim `HANDOFF.local.md`** to private session notes; replace the commit table and decisions with links to the ledger and ADR 0001.
@@ -92,13 +98,16 @@ git commit -m "docs: backport ledger and ADRs for fork policy, raw-cipher edit, 
 ### Task 3: Archive state in the DB
 
 **Files:**
+
 - Modify: `src/db.rs` (`Entry` ~l.10, `Db` ~l.179, `mod test` ~l.311)
 - Modify: `src/api.rs` (`SyncResCipher` ~l.400, `to_entry` ~l.435, `Entry` literal ~l.547, `mod test` ~l.1713)
 - Modify: `src/bin/rbw-agent/actions.rs` (`sync`, after `db.entries = entries;` ~l.565)
 - Modify: `src/bin/rbw/commands.rs` test helper `make_entry` (~l.4210)
 
 **Interfaces:**
+
 - Produces:
+
   - `rbw::db::Entry::archived_date: Option<String>` — `#[serde(default, skip_serializing_if = "Option::is_none")]`
   - `rbw::db::Entry::is_archived(&self) -> bool`
   - `rbw::db::Db::archive_aware: bool` — `#[serde(default, skip_serializing_if = "std::ops::Not::not")]`
@@ -165,9 +174,11 @@ git commit -m "store Bitwarden archive state on entries and mark archive-aware s
 ### Task 4: SSH agent serves no archived keys
 
 **Files:**
+
 - Modify: `src/bin/rbw-agent/actions.rs` (`get_ssh_public_keys` ~l.908, `find_ssh_private_key` ~l.943, `sync` refresh-token branch ~l.540)
 
 **Interfaces:**
+
 - Consumes: `Db::ssh_key_entries` (Task 3).
 
 - [ ] **Step 1: Implement**
@@ -192,12 +203,16 @@ git commit -m "ssh agent: skip archived keys, refuse keys from pre-archive datab
 ### Task 5: CLI hides archived items; `--archived`
 
 **Files:**
+
 - Modify: `src/bin/rbw/commands.rs` (`list` ~l.1390, `get` ~l.1416, `search` ~l.1517, `find_entry` ~l.2042, `find_entry_undecrypted` ~l.2056, callers at ~l.1572, 1780, 1923, 1952; tests)
 - Modify: `src/bin/rbw/main.rs` (`Opt::List`, `Opt::Get`, `Opt::Search` and their dispatch ~l.341-370)
 
 **Interfaces:**
+
 - Consumes: `Entry::is_archived` (Task 3).
+
 - Produces:
+
   - `fn archive_visible(entry: &rbw::db::Entry, archived: bool) -> bool` — `entry.is_archived() == archived`
   - `fn find_by_uuid(entries: &[rbw::db::Entry], uuid: uuid::Uuid) -> Option<&rbw::db::Entry>` — extracted unchanged from `find_entry_undecrypted`, no archive filter
   - `find_entry(…, ignore_case: bool, archived: bool)`, `find_entry_undecrypted(…, ignore_case: bool, archived: bool)`
@@ -236,9 +251,11 @@ git commit -m "hide archived entries from list, search and get; add --archived (
 ### Task 6: `edit` keeps archive and favorite state
 
 **Files:**
+
 - Modify: `src/bin/rbw/commands.rs` (`edit` tail ~l.1880-1893; tests)
 
 **Interfaces:**
+
 - Produces: `fn prepare_cipher_update(cipher: &mut serde_json::Value)` — the existing tail of `edit` moved verbatim: set `lastKnownRevisionDate` from `revisionDate`, remove `attachments`. `edit` calls it before `update_cipher`.
 
 - [ ] **Step 1: Failing test**
@@ -270,8 +287,11 @@ git commit -m "edit: test that archive and favorite state survive an update"
 ### Task 7: Version 1.15.1, ADR 0002, changelog, ledger rows
 
 **Files:**
+
 - Modify: `Cargo.toml` (`version = "1.15.1"`), `Cargo.lock` (via `cargo build`)
+
 - Create: `docs/adr/0002-archived-items.md`
+
 - Modify: `CHANGELOG.md` `[Unreleased]`, `docs/backports.md`
 
 - [ ] **Step 1: Bump and build**
@@ -296,6 +316,7 @@ git commit -m "release prep: 1.15.1 so the CLI restarts old agents; archive ADR 
 ### Task 8: Malformed cipherstring, advisory check
 
 **Files:**
+
 - Modify: `src/cipherstring.rs:40` (`CipherString::new`), its `mod test`; `docs/backports.md`
 
 - [ ] **Step 1: Failing test**
@@ -320,13 +341,17 @@ git commit -m "no panic on cipherstrings with a type below '0' (idea from pschmi
 ### Task 9: mise toolchain and tasks
 
 **Files:**
+
 - Create: `mise.toml`, `mise.lock`
 
 - [ ] **Step 1: Write `mise.toml`** (`#:schema https://mise.en.dev/schema/mise.json` header)
 
 - `[settings] minimum_release_age = "7d"`
+
 - `[tools]`: `rust = { version = "1.96.0", components = "clippy,rustfmt" }`; `latest` for `cargo-deny`, `jq`, `gh`, `prek`, `gitleaks`, `shellcheck`, `ryl`, `uv`; `[tool_alias] ryl = "github:owenlamont/ryl"`.
+
 - `[tasks]`, all with `dir = "{{config_root}}"`:
+
   - `fmt`: `cargo fmt`
   - `lint`: `cargo clippy --all-targets --all-features -- -Dwarnings` then `cargo fmt --check`
   - `test`: `cargo test --all-features`
@@ -352,20 +377,27 @@ git commit -m "pin the toolchain with mise; tasks mirror CI"
 ### Task 10: prek hooks
 
 **Files:**
+
 - Create: `.pre-commit-config.yaml`, `.yamllint.yaml`
 - Modify: `bin/rbw-pinentry-keyring` (shellcheck findings at l.70, l.84), `docs/backports.md`
 
 **Interfaces:**
+
 - Consumes: mise tasks `fmt`, `lint`, `test`, `deny` (Task 9).
 
 - [ ] **Step 1: Write `.pre-commit-config.yaml`**, modelled on `/Users/dhorkhover/dev/oss/github.com/DimkaGorhover/cc-private/.pre-commit-config.yaml` (header comment, `minimum_prek_version` = installed prek, `default_install_hook_types: [pre-commit, pre-push]`, `default_stages: [pre-commit]`, validate hooks at `priority: 100`). Hooks exactly as spec "Git hooks (prek)":
+
   - meta `check-hooks-apply`, `check-useless-excludes`
   - local: `cargo-fmt` → `mise run fmt` (modify), `clippy` → `mise run lint` (validate), both `types: [rust]`, `pass_filenames: false`; `cargo-test` → `mise run test` and `cargo-deny` → `mise run deny`, `stages: [pre-push]`, `always_run: true`, `pass_filenames: false`; `gitleaks` (args as cc-private `check:gitleaks`); `shellcheck` (`types: [shell]`); `ryl --no-warnings` (`types: [yaml]`); `mdformat` (`language: python`, deps `mdformat`, `mdformat-gfm`, `mdformat-frontmatter`)
   - builtin read-only: `check-added-large-files`, `check-case-conflict`, `check-json`, `detect-private-key`, `check-merge-conflict`, `check-executables-have-shebangs`, `check-symlinks`; pre-commit-hooks `v6.0.0` `forbid-submodules`
   - fork-owned rewriting: `trailing-whitespace`, `end-of-file-fixer`, `mixed-line-ending --fix=lf`, `pretty-format-json --autofix --no-sort-keys --no-ensure-ascii`, `mdformat` — each with `files: ^(docs/|\.github/|mise\.toml$|\.pre-commit-config\.yaml$|\.yamllint\.yaml$|renovate\.json$)` (mdformat additionally limited to `docs/`).
+
 - [ ] **Step 2: `.yamllint.yaml`** — copy `/Users/dhorkhover/dev/tnet/gitlab.tnet.ge/devops/terraform-gitlab/.yamllint.yaml`, drop terraform-specific ignores.
+
 - [ ] **Step 3: Fix shellcheck** in `bin/rbw-pinentry-keyring` (2 findings, minimal edits); `shellcheck bin/* tools/*` → no output. Ledger row: source `own`, reason "shellcheck hook; deliberate exception to the upstream-file rule".
+
 - [ ] **Step 4: Run** `prek install && mise run pre-commit` → all hooks pass; `git diff --stat` shows no change outside fork-owned paths (mdformat may reformat `docs/`; commit that).
+
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -376,6 +408,7 @@ git commit -m "prek hooks; shellcheck fix in rbw-pinentry-keyring"
 ### Task 11: CI on mise
 
 **Files:**
+
 - Modify: `.github/workflows/tests.yaml`, `.github/workflows/release.yaml`
 
 - [ ] **Step 1: Edit workflows**

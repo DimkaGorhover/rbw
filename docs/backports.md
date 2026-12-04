@@ -16,7 +16,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 ## Taken or ported
 
 | Source | SHA / ref | Summary | Pri | Status | Our commit | Reason |
-|---|---|---|---|---|---|---|
+| -- | -- | -- | -- | -- | -- | -- |
 | neumannt | d153cf0 | Protocol version calculation; also fixes the collision pschmitt 3ea5eeec reports | P0 | taken | 294276b | Different versions could encode to the same number |
 | neumannt | 5d70db9 | Save the db atomically (doy#393) | P1 | taken | c4438e7 | Sync right after first login could fail |
 | neumannt | 6f3eae1 | Keep rotated refresh tokens (doy#378) | P1 | taken | 95b9d8d | Bitwarden cloud rotates refresh tokens |
@@ -40,7 +40,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 ## Pending
 
 | Source | SHA / ref | Summary | Pri | Status | Our commit | Reason |
-|---|---|---|---|---|---|---|
+| -- | -- | -- | -- | -- | -- | -- |
 | deade1e | fix/disable_field_oracle (129b6ff), doy PR #2 on deade1e | Agent works as a field decryption oracle; bypasses master-password reprompt (doy#391) | P0 | pending | — | Next project; large refactor, diff not yet read ([ADR 0001](adr/0001-fork-policy.md)) |
 | own | RUSTSEC-2026-0387 | crypto-bigint 0.5 timing variability | P0 | pending | — | Ignored in deny.toml; needs ssh-key 0.7 |
 | own | RUSTSEC-2026-0620 | curve25519-dalek 4.x AVX-512 bug | P0 | pending | — | Ignored in deny.toml; needs ssh-key 0.7 |
@@ -49,29 +49,29 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | doy#401 | pschmitt 87fc5ed (reference) | New account crypto format (`data` blob, COSE keys) breaks sync | P1 | pending | — | Separate project with an ADR; owner's vault not affected |
 | doy#392 | pschmitt 762758c (bundled) | `rbw get` exits 0 when decryption failed | P1 | pending | — | Small own fix in `commands.rs` |
 | lvadla | 507c3a0c | Refresh token handling with 12 tests | P1 | pending | — | Overlaps 95b9d8d/979b44a; compare before porting |
-| nadzyah | c36b6aed | `daemonize` (unmaintained) → `daemonix` (also doy PR #322, pschmitt fe64f418) | P1 | pending | — | |
+| nadzyah | c36b6aed | `daemonize` (unmaintained) → `daemonix` (also doy PR #322, pschmitt fe64f418) | P1 | pending | — |  |
 | neumannt | ae179b4 | Cargo `--locked`, actions pinned by SHA, read-only CI token | P1 | pending | — | Adapt by hand |
 | doy#205 | — | One bad or nameless cipher fails the whole vault | P1 | pending | — | Overlaps doy#401 |
 | pschmitt | b79c44db | `rbw remove` deletes permanently instead of moving to trash (`src/api.rs` `remove`, DELETE) | P1 | pending | — | Also neumannt f411e26 (`rm` to trash, `--permanent`) |
 | pschmitt | 5900e994 | `locked::Vec` unlock-after-free panic on musl | P1 | pending | — | Check against our 5118b08 first |
-| pschmitt | d134808d | RSA 0.10 bump | P1 | pending | — | |
+| pschmitt | d134808d | RSA 0.10 bump | P1 | pending | — |  |
 | pschmitt | 78b5c17e | Edits drop item fields rbw doesn't model | P1 | pending | — | Likely covered by raw-cipher edit (6604982); verify |
 | torreirow, deade1e, rylos | — | Full review of these forks | P1 | pending | — | Research agent blocked in auto mode; run where tool calls are approved |
 | rylos | enhanced | Folders, trash, attachments core of the raw-cipher commit | P2 | pending | — | Release 2; skip TUI, polkit, face unlock |
 | deade1e | feature/confirm_ssh (4c1389e), doy PR #335 | Per-use confirmation for SSH signing | P2 | pending | — | Release 3; also NanShanFish's GUI-pinentry variant |
 | neumannt | cfe3a59, 4f4a9b0 | `DecryptMany` batch decrypt; one reprompt per batch | P2 | pending | — | Same origin as rylos 010d736: port once |
 | neumannt | 6ae6b8d | Pinentry over ssh: drop `DBUS_SESSION_BUS_ADDRESS`; empty env = unset | P2 | pending | — | Builds on 1af07e7 |
-| NanShanFish | d02e5ae6, f6b51cea, 4c392607 | `edit --field`; keep URI match types on edit | P2 | pending | — | |
+| NanShanFish | d02e5ae6, f6b51cea, 4c392607 | `edit --field`; keep URI match types on edit | P2 | pending | — |  |
 | doy#324 | doy PR #355, #395 | Touch ID unlock | P2 | pending | — | macOS |
 | doy#349 | neumannt 0b71497 | SSO hangs waiting for the browser callback | P3 | pending | — | No SSO org to test with |
-| neumannt | be534a9 | `rbw show` without secrets | P3 | pending | — | |
-| nadzyah | — | Man page (doy PR #360) | P3 | pending | — | |
-| NanShanFish | — | SSH public-key cache | P3 | pending | — | |
+| neumannt | be534a9 | `rbw show` without secrets | P3 | pending | — |  |
+| nadzyah | — | Man page (doy PR #360) | P3 | pending | — |  |
+| NanShanFish | — | SSH public-key cache | P3 | pending | — |  |
 
 ## Skipped
 
 | Source | SHA / ref | Summary | Pri | Status | Our commit | Reason |
-|---|---|---|---|---|---|---|
+| -- | -- | -- | -- | -- | -- | -- |
 | pschmitt | — | Browser API and MCP server | — | skipped | — | Never port: they expose the vault to other processes |
 | neumannt | 8191cae, 09a849e, … | Dependency-removal series (ssh-agent-lib, arboard, axum, totp, uuid, daemonize, directories) | — | skipped | — | Large rewrite, out of scope |
 | neumannt | 9f66a78, b349bd0, 1fa3be3 | `rbw tui` and its clipboard work | P3 | skipped | — | Conflicts with rylos's TUI; not wanted now |
