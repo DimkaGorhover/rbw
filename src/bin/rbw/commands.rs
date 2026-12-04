@@ -2836,12 +2836,10 @@ struct TotpParams {
 }
 
 fn decode_totp_secret(secret: &str) -> anyhow::Result<Vec<u8>> {
-    let secret = secret.trim().replace(' ', "");
+    let secret = secret.trim().replace(' ', "").to_ascii_uppercase();
     let alphabets = [
         base32::Alphabet::Rfc4648 { padding: false },
         base32::Alphabet::Rfc4648 { padding: true },
-        base32::Alphabet::Rfc4648Lower { padding: false },
-        base32::Alphabet::Rfc4648Lower { padding: true },
     ];
     for alphabet in alphabets {
         if let Some(secret) = base32::decode(alphabet, &secret) {
@@ -2871,7 +2869,7 @@ fn parse_totp_secret(secret: &str) -> anyhow::Result<TotpParams> {
                 )?;
                 let algorithm = query.get("algorithm").map_or_else(
                     || String::from("SHA1"),
-                    std::string::ToString::to_string,
+                    |a| a.to_ascii_uppercase(),
                 );
                 let digits = match query.get("digits") {
                     Some(dig) => dig
@@ -2879,11 +2877,22 @@ fn parse_totp_secret(secret: &str) -> anyhow::Result<TotpParams> {
                         .map_err(|_| anyhow::anyhow!("digits parameter in totp url must be a valid integer."))?,
                     None => 6,
                 };
+                if !(1..=9).contains(&digits) {
+                    return Err(anyhow::anyhow!(
+                        "digits parameter in totp url must be between 1 and 9"
+                    ));
+                }
                 let period = match query.get("period") {
                     Some(dig) => {
                         dig.parse::<u64>().map_err(|_| anyhow::anyhow!("period parameter in totp url must be a valid integer."))?
                     }
                     None => TOTP_DEFAULT_STEP,
+                };
+                // a zero period would divide by zero inside totp-rs
+                let period = if period == 0 {
+                    TOTP_DEFAULT_STEP
+                } else {
+                    period
                 };
 
                 Ok(TotpParams {
@@ -2894,7 +2903,9 @@ fn parse_totp_secret(secret: &str) -> anyhow::Result<TotpParams> {
                 })
             }
             "steam" => {
-                let steam_secret = u.host_str().unwrap();
+                let steam_secret = u.host_str().ok_or_else(|| {
+                    anyhow::anyhow!("steam totp url must have a secret")
+                })?;
 
                 Ok(TotpParams {
                     secret: decode_totp_secret(steam_secret)?,
@@ -4310,6 +4321,20 @@ mod test {
         let decoded = decode_totp_secret("NBSW Y3DP EB3W 64TM MQQQ").unwrap();
         let want = b"hello world!".to_vec();
         assert!(decoded == want, "strips spaces");
+    }
+
+    #[test]
+    fn test_parse_totp_edge_cases() {
+        const S: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let url = |q: &str| format!("otpauth://totp/x?secret={S}{q}");
+        assert_eq!(parse_totp_secret(&url("&period=0")).unwrap().period, 30);
+        assert!(parse_totp_secret(&url("&digits=10")).is_err());
+        assert!(parse_totp_secret(&url("&digits=0")).is_err());
+        assert!(parse_totp_secret("steam:ABC").is_err()); // no panic
+        assert!(build_totp(&url("&algorithm=sha256")).is_ok());
+        assert!(decode_totp_secret("GezdGNBVGY3TQOJQ").is_ok());
+        assert!(build_totp(&format!("steam://{S}")).is_ok());
+        assert_eq!(parse_totp_secret(&url("")).unwrap().digits, 6);
     }
 
     #[track_caller]

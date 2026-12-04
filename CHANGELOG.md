@@ -25,6 +25,10 @@
 
 ## 🐛 Fixed
 
+* 🔢 TOTP secrets that are valid but unusual no longer crash or fail. Before,
+  `period=0`, `digits` of 10 or more, or a `steam:` secret without `//` could
+  crash rbw, and lowercase `algorithm=sha256` or a mixed-case secret was
+  rejected. A zero period now means 30 s, and `digits` must be 1 to 9.
 * ⏱️ rbw no longer waits forever on a stalled server, a closed SSO browser
   tab, or a push-notification server that never answers. Connecting now gives
   up after 30 s, a silent server after 60 s, and SSO login after 5 minutes.
