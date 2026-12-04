@@ -6,7 +6,6 @@ use crate::prelude::*;
 
 use rand::distr::SampleString as _;
 use sha2::Digest as _;
-use tokio::io::AsyncReadExt as _;
 
 use crate::json::{
     DeserializeJsonWithPath as _, DeserializeJsonWithPathAsync as _,
@@ -801,6 +800,20 @@ const BITWARDEN_CLIENT: &str = "cli";
 // DeviceType.LinuxDesktop, as per Bitwarden API device types.
 const DEVICE_TYPE: u8 = 8;
 
+fn user_agent() -> String {
+    format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+}
+
+fn default_headers() -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "Bitwarden-Client-Name",
+        reqwest::header::HeaderValue::from_static(BITWARDEN_CLIENT),
+    );
+    headers.insert("Device-Type", DEVICE_TYPE.to_string().parse().unwrap());
+    headers
+}
+
 #[derive(Debug)]
 pub struct Client {
     base_url: String,
@@ -825,57 +838,48 @@ impl Client {
         }
     }
 
-    async fn reqwest_client(&self) -> Result<reqwest::Client> {
-        let mut default_headers = axum::http::HeaderMap::new();
-        default_headers.insert(
-            "Bitwarden-Client-Name",
-            axum::http::HeaderValue::from_static(BITWARDEN_CLIENT),
-        );
-        default_headers.insert(
+    fn identity(&self) -> Result<Option<reqwest::Identity>> {
+        let Some(path) = self.client_cert_path.as_ref() else {
+            return Ok(None);
+        };
+        let buf = std::fs::read(path).map_err(|e| Error::LoadClientCert {
+            source: e,
+            file: path.clone(),
+        })?;
+        reqwest::Identity::from_pem(&buf)
+            .map(Some)
+            .map_err(|e| Error::CreateReqwestClient { source: e })
+    }
+
+    fn reqwest_client(&self) -> Result<reqwest::Client> {
+        let mut headers = default_headers();
+        headers.insert(
             "Bitwarden-Client-Version",
-            axum::http::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+            reqwest::header::HeaderValue::from_static(env!(
+                "CARGO_PKG_VERSION"
+            )),
         );
-        default_headers.append(
-            "Device-Type",
-            // unwrap is safe here because DEVICE_TYPE is a number and digits
-            // are valid ASCII
-            axum::http::HeaderValue::from_str(&DEVICE_TYPE.to_string())
-                .unwrap(),
-        );
-        let user_agent = format!(
-            "{}/{}",
-            env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION")
-        );
-        if let Some(client_cert_path) = self.client_cert_path.as_ref() {
-            let mut buf = Vec::new();
-            let mut f = tokio::fs::File::open(client_cert_path)
-                .await
-                .map_err(|e| Error::LoadClientCert {
-                    source: e,
-                    file: client_cert_path.clone(),
-                })?;
-            f.read_to_end(&mut buf).await.map_err(|e| {
-                Error::LoadClientCert {
-                    source: e,
-                    file: client_cert_path.clone(),
-                }
-            })?;
-            let pem = reqwest::Identity::from_pem(&buf)
-                .map_err(|e| Error::CreateReqwestClient { source: e })?;
-            Ok(reqwest::Client::builder()
-                .user_agent(user_agent)
-                .identity(pem)
-                .default_headers(default_headers)
-                .build()
-                .map_err(|e| Error::CreateReqwestClient { source: e })?)
-        } else {
-            Ok(reqwest::Client::builder()
-                .user_agent(user_agent)
-                .default_headers(default_headers)
-                .build()
-                .map_err(|e| Error::CreateReqwestClient { source: e })?)
+        let mut builder = reqwest::Client::builder()
+            .user_agent(user_agent())
+            .default_headers(headers);
+        if let Some(id) = self.identity()? {
+            builder = builder.identity(id);
         }
+        builder
+            .build()
+            .map_err(|e| Error::CreateReqwestClient { source: e })
+    }
+
+    fn blocking_client(&self) -> Result<reqwest::blocking::Client> {
+        let mut builder = reqwest::blocking::Client::builder()
+            .user_agent(user_agent())
+            .default_headers(default_headers());
+        if let Some(id) = self.identity()? {
+            builder = builder.identity(id);
+        }
+        builder
+            .build()
+            .map_err(|e| Error::CreateReqwestClient { source: e })
     }
 
     pub async fn prelogin(
@@ -885,7 +889,7 @@ impl Client {
         let prelogin = PreloginReq {
             email: email.to_string(),
         };
-        let client = self.reqwest_client().await?;
+        let client = self.reqwest_client()?;
         let res = client
             .post(self.identity_url("/accounts/prelogin"))
             .json(&prelogin)
@@ -929,7 +933,7 @@ impl Client {
             two_factor_token: None,
             two_factor_provider: None,
         };
-        let client = self.reqwest_client().await?;
+        let client = self.reqwest_client()?;
         let res = client
             .post(self.identity_url("/connect/token"))
             .form(&connect_req)
@@ -1008,7 +1012,7 @@ impl Client {
             },
         };
 
-        let client = self.reqwest_client().await?;
+        let client = self.reqwest_client()?;
         let res = client
             .post(self.identity_url("/connect/token"))
             .form(&connect_req)
@@ -1058,7 +1062,7 @@ impl Client {
                 .to_string(),
         };
 
-        let client = self.reqwest_client().await?;
+        let client = self.reqwest_client()?;
         let res = client
             .post(self.api_url("/two-factor/send-email-login"))
             .json(&send_email_login_req)
@@ -1139,7 +1143,7 @@ impl Client {
         std::collections::HashMap<String, String>,
         Vec<crate::db::Entry>,
     )> {
-        let client = self.reqwest_client().await?;
+        let client = self.reqwest_client()?;
         let res = client
             .get(self.api_url("/sync"))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1285,7 +1289,7 @@ impl Client {
             }
             crate::db::EntryData::SshKey { .. } => unreachable!(),
         }
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .post(self.api_url("/ciphers"))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1311,7 +1315,7 @@ impl Client {
         access_token: &str,
         id: &str,
     ) -> Result<serde_json::Value> {
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .get(self.api_url(&format!("/ciphers/{id}")))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1336,7 +1340,7 @@ impl Client {
         if let Some(user_id) = access_token_user_id(access_token) {
             cipher["encryptedFor"] = serde_json::Value::String(user_id);
         }
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .put(self.api_url(&format!("/ciphers/{id}")))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1353,7 +1357,7 @@ impl Client {
     }
 
     pub fn remove(&self, access_token: &str, id: &str) -> Result<()> {
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .put(self.api_url(&format!("/ciphers/{id}/delete")))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1374,7 +1378,7 @@ impl Client {
         &self,
         access_token: &str,
     ) -> Result<Vec<(String, String)>> {
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .get(self.api_url("/folders"))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1406,7 +1410,7 @@ impl Client {
         let req = FoldersPostReq {
             name: name.to_string(),
         };
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .post(self.api_url("/folders"))
             .header("Authorization", format!("Bearer {access_token}"))
@@ -1436,7 +1440,7 @@ impl Client {
             client_id: "cli".to_string(),
             refresh_token: refresh_token.to_string(),
         };
-        let client = reqwest::blocking::Client::new();
+        let client = self.blocking_client()?;
         let res = client
             .post(self.identity_url("/connect/token"))
             .form(&connect_req)
@@ -1461,7 +1465,7 @@ impl Client {
             client_id: "cli".to_string(),
             refresh_token: refresh_token.to_string(),
         };
-        let client = self.reqwest_client().await?;
+        let client = self.reqwest_client()?;
         let res = client
             .post(self.identity_url("/connect/token"))
             .form(&connect_req)
