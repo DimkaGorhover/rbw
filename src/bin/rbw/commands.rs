@@ -1248,12 +1248,12 @@ impl std::convert::TryFrom<&String> for ListField {
 const HELP_PW: &str = r"
 # The first line of this file will be the password, and the remainder of the
 # file (after any blank lines after the password) will be stored as a note.
-# Lines with leading # will be ignored.
+# These help lines will be removed.
 ";
 
 const HELP_NOTES: &str = r"
 # The content of this file will be stored as a note.
-# Lines with leading # will be ignored.
+# These help lines will be removed.
 ";
 
 pub fn config_show() -> anyhow::Result<()> {
@@ -1613,7 +1613,7 @@ pub fn add(
 
     let contents = rbw::edit::edit("", HELP_PW, false)?;
 
-    let (password, notes) = parse_editor(&contents);
+    let (password, notes) = parse_editor(&contents, HELP_PW);
     let password = password
         .map(|password| crate::actions::encrypt(&password, None))
         .transpose()?;
@@ -1843,9 +1843,12 @@ pub fn edit(
             }
 
             let contents = rbw::edit::edit(&contents, HELP_PW, true)?;
-            let (new_password, new_notes) = parse_editor(&contents);
+            let (new_password, new_notes) = parse_editor(&contents, HELP_PW);
 
-            if new_password != old_password {
+            // an empty and a missing password are the same here
+            if new_password.as_deref().unwrap_or("")
+                != old_password.as_deref().unwrap_or("")
+            {
                 let old_password = cipher["login"]["password"].take();
                 cipher["login"]["password"] = encrypt(new_password)?;
                 if !old_password.is_null() {
@@ -1876,7 +1879,8 @@ pub fn edit(
                 rbw::edit::edit(&editor_content, HELP_NOTES, true)?;
 
             // prepend blank line to be parsed as pw by `parse_editor`
-            let (_, notes) = parse_editor(&format!("\n{contents}\n"));
+            let (_, notes) =
+                parse_editor(&format!("\n{contents}\n"), HELP_NOTES);
             notes
         }
         Some(_) => {
@@ -2755,14 +2759,20 @@ fn store_tokens(
     Ok(())
 }
 
-fn parse_editor(contents: &str) -> (Option<String>, Option<String>) {
+fn parse_editor(
+    contents: &str,
+    help: &str,
+) -> (Option<String>, Option<String>) {
     let mut lines = contents.lines();
 
-    let password = lines.next().map(std::string::ToString::to_string);
+    let password = lines
+        .next()
+        .filter(|line| !line.is_empty())
+        .map(std::string::ToString::to_string);
 
     let mut notes: String = lines
         .skip_while(|line| line.is_empty())
-        .filter(|line| !line.starts_with('#'))
+        .filter(|line| line.is_empty() || !help.lines().any(|h| h == *line))
         .fold(String::new(), |mut notes, line| {
             notes.push_str(line);
             notes.push('\n');
@@ -2948,6 +2958,31 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_parse_editor_keeps_hash_lines() {
+        let text = format!("pw\n\n# Backup codes\n1234\n{HELP_PW}");
+        assert_eq!(
+            parse_editor(&text, HELP_PW),
+            (Some("pw".into()), Some("# Backup codes\n1234".into()))
+        );
+    }
+
+    #[test]
+    fn test_parse_editor_empty_password_is_none() {
+        assert_eq!(
+            parse_editor(&format!("\n\nnote\n{HELP_PW}"), HELP_PW),
+            (None, Some("note".into()))
+        );
+    }
+
+    #[test]
+    fn test_parse_editor_piped_without_help() {
+        assert_eq!(
+            parse_editor("pw\n# not help\n", HELP_PW),
+            (Some("pw".into()), Some("# not help".into()))
+        );
+    }
 
     #[test]
     fn test_strip_unprintable() {

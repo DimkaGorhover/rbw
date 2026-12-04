@@ -14,6 +14,11 @@
   instead of deleting it for good. Before, `rbw rm github` could delete an
   entry named `github-work` with no way back.
 
+## 🐛 Fixed
+
+* 📝 `rbw edit` no longer deletes note lines that start with `#` (such as
+  `# Backup codes`). Only the help text it adds itself is removed now.
+
 ## [1.17.1] - 2026-12-04
 
 ## 🔒 Security
