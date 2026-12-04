@@ -1,3 +1,27 @@
+# Remove shell quoting from a completion word (backslashes and quotes only).
+_rbw_unquote() {
+  local s=$1 out="" c q="" i
+  for (( i=0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    if [[ -n $q ]]; then
+      if [[ $c == "$q" ]]; then
+        q=""
+      elif [[ $q == '"' && $c == \\ ]]; then
+        (( i++ )); out+=${s:i:1}
+      else
+        out+=$c
+      fi
+    elif [[ $c == \\ ]]; then
+      (( i++ )); out+=${s:i:1}
+    elif [[ $c == \' || $c == '"' ]]; then
+      q=$c
+    else
+      out+=$c
+    fi
+  done
+  printf '%s' "$out"
+}
+
 _rbw_wrapper() {
   local cur prev folder opts res name user o q
   COMPREPLY=()
@@ -24,6 +48,7 @@ _rbw_wrapper() {
       esac
     done
 
+    name=$(_rbw_unquote "$name")
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
