@@ -1,0 +1,73 @@
+#:schema https://mise.en.dev/schema/mise.json
+[settings]
+minimum_release_age = "7d"
+
+[tools]
+# the only exact pin: clippy runs with -Dwarnings, so a new rust release can
+# fail the build without a code change. renovate bumps it in its own pr.
+rust = { version = "1.96.0", components = "clippy,rustfmt" }
+cargo-deny = "latest"
+gh = "latest"           # backport research against other forks
+gitleaks = "latest"
+jq = "latest"           # Makefile reads the crate name and version with it
+prek = "latest"
+ryl = "latest"
+shellcheck = "latest"
+uv = "latest"           # runs the mdformat hook (language: python)
+
+[tool_alias]
+ryl = "github:owenlamont/ryl"
+
+[tasks.fmt]
+description = "format rust code"
+dir = "{{config_root}}"
+run = "cargo fmt"
+
+[tasks.lint]
+description = "clippy with warnings as errors, and a format check"
+dir = "{{config_root}}"
+run = [
+    "cargo clippy --all-targets --all-features -- -Dwarnings",
+    "cargo fmt --check",
+]
+
+[tasks.test]
+description = "run the test suite"
+dir = "{{config_root}}"
+run = "cargo test --all-features"
+
+[tasks.deny]
+description = "check advisories, licenses, bans and sources"
+dir = "{{config_root}}"
+run = "cargo deny check"
+
+[tasks.doc]
+description = "build docs with warnings as errors and run doc tests"
+dir = "{{config_root}}"
+env = { RUSTDOCFLAGS = "-Dwarnings" }
+run = [
+    "cargo doc --all-features",
+    "cargo test --doc --all-features",
+]
+
+[tasks.pre-commit]
+description = "run pre-commit and pre-push hooks on all files"
+run = [
+    "prek run --all-files --cd {{config_root}}",
+    "prek run --all-files --stage pre-push --cd {{config_root}}",
+]
+
+[tasks.ci]
+description = "everything CI checks"
+depends = ["pre-commit", "doc"]
+
+[tasks."lock:mise"]
+description = "bump every tracked mise.lock to the newest versions its mise.toml allows"
+dir = "{{config_root}}"
+run = '''
+set -e
+for lock in $(git ls-files '*mise.lock'); do
+  echo "==> ${lock}"
+  mise --cd "$(dirname "${lock}")" lock --bump
+done
+'''
