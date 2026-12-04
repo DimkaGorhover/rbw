@@ -1491,9 +1491,16 @@ async fn start_sso_callback_server(
     use tokio::io::AsyncWriteExt as _;
 
     loop {
-        let (mut conn, _) = listener.accept().await.map_err(|e| {
-            Error::FailedToProcessSSOCallback { msg: e.to_string() }
-        })?;
+        let mut conn = match listener.accept().await {
+            Ok((conn, _)) => conn,
+            Err(e) => {
+                log::warn!("failed to accept SSO callback connection: {e}");
+                // without a pause, EMFILE would spin this loop
+                tokio::time::sleep(std::time::Duration::from_millis(100))
+                    .await;
+                continue;
+            }
+        };
         let Some(params) = read_sso_request(&mut conn).await else {
             continue;
         };
