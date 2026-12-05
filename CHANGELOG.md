@@ -32,6 +32,8 @@
 
 ## 🐛 Fixed
 
+* 🪪 `rbw get --full` now shows custom fields for cards, identities and secure
+  notes, not only for logins and SSH keys.
 * 🔄 A burst of vault-change notifications no longer starts a pile of
   overlapping background syncs. The agent now runs one at a time and does a
   single follow-up sync if more notifications arrived meanwhile.

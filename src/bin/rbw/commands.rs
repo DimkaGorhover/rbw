@@ -567,7 +567,7 @@ impl DecryptedCipher {
     }
 
     fn display_long(&self, desc: &str, clipboard: bool) {
-        match &self.data {
+        let mut displayed = match &self.data {
             DecryptedData::Login {
                 username,
                 totp,
@@ -594,20 +594,7 @@ impl DecryptedCipher {
                     }
                 }
 
-                for field in &self.fields {
-                    displayed |= display_field(
-                        field.name.as_deref().unwrap_or("(null)"),
-                        Some(field.value.as_deref().unwrap_or("")),
-                        false,
-                    );
-                }
-
-                if let Some(notes) = &self.notes {
-                    if displayed {
-                        println!();
-                    }
-                    println!("{}", for_terminal(notes));
-                }
+                displayed
             }
             DecryptedData::Card {
                 cardholder_name,
@@ -634,12 +621,7 @@ impl DecryptedCipher {
                     display_field("Name", cardholder_name.as_deref(), false);
                 displayed |= display_field("Brand", brand.as_deref(), false);
 
-                if let Some(notes) = &self.notes {
-                    if displayed {
-                        println!();
-                    }
-                    println!("{}", for_terminal(notes));
-                }
+                displayed
             }
             DecryptedData::Identity {
                 address1,
@@ -687,16 +669,9 @@ impl DecryptedCipher {
                 displayed |=
                     display_field("Username", username.as_deref(), false);
 
-                if let Some(notes) = &self.notes {
-                    if displayed {
-                        println!();
-                    }
-                    println!("{}", for_terminal(notes));
-                }
+                displayed
             }
-            DecryptedData::SecureNote => {
-                self.display_short(desc, clipboard);
-            }
+            DecryptedData::SecureNote => self.display_short(desc, clipboard),
             DecryptedData::SshKey { fingerprint, .. } => {
                 let mut displayed = self.display_short(desc, clipboard);
                 displayed |= display_field(
@@ -705,20 +680,25 @@ impl DecryptedCipher {
                     false,
                 );
 
-                for field in &self.fields {
-                    displayed |= display_field(
-                        field.name.as_deref().unwrap_or("(null)"),
-                        Some(field.value.as_deref().unwrap_or("")),
-                        false,
-                    );
-                }
+                displayed
+            }
+        };
 
-                if let Some(notes) = &self.notes {
-                    if displayed {
-                        println!();
-                    }
-                    println!("{}", for_terminal(notes));
+        for field in &self.fields {
+            displayed |= display_field(
+                field.name.as_deref().unwrap_or("(null)"),
+                Some(field.value.as_deref().unwrap_or("")),
+                false,
+            );
+        }
+
+        // a secure note's display_short already printed the notes
+        if !matches!(self.data, DecryptedData::SecureNote) {
+            if let Some(notes) = &self.notes {
+                if displayed {
+                    println!();
                 }
+                println!("{}", for_terminal(notes));
             }
         }
     }
