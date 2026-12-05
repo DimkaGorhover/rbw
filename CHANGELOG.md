@@ -29,6 +29,12 @@
   Before, a malformed request could put a value such as a password into the
   agent log and the error sent back to the client. The error now gives only
   the kind of problem and its line and column.
+* 🛡️ The list of entries that need the master password again (reprompt) now
+  only comes from a sync with the server. Before, a restarted agent read it
+  from the database file on disk, so a local program that edited that file
+  could turn reprompt off. While rbw can't sync (offline, or the login has
+  expired), every value it decrypts now asks for the master password, until a
+  sync succeeds or you run `rbw login`.
 
 ## 🐛 Fixed
 

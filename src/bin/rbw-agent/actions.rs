@@ -604,6 +604,32 @@ pub async fn sync(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RepromptDecision {
+    // the set was filled by a sync: look the cipherstring up in it
+    UseSet,
+    // a sync to fill the set failed recently: reprompt without retrying
+    Reprompt,
+    // no set yet: try a sync to fill it
+    Sync,
+}
+
+fn reprompt_decision(
+    initialized: bool,
+    failed_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> RepromptDecision {
+    if initialized {
+        RepromptDecision::UseSet
+    } else if failed_at.is_some_and(|t| {
+        now.saturating_duration_since(t) < std::time::Duration::from_secs(60)
+    }) {
+        RepromptDecision::Reprompt
+    } else {
+        RepromptDecision::Sync
+    }
+}
+
 async fn decrypt_cipher(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
@@ -614,15 +640,57 @@ async fn decrypt_cipher(
     let mut sha256 = sha2::Sha256::new();
     sha256.update(cipherstring);
     let master_password_reprompt: [u8; 32] = sha256.finalize().into();
-    let needs_reprompt = {
-        let mut state = state.lock().await;
-        if !state.master_password_reprompt_initialized() {
-            let db = load_db()?;
-            state.set_master_password_reprompt(&db.entries);
-        }
-        state
+    let decision = {
+        let state = state.lock().await;
+        reprompt_decision(
+            state.master_password_reprompt_initialized(),
+            state.reprompt_sync_failed_at,
+            std::time::Instant::now(),
+        )
+    };
+    let needs_reprompt = match decision {
+        RepromptDecision::UseSet => state
+            .lock()
+            .await
             .master_password_reprompt
-            .contains(&master_password_reprompt)
+            .contains(&master_password_reprompt),
+        RepromptDecision::Reprompt => true,
+        RepromptDecision::Sync => {
+            // the state guard is dropped above: sync locks state itself.
+            // concurrent decrypts after a restart may each start a sync;
+            // that is harmless, the last one to finish fills the set.
+            // spawned so a timeout doesn't cancel it midway and lose a
+            // refreshed token; it keeps running in the background.
+            let res = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio::spawn(sync(None, state.clone())),
+            )
+            .await;
+            let mut state = state.lock().await;
+            // checked again: the set may be filled even if this wait timed
+            // out (e.g. slow notification subscribe, or a concurrent sync)
+            if state.master_password_reprompt_initialized() {
+                state
+                    .master_password_reprompt
+                    .contains(&master_password_reprompt)
+            } else {
+                state.reprompt_sync_failed_at =
+                    Some(std::time::Instant::now());
+                match res {
+                    Ok(Ok(Err(e))) => log::warn!(
+                        "couldn't sync the master password reprompt list, asking for the master password: {e:#}"
+                    ),
+                    Ok(Err(e)) => log::warn!(
+                        "couldn't sync the master password reprompt list, asking for the master password: {e}"
+                    ),
+                    _ => log::warn!(
+                        "couldn't sync the master password reprompt list in time, asking for the master password"
+                    ),
+                }
+                // fail closed: never trust the on-disk copy of the list
+                true
+            }
+        }
     };
     // the lock is released while pinentry is open: holding it would stall
     // the agent's main loop, so nothing else could run and the vault would
@@ -1026,4 +1094,50 @@ pub async fn find_ssh_private_key(
     }
 
     Err(anyhow::anyhow!("No matching private key found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reprompt_decision, RepromptDecision};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reprompt_decision_uses_the_synced_set() {
+        let now = Instant::now();
+        assert_eq!(
+            reprompt_decision(true, None, now),
+            RepromptDecision::UseSet
+        );
+        assert_eq!(
+            reprompt_decision(true, Some(now), now),
+            RepromptDecision::UseSet
+        );
+    }
+
+    #[test]
+    fn reprompt_decision_backs_off_after_a_recent_failure() {
+        let failed = Instant::now();
+        let now = failed + Duration::from_secs(59);
+        assert_eq!(
+            reprompt_decision(false, Some(failed), now),
+            RepromptDecision::Reprompt
+        );
+    }
+
+    #[test]
+    fn reprompt_decision_syncs_otherwise() {
+        let failed = Instant::now();
+        assert_eq!(
+            reprompt_decision(false, None, failed),
+            RepromptDecision::Sync
+        );
+        assert_eq!(
+            reprompt_decision(
+                false,
+                Some(failed),
+                failed + Duration::from_secs(60)
+            ),
+            RepromptDecision::Sync
+        );
+    }
 }
