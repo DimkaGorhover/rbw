@@ -426,8 +426,13 @@ impl DecryptedCipher {
         Some(f.value.as_deref().unwrap_or(""))
     }
 
-    /// Returns whether the field was found, not whether showing it worked.
-    fn display_field(&self, field: &str, clipboard: bool) -> bool {
+    /// `Ok(false)`: no such field. `Ok(true)`: shown or copied. `Err`: the
+    /// totp code couldn't be generated or the copy failed.
+    fn display_field(
+        &self,
+        field: &str,
+        clipboard: bool,
+    ) -> anyhow::Result<bool> {
         let field = field.to_lowercase();
         let field = field.as_str();
         let value: Option<String> = match &self.data {
@@ -441,14 +446,8 @@ impl DecryptedCipher {
                 Ok(Field::Notes) => self.notes.clone(),
                 Ok(Field::Username) => username.clone(),
                 Ok(Field::Totp) => {
-                    let Some(totp) = totp else { return false };
-                    match generate_totp(totp) {
-                        Ok(code) => Some(code),
-                        Err(e) => {
-                            eprintln!("{e}");
-                            return true;
-                        }
-                    }
+                    let Some(totp) = totp else { return Ok(false) };
+                    Some(generate_totp(totp)?)
                 }
                 Ok(Field::Uris) => uris.as_ref().map(|uris| {
                     let uri_strs: Vec<_> =
@@ -558,10 +557,13 @@ impl DecryptedCipher {
                 _ => self.custom_field(field).map(str::to_string),
             },
         };
-        value.is_some_and(|v| {
-            val_display_or_store(clipboard, &v);
-            true
-        })
+        match value {
+            None => Ok(false),
+            Some(v) if !val_display_or_store(clipboard, &v) => {
+                Err(anyhow::anyhow!("couldn't copy field '{field}'"))
+            }
+            Some(_) => Ok(true),
+        }
     }
 
     fn display_long(&self, desc: &str, clipboard: bool) {
@@ -1328,13 +1330,13 @@ pub fn get(
     } else if full {
         decrypted.display_long(&desc, clipboard);
     } else if let Some(field) = field {
-        if !decrypted.display_field(field, clipboard) {
+        if !decrypted.display_field(field, clipboard)? {
             return Err(anyhow::anyhow!(
                 "no field '{field}' on entry '{desc}'"
             ));
         }
-    } else {
-        decrypted.display_short(&desc, clipboard);
+    } else if !decrypted.display_short(&desc, clipboard) {
+        return Err(anyhow::anyhow!("nothing to show for '{desc}'"));
     }
 
     Ok(())
@@ -1464,7 +1466,9 @@ pub fn code(
 
     if let DecryptedData::Login { totp, .. } = decrypted.data {
         if let Some(totp) = totp {
-            val_display_or_store(clipboard, &generate_totp(&totp)?);
+            if !val_display_or_store(clipboard, &generate_totp(&totp)?) {
+                return Err(anyhow::anyhow!("couldn't copy the totp code"));
+            }
         } else {
             return Err(anyhow::anyhow!(
                 "entry does not contain a totp secret"
@@ -2886,7 +2890,29 @@ mod test {
             notes: None,
             history: vec![],
         };
-        assert!(!cipher.display_field("password", false));
+        assert!(!cipher.display_field("password", false).unwrap());
+    }
+
+    #[test]
+    fn test_display_field_bad_totp_is_error() {
+        let cipher = DecryptedCipher {
+            id: String::new(),
+            folder: None,
+            name: String::new(),
+            data: DecryptedData::Login {
+                username: None,
+                password: None,
+                totp: Some(
+                    "otpauth://totp/x?secret=JBSWY3DP&algorithm=nope"
+                        .to_string(),
+                ),
+                uris: None,
+            },
+            fields: vec![],
+            notes: None,
+            history: vec![],
+        };
+        assert!(cipher.display_field("totp", false).is_err());
     }
 
     #[test]

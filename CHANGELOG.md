@@ -8,6 +8,12 @@
   add extra pinentry commands. Before, a name with a line break could change
   the dialog that asks for your master password.
 
+## 🐛 Fixed
+
+* 🚦 `rbw get` and `rbw code` now exit with an error when nothing was shown or
+  copied. Before, a bad TOTP secret, a failed clipboard copy or an entry with
+  no password still exited with success, so scripts carried on with no value.
+
 ## [1.17.2] - 2026-12-05
 
 ## 🔒 Security
