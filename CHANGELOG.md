@@ -4,6 +4,9 @@
 
 ## 🔒 Security
 
+* 🧽 The memory used to derive your key (Argon2id and HMAC) is now wiped when
+  it is freed. Before, pieces of key material could stay in the agent's freed
+  memory.
 * 🔑 The git credential helper no longer parses `rbw get --full` output.
   Before, an entry whose first line was not the password, or one with no
   password at all, could hand git a note or username as the password. It now

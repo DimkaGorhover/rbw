@@ -63,23 +63,29 @@ impl Identity {
                 hasher.update(email.as_bytes());
                 let salt = hasher.finalize();
 
-                let argon2_config = argon2::Argon2::new(
+                // checked above: both are set and small enough
+                let params = argon2::Params::new(
+                    memory.unwrap_or_default() * 1024,
+                    iterations,
+                    parallelism.unwrap_or_default(),
+                    Some(32),
+                )
+                .map_err(|_| Error::Argon2)?;
+                // our own memory so it is wiped on drop, error paths included
+                let mut blocks = zeroize::Zeroizing::new(vec![
+                    argon2::Block::default();
+                    params.block_count()
+                ]);
+                argon2::Argon2::new(
                     argon2::Algorithm::Argon2id,
                     argon2::Version::V0x13,
-                    // checked above: both are set and small enough
-                    argon2::Params::new(
-                        memory.unwrap_or_default() * 1024,
-                        iterations,
-                        parallelism.unwrap_or_default(),
-                        Some(32),
-                    )
-                    .map_err(|_| Error::Argon2)?,
-                );
-                argon2::Argon2::hash_password_into(
-                    &argon2_config,
+                    params,
+                )
+                .hash_password_into_with_memory(
                     password.password(),
                     &salt,
                     enc_key,
+                    &mut blocks[..],
                 )
                 .map_err(|_| Error::Argon2)?;
             }
