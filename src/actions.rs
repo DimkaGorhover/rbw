@@ -118,12 +118,17 @@ pub fn unlock<S: std::hash::BuildHasher>(
 
     let mut org_keys = std::collections::HashMap::new();
     for (org_id, protected_org_key) in protected_org_keys {
-        let protected_org_key =
-            crate::cipherstring::CipherString::new(protected_org_key)?;
-        let org_key = crate::locked::Keys::new(
-            protected_org_key.decrypt_locked_asymmetric(&private_key)?,
-        )?;
-        org_keys.insert(org_id.clone(), org_key);
+        // One bad org key must not block unlock of the rest of the vault.
+        let org_key =
+            crate::cipherstring::CipherString::new(protected_org_key)
+                .and_then(|k| k.decrypt_locked_asymmetric(&private_key))
+                .and_then(crate::locked::Keys::new);
+        match org_key {
+            Ok(org_key) => {
+                org_keys.insert(org_id.clone(), org_key);
+            }
+            Err(e) => log::warn!("skipping organization {org_id}: {e}"),
+        }
     }
 
     Ok((key, org_keys))

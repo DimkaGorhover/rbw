@@ -18,6 +18,9 @@
 
 ## 🐛 Fixed
 
+* 🏢 One organization key that can't be decrypted no longer blocks unlock.
+That organization is skipped with a warning, and the rest of the vault still
+opens. Before, a single bad key made `rbw unlock` fail for everything.
 * 🚦 `rbw get` and `rbw code` now exit with an error when nothing was shown or
   copied. Before, a bad TOTP secret, a failed clipboard copy or an entry with
   no password still exited with success, so scripts carried on with no value.
