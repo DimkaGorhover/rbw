@@ -40,9 +40,21 @@ impl Sock {
         buf.read_line(&mut line)
             .await
             .context("failed to read message from socket")?;
-        Ok(serde_json::from_str(&line)
-            .map_err(|e| format!("failed to parse message '{line}': {e}")))
+        Ok(parse_request(&line))
     }
+}
+
+// serde errors can echo string values, so only the error position and kind
+// are reported, never the message text
+fn parse_request(line: &str) -> Result<rbw::protocol::Request, String> {
+    serde_json::from_str(line).map_err(|e| {
+        format!(
+            "failed to parse message ({:?} error at line {} column {})",
+            e.classify(),
+            e.line(),
+            e.column()
+        )
+    })
 }
 
 pub fn listen() -> anyhow::Result<tokio::net::UnixListener> {
@@ -53,4 +65,17 @@ pub fn listen() -> anyhow::Result<tokio::net::UnixListener> {
         .context("failed to listen on socket")?;
     log::debug!("listening on socket {}", path.to_string_lossy());
     Ok(sock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_error_omits_request_contents() {
+        let line = r#"{"action":{"Login":{"explicit":"hunter2"}}}"#;
+        let err = parse_request(line).unwrap_err();
+        assert!(!err.contains("hunter2"), "{err}");
+        assert!(err.contains("Data error"), "{err}");
+    }
 }

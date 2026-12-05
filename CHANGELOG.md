@@ -21,6 +21,10 @@
 * 🧹 Error messages no longer print terminal control characters from vault
   data. Before, an error that echoed an entry name or field could carry escape
   sequences or bidi overrides that change what your terminal shows.
+* 🙈 A request that fails to parse no longer echoes its contents in the error.
+  Before, a malformed request could put a value such as a password into the
+  agent log and the error sent back to the client. The error now gives only
+  the kind of problem and its line and column.
 
 ## 🐛 Fixed
 
