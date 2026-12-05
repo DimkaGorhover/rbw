@@ -20,6 +20,8 @@ pub struct Entry {
     // set when the item is in the user's Bitwarden archive
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_date: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
 }
 
 impl Entry {
@@ -194,6 +196,10 @@ pub struct Db {
     // state and archived ssh keys can't be told apart from active ones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archive_aware: bool,
+    // set by a sync that stores the favorite flag. a db without it has
+    // entries that all read as not favorite.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorites_synced: bool,
 
     pub kdf: Option<crate::api::KdfType>,
     pub iterations: Option<u32>,
@@ -336,6 +342,7 @@ mod test {
             master_password_reprompt: crate::api::CipherRepromptType::None,
             archived_date: archived_date
                 .map(std::string::ToString::to_string),
+            favorite: false,
         }
     }
 
@@ -360,6 +367,12 @@ mod test {
         let db: Db = serde_json::from_str(OLD_DB_JSON).unwrap();
         assert!(!db.archive_aware);
         assert!(db.ssh_key_entries().is_none());
+    }
+
+    #[test]
+    fn test_old_db_is_not_favorites_synced() {
+        let db: Db = serde_json::from_str(OLD_DB_JSON).unwrap();
+        assert!(!db.favorites_synced);
     }
 
     #[test]

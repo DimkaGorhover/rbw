@@ -156,6 +156,7 @@ pub mod tests {
                 rbw::api::CipherRepromptType::None
             },
             archived_date: None,
+            favorite: false,
         }
     }
 

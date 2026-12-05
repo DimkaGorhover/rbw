@@ -15,4 +15,5 @@ mod prelude;
 pub mod protocol;
 pub mod pwgen;
 pub mod totp;
+pub mod usage;
 pub mod wordlist;

@@ -1297,7 +1297,7 @@ pub fn get(
 
     let desc = entry_desc(&needle, user);
 
-    let (_, decrypted) =
+    let (entry, decrypted) =
         find_entry(&db, needle, user, folder, ignore_case, archived)
             .with_context(|| format!("couldn't find entry for '{desc}'"))?;
     if list_fields {
@@ -1316,6 +1316,7 @@ pub fn get(
         return Err(anyhow::anyhow!("couldn't show or copy '{desc}'"));
     }
 
+    rbw::usage::Usage::record(&entry.id);
     Ok(())
 }
 
@@ -1470,6 +1471,7 @@ pub fn code(
         return Err(anyhow::anyhow!("not a login entry"));
     }
 
+    rbw::usage::Usage::record(&entry.id);
     Ok(())
 }
 
@@ -4357,6 +4359,7 @@ mod test {
                 key: None,
                 master_password_reprompt: rbw::api::CipherRepromptType::None,
                 archived_date: None,
+                favorite: false,
             },
             DecryptedSearchCipher {
                 id: id.to_string(),

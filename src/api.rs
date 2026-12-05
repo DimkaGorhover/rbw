@@ -430,6 +430,8 @@ struct SyncResCipher {
     deleted_date: Option<String>,
     #[serde(rename = "ArchivedDate", alias = "archivedDate", default)]
     archived_date: Option<String>,
+    #[serde(rename = "Favorite", alias = "favorite", default)]
+    favorite: bool,
     #[serde(rename = "Key", alias = "key")]
     key: Option<String>,
     #[serde(rename = "Reprompt", alias = "reprompt")]
@@ -558,6 +560,7 @@ impl SyncResCipher {
             key: self.key.clone(),
             master_password_reprompt: self.reprompt,
             archived_date: self.archived_date.clone(),
+            favorite: self.favorite,
         })
     }
 }
@@ -1721,6 +1724,17 @@ mod test {
         assert!(!cipher.to_entry(&[]).unwrap().is_archived());
         let cipher = sync_cipher("");
         assert!(!cipher.to_entry(&[]).unwrap().is_archived());
+    }
+
+    #[test]
+    fn test_favorite_parsed() {
+        let cipher = sync_cipher(r#","favorite":true"#);
+        assert!(cipher.to_entry(&[]).unwrap().favorite);
+    }
+
+    #[test]
+    fn test_favorite_absent_is_false() {
+        assert!(!sync_cipher("").to_entry(&[]).unwrap().favorite);
     }
 
     #[test]

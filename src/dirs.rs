@@ -77,6 +77,10 @@ fn config_dir() -> std::path::PathBuf {
     project_dirs.config_dir().to_path_buf()
 }
 
+pub fn usage_file() -> std::path::PathBuf {
+    cache_dir().join("usage.json")
+}
+
 fn cache_dir() -> std::path::PathBuf {
     let project_dirs =
         directories::ProjectDirs::from("", "", &profile()).unwrap();
