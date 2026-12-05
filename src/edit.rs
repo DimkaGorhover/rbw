@@ -1,6 +1,6 @@
 use crate::prelude::*;
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 
 use std::io::IsTerminal as _;
 
@@ -24,11 +24,14 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
         std::env::var_os(var).unwrap_or_else(|| "/usr/bin/vim".into())
     });
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir =
+        tempfile::tempdir().map_err(|err| Error::EditTempFile { err })?;
     let file = dir.path().join("rbw");
-    let mut fh = std::fs::File::create(&file).unwrap();
-    fh.write_all(contents.as_bytes()).unwrap();
-    fh.write_all(help.as_bytes()).unwrap();
+    let mut fh = std::fs::File::create(&file)
+        .map_err(|err| Error::EditTempFile { err })?;
+    fh.write_all(contents.as_bytes())
+        .and_then(|()| fh.write_all(help.as_bytes()))
+        .map_err(|err| Error::EditTempFile { err })?;
     drop(fh);
 
     let (cmd, args) = if contains_shell_metacharacters(&editor) {
@@ -49,9 +52,14 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
         match editor.file_name() {
             Some(editor) => match editor.to_str() {
                 Some("vim" | "nvim") => {
-                    // disable swap files and viminfo for password entry
+                    // disable swap, undo and backup files and viminfo for
+                    // password entry
                     editor_args.push(std::ffi::OsString::from("-ni"));
                     editor_args.push(std::ffi::OsString::from("NONE"));
+                    editor_args.push(std::ffi::OsString::from("-c"));
+                    editor_args.push(std::ffi::OsString::from(
+                        "set noundofile nobackup nowritebackup",
+                    ));
                 }
                 _ => {
                     // other editor support welcomed
@@ -87,12 +95,9 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
         }
     }
 
-    let mut fh = std::fs::File::open(&file).unwrap();
-    let mut contents = String::new();
-    fh.read_to_string(&mut contents).unwrap();
-    drop(fh);
-
-    Ok(contents)
+    let bytes =
+        std::fs::read(&file).map_err(|err| Error::EditTempFile { err })?;
+    String::from_utf8(bytes).map_err(|_| Error::EditNotUtf8)
 }
 
 fn contains_shell_metacharacters(cmd: &std::ffi::OsStr) -> bool {

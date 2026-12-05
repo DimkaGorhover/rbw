@@ -45,6 +45,12 @@ pub enum Error {
     #[error("refusing to save empty input from stdin")]
     EmptyStdin,
 
+    #[error("failed to handle the temporary file for editing: {err}")]
+    EditTempFile { err: std::io::Error },
+
+    #[error("edited file is not valid UTF-8")]
+    EditNotUtf8,
+
     #[error(
         "failed to run editor {}: {err}",
         .editor.to_string_lossy(),

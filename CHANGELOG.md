@@ -4,6 +4,10 @@
 
 ## 🔒 Security
 
+* 📝 Editing with vim or nvim no longer leaves undo or backup copies of your
+  secret on disk. A failure to create or read the temporary file is now a
+  clear error instead of a crash, and edited text that is not valid UTF-8 is
+  refused.
 * 📋 Secrets copied to the clipboard are now cleared after 45 seconds, but
   only if unchanged. If you copied something else in the meantime, it is left
   alone.
