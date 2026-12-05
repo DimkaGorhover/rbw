@@ -38,6 +38,8 @@ deny = [
 skip = [
     # mid-ecosystem transition to hashbrown 0.17
     { name = "hashbrown", version = "0.15" },
+    # ratatui (hashbrown 0.17) brings foldhash 0.2; hashbrown 0.15 keeps 0.1
+    { name = "foldhash", version = "0.1" },
 ]
 # still pulls the pre-0.11 RustCrypto stack (digest 0.10, rsa 0.9, ...)
 # that rbw itself has left; see docs/adr/0006-dependency-updates.md

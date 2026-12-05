@@ -1,0 +1,888 @@
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use rbw::protocol::DecryptItem;
+use zeroize::Zeroizing;
+
+use super::feed::{self, Field, FieldValue, Kind, ListEntry};
+use super::query;
+use super::sidebar::{self, View};
+
+/// Everything the TUI asks of the agent and the terminal.
+pub trait Backend {
+    fn decrypt_many(
+        &self,
+        items: Vec<DecryptItem>,
+    ) -> anyhow::Result<Vec<Result<String, String>>>;
+    fn copy(&self, item: DecryptItem) -> anyhow::Result<()>;
+    /// for non-secret values (username, URI)
+    fn copy_text(&self, text: &str) -> anyhow::Result<()>;
+    fn totp(
+        &self,
+        item: DecryptItem,
+        prompt: bool,
+    ) -> anyhow::Result<(String, u64)>;
+    fn copy_totp(&self, item: DecryptItem) -> anyhow::Result<()>;
+    fn is_locked(&self) -> bool;
+    /// leave the alternate screen and raw mode, so pinentry can run
+    fn suspend(&self) -> anyhow::Result<()>;
+    fn resume(&self) -> anyhow::Result<()>;
+    fn unlock(&self) -> anyhow::Result<()>;
+    fn sync(&self) -> anyhow::Result<()>;
+    fn lock(&self) -> anyhow::Result<()>;
+    fn open_url(&self, url: &str) -> anyhow::Result<()>;
+    fn reload(&self) -> anyhow::Result<rbw::db::Db>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Focus {
+    Search,
+    List,
+    Details,
+    Sidebar,
+}
+
+const FOCUS_ORDER: [Focus; 4] =
+    [Focus::Search, Focus::List, Focus::Details, Focus::Sidebar];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Continue,
+    Quit,
+}
+
+const PAGE: usize = 10;
+const NO_CLIPBOARD: &str = "built without clipboard support";
+
+pub struct App {
+    pub entries: Vec<ListEntry>,
+    /// indices into `entries`: the current view, filtered by the query
+    pub visible: Vec<usize>,
+    /// index into `visible`
+    pub selected: usize,
+    pub query: String,
+    pub view: View,
+    pub focus: Focus,
+    /// the selected entry's fields
+    pub details: Vec<Field>,
+    pub field_cursor: usize,
+    /// one value per `FieldValue::Secret` in `details`, in order
+    pub revealed: Option<Vec<Zeroizing<String>>>,
+    /// code, its remaining seconds, and when it was fetched
+    pub totp: Option<(String, u64, std::time::Instant)>,
+    /// `tick` fetches no TOTP until the next ^R/^T or selection change
+    pub totp_paused: bool,
+    pub status: Option<String>,
+    pub help: bool,
+    pub clipboard: bool,
+    db: rbw::db::Db,
+    usage: rbw::usage::Usage,
+    stale: bool,
+}
+
+// `f`, suspended when it may prompt; the outer error is the terminal's
+fn run<T>(
+    b: &dyn Backend,
+    prompts: bool,
+    f: &dyn Fn() -> anyhow::Result<T>,
+) -> anyhow::Result<anyhow::Result<T>> {
+    if !prompts {
+        return Ok(f());
+    }
+    b.suspend()?;
+    let res = f();
+    b.resume()?;
+    Ok(res)
+}
+
+// the new cursor for a movement key in a pane of `len` rows
+fn step(cur: usize, len: usize, code: KeyCode) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    let next = match code {
+        KeyCode::Up => cur.saturating_sub(1),
+        KeyCode::Down => cur.saturating_add(1),
+        KeyCode::PageUp => cur.saturating_sub(PAGE),
+        KeyCode::PageDown => cur.saturating_add(PAGE),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => return None,
+    };
+    Some(next.min(last))
+}
+
+impl App {
+    pub fn new(
+        db: rbw::db::Db,
+        usage: rbw::usage::Usage,
+        b: &dyn Backend,
+    ) -> anyhow::Result<Self> {
+        let entries =
+            feed::entries(&db, &usage, &|items| b.decrypt_many(items))?;
+        let mut app = Self {
+            entries,
+            visible: vec![],
+            selected: 0,
+            query: String::new(),
+            view: View::All,
+            focus: Focus::Search,
+            details: vec![],
+            field_cursor: 0,
+            revealed: None,
+            totp: None,
+            totp_paused: false,
+            status: None,
+            help: false,
+            clipboard: cfg!(feature = "clipboard"),
+            db,
+            usage,
+            stale: false,
+        };
+        app.refilter(b);
+        Ok(app)
+    }
+
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// Reads the db again, keeping the query and the selected entry.
+    pub fn reload(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        self.db = b.reload()?;
+        #[cfg(not(test))]
+        {
+            self.usage = rbw::usage::Usage::load();
+        }
+        let id = self.current().map(|e| e.id.clone());
+        self.entries = feed::entries(&self.db, &self.usage, &|items| {
+            b.decrypt_many(items)
+        })?;
+        self.filter();
+        self.selected = id
+            .and_then(|id| {
+                self.visible.iter().position(|&i| self.entries[i].id == id)
+            })
+            .unwrap_or(0);
+        self.on_select(b);
+        Ok(())
+    }
+
+    /// `Err` only when the TUI must end: the retry after an unlock failed.
+    pub fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        b: &dyn Backend,
+    ) -> anyhow::Result<Outcome> {
+        self.status = None;
+        if self.stale {
+            self.stale = false;
+            if let Err(e) = self.reload(b) {
+                self.fail(&e);
+            }
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('c') if ctrl => return Ok(self.quit()),
+            KeyCode::Char('l') if ctrl => {
+                self.drop_secrets();
+                match b.lock() {
+                    Ok(()) => return Ok(self.quit()),
+                    Err(e) => self.fail(&e),
+                }
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.copy_labelled(b, "Password")?;
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.copy_labelled(b, "Username")?;
+            }
+            KeyCode::Char('t') if ctrl => self.copy_totp(b)?,
+            KeyCode::Char('r') if ctrl => self.toggle_reveal(b)?,
+            KeyCode::Char('o') if ctrl => self.open(b)?,
+            KeyCode::Char('s') if ctrl => {
+                if self.act(b, false, &|| b.sync())?.is_some() {
+                    match self.reload(b) {
+                        Ok(()) => self.status = Some("synced".to_string()),
+                        Err(e) => self.fail(&e),
+                    }
+                }
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.query.push(c);
+                self.refilter(b);
+            }
+            KeyCode::Backspace => {
+                if self.query.pop().is_some() {
+                    self.refilter(b);
+                }
+            }
+            KeyCode::Esc if self.help => self.help = false,
+            KeyCode::Esc if self.query.is_empty() => return Ok(self.quit()),
+            KeyCode::Esc => {
+                self.query.clear();
+                self.refilter(b);
+            }
+            KeyCode::F(1) => self.help = !self.help,
+            KeyCode::Tab => self.cycle_focus(1),
+            KeyCode::BackTab => self.cycle_focus(FOCUS_ORDER.len() - 1),
+            KeyCode::Enter => self.enter(b)?,
+            code => self.move_cursor(code, b),
+        }
+        Ok(Outcome::Continue)
+    }
+
+    /// Keeps the live TOTP code fresh; never suspends, unlocks or prompts.
+    pub fn tick(&mut self, b: &dyn Backend) {
+        if self.totp_paused {
+            return;
+        }
+        let Some(e) = self.current() else { return };
+        if e.kind != Kind::Login || !e.has_totp {
+            return;
+        }
+        if let Some((_, remaining, at)) = &self.totp {
+            if at.elapsed().as_secs() < *remaining {
+                return;
+            }
+        }
+        let Some(item) = feed::totp_item(&self.db, &e.id) else {
+            return;
+        };
+        // an error means outside the reprompt grace: masked until the
+        // user asks
+        if let Ok((code, remaining)) = b.totp(item, false) {
+            self.totp = Some((code, remaining, std::time::Instant::now()));
+        } else {
+            self.totp = None;
+            self.totp_paused = true;
+        }
+    }
+
+    fn quit(&mut self) -> Outcome {
+        self.drop_secrets();
+        Outcome::Quit
+    }
+
+    // a key action, suspended when it may prompt; a locked agent is
+    // unlocked and the action retried once. `None`: the error is in status
+    fn act<T>(
+        &mut self,
+        b: &dyn Backend,
+        prompts: bool,
+        f: &dyn Fn() -> anyhow::Result<T>,
+    ) -> anyhow::Result<Option<T>> {
+        match run(b, prompts, f)? {
+            Ok(v) => return Ok(Some(v)),
+            Err(e) if !b.is_locked() => {
+                self.fail(&e);
+                return Ok(None);
+            }
+            Err(_) => {}
+        }
+        run(b, true, &|| b.unlock())??;
+        run(b, prompts, f)?.map(Some)
+    }
+
+    fn cycle_focus(&mut self, by: usize) {
+        let i = FOCUS_ORDER.iter().position(|f| *f == self.focus);
+        self.focus = FOCUS_ORDER[(i.unwrap_or(0) + by) % FOCUS_ORDER.len()];
+    }
+
+    fn move_cursor(&mut self, code: KeyCode, b: &dyn Backend) {
+        match self.focus {
+            Focus::Search | Focus::List => {
+                if let Some(next) =
+                    step(self.selected, self.visible.len(), code)
+                {
+                    if next != self.selected {
+                        self.selected = next;
+                        self.on_select(b);
+                    }
+                }
+            }
+            Focus::Details => {
+                if let Some(next) =
+                    step(self.field_cursor, self.details.len(), code)
+                {
+                    self.field_cursor = next;
+                }
+            }
+            Focus::Sidebar => {
+                let views = sidebar::views(&self.entries);
+                let cur = views.iter().position(|(v, _, _)| *v == self.view);
+                if let Some(next) = step(cur.unwrap_or(0), views.len(), code)
+                {
+                    if Some(next) != cur {
+                        self.view = views[next].0.clone();
+                        self.refilter(b);
+                    }
+                }
+            }
+        }
+    }
+
+    fn enter(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        let field = match self.focus {
+            Focus::Sidebar => {
+                self.focus = Focus::List;
+                return Ok(());
+            }
+            Focus::Details => Some(self.field_cursor),
+            Focus::Search | Focus::List => {
+                let mut secrets = self
+                    .details
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| matches!(f.value, FieldValue::Secret(_)))
+                    .map(|(i, _)| i);
+                // a note's own text comes after its custom fields
+                if self.current().is_some_and(|e| e.kind == Kind::Note) {
+                    secrets.next_back()
+                } else {
+                    secrets.next()
+                }
+            }
+        };
+        self.copy_field(b, field, "nothing to copy")
+    }
+
+    fn copy_labelled(
+        &mut self,
+        b: &dyn Backend,
+        label: &str,
+    ) -> anyhow::Result<()> {
+        let field = self.details.iter().position(|f| f.label == label);
+        self.copy_field(b, field, &format!("no {}", label.to_lowercase()))
+    }
+
+    fn copy_field(
+        &mut self,
+        b: &dyn Backend,
+        field: Option<usize>,
+        missing: &str,
+    ) -> anyhow::Result<()> {
+        if !self.clipboard {
+            self.status = Some(NO_CLIPBOARD.to_string());
+            return Ok(());
+        }
+        let Some(field) = field.and_then(|i| self.details.get(i)) else {
+            self.status = Some(missing.to_string());
+            return Ok(());
+        };
+        let label = field.label.to_lowercase();
+        let done = match &field.value {
+            FieldValue::Plain(text) => {
+                let text = text.clone();
+                self.act(b, false, &|| b.copy_text(&text))?
+            }
+            FieldValue::Secret(item) => {
+                let item = item.clone();
+                let prompts = self.reprompt();
+                self.act(b, prompts, &|| b.copy(item.clone()))?
+            }
+        };
+        if done.is_some() {
+            self.status = Some(format!("copied {label}"));
+        }
+        Ok(())
+    }
+
+    fn copy_totp(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        if !self.clipboard {
+            self.status = Some(NO_CLIPBOARD.to_string());
+            return Ok(());
+        }
+        let Some(item) = self
+            .current()
+            .and_then(|e| feed::totp_item(&self.db, &e.id))
+        else {
+            self.status = Some("no TOTP".to_string());
+            return Ok(());
+        };
+        self.totp_paused = false;
+        let prompts = self.reprompt();
+        if self
+            .act(b, prompts, &|| b.copy_totp(item.clone()))?
+            .is_some()
+        {
+            self.status = Some("copied TOTP code".to_string());
+        }
+        Ok(())
+    }
+
+    fn toggle_reveal(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        if self.revealed.is_some() {
+            self.drop_secrets();
+            return Ok(());
+        }
+        let Some(e) = self.current() else {
+            return Ok(());
+        };
+        let totp = feed::totp_item(&self.db, &e.id);
+        let items: Vec<_> = self
+            .details
+            .iter()
+            .filter_map(|f| match &f.value {
+                FieldValue::Secret(item) => Some(item.clone()),
+                FieldValue::Plain(_) => None,
+            })
+            .collect();
+        let prompts = self.reprompt();
+        self.totp_paused = false;
+        let got = self.act(b, prompts, &|| {
+            let revealed = feed::reveal(&items, &|i| b.decrypt_many(i))?;
+            let code =
+                totp.clone().map(|t| b.totp(t, prompts)).transpose()?;
+            Ok((revealed, code))
+        })?;
+        if let Some((revealed, code)) = got {
+            self.revealed = Some(revealed);
+            self.totp = code.map(|(code, remaining)| {
+                (code, remaining, std::time::Instant::now())
+            });
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        let uri = self.current().and_then(|e| {
+            e.uris
+                .iter()
+                .find(|u| {
+                    let u = u.to_ascii_lowercase();
+                    u.starts_with("http://") || u.starts_with("https://")
+                })
+                .cloned()
+        });
+        let Some(uri) = uri else {
+            self.status = Some("no web address".to_string());
+            return Ok(());
+        };
+        if self.act(b, false, &|| b.open_url(&uri))?.is_some() {
+            self.status = Some(format!("opened {uri}"));
+        }
+        Ok(())
+    }
+
+    fn current(&self) -> Option<&ListEntry> {
+        self.visible.get(self.selected).map(|&i| &self.entries[i])
+    }
+
+    fn reprompt(&self) -> bool {
+        self.current().is_some_and(|e| e.reprompt)
+    }
+
+    fn fail(&mut self, e: &anyhow::Error) {
+        self.status = Some(format!("{e:#}"));
+    }
+
+    fn drop_secrets(&mut self) {
+        self.revealed = None;
+        self.totp = None;
+    }
+
+    fn filter(&mut self) {
+        let (view, entries) = (&self.view, &self.entries);
+        self.visible = query::filter(&self.query, entries)
+            .into_iter()
+            .filter(|&i| sidebar::in_view(view, &entries[i]))
+            .collect();
+    }
+
+    fn refilter(&mut self, b: &dyn Backend) {
+        self.filter();
+        self.selected = 0;
+        self.on_select(b);
+    }
+
+    // the previous selection's secrets go; a reprompt entry fetches no
+    // TOTP until the user asks for it
+    fn on_select(&mut self, b: &dyn Backend) {
+        self.drop_secrets();
+        self.field_cursor = 0;
+        self.totp_paused = self.reprompt();
+        let id = self.current().map(|e| e.id.clone());
+        self.details = match id {
+            None => vec![],
+            Some(id) => {
+                match feed::details(&self.db, &id, &|items| {
+                    b.decrypt_many(items)
+                }) {
+                    Ok(details) => details,
+                    Err(e) => {
+                        self.fail(&e);
+                        vec![]
+                    }
+                }
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+pub mod test_support {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Records every call except `decrypt_many` and `is_locked`.
+    #[derive(Default)]
+    pub struct FakeBackend {
+        pub calls: RefCell<Vec<String>>,
+        /// what `reload` returns, through `db`
+        pub entries: Vec<ListEntry>,
+        /// every agent call fails while set; `unlock` clears it
+        pub locked: Cell<bool>,
+        /// `unlock` succeeds but leaves the agent locked
+        pub stays_locked: bool,
+        /// `totp(prompt: false)` fails, as outside the reprompt grace
+        pub totp_fails: bool,
+    }
+
+    impl FakeBackend {
+        fn call(&self, what: String) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push(what);
+            self.check()
+        }
+
+        fn check(&self) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.locked.get(), "agent is locked");
+            Ok(())
+        }
+    }
+
+    impl Backend for FakeBackend {
+        fn decrypt_many(
+            &self,
+            items: Vec<DecryptItem>,
+        ) -> anyhow::Result<Vec<Result<String, String>>> {
+            self.check()?;
+            Ok(items.into_iter().map(|i| Ok(i.cipherstring)).collect())
+        }
+        fn copy(&self, item: DecryptItem) -> anyhow::Result<()> {
+            self.call(format!("copy {}", item.cipherstring))
+        }
+        fn copy_text(&self, text: &str) -> anyhow::Result<()> {
+            self.call(format!("copy_text {text}"))
+        }
+        fn totp(
+            &self,
+            _item: DecryptItem,
+            prompt: bool,
+        ) -> anyhow::Result<(String, u64)> {
+            self.call(format!("totp {prompt}"))?;
+            anyhow::ensure!(prompt || !self.totp_fails, "reprompt needed");
+            Ok(("123456".to_string(), 30))
+        }
+        fn copy_totp(&self, _item: DecryptItem) -> anyhow::Result<()> {
+            self.call("copy_totp".to_string())
+        }
+        fn is_locked(&self) -> bool {
+            self.locked.get()
+        }
+        fn suspend(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("suspend".to_string());
+            Ok(())
+        }
+        fn resume(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("resume".to_string());
+            Ok(())
+        }
+        fn unlock(&self) -> anyhow::Result<()> {
+            self.locked.set(self.stays_locked);
+            self.calls.borrow_mut().push("unlock".to_string());
+            Ok(())
+        }
+        fn sync(&self) -> anyhow::Result<()> {
+            self.call("sync".to_string())
+        }
+        fn lock(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("lock".to_string());
+            self.locked.set(true);
+            Ok(())
+        }
+        fn open_url(&self, url: &str) -> anyhow::Result<()> {
+            self.call(format!("open {url}"))
+        }
+        fn reload(&self) -> anyhow::Result<rbw::db::Db> {
+            self.call("reload".to_string())?;
+            Ok(db(&self.entries))
+        }
+    }
+
+    /// A login with `<id>-user`, `<id>-password`, `<id>-notes` and
+    /// `https://<id>.example`.
+    pub fn login(id: &str, name: &str) -> ListEntry {
+        ListEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            user: Some(format!("{id}-user")),
+            folder: None,
+            uris: vec![format!("https://{id}.example")],
+            kind: Kind::Login,
+            favorite: false,
+            reprompt: false,
+            has_totp: false,
+        }
+    }
+
+    /// A db whose cipherstrings are the plaintexts (the fake decrypt
+    /// echoes them); entries that aren't logins become secure notes.
+    pub fn db(entries: &[ListEntry]) -> rbw::db::Db {
+        let entries = entries
+            .iter()
+            .map(|e| rbw::db::Entry {
+                id: e.id.clone(),
+                org_id: None,
+                folder: e.folder.clone(),
+                folder_id: None,
+                name: e.name.clone(),
+                data: match e.kind {
+                    Kind::Login => rbw::db::EntryData::Login {
+                        username: e.user.clone(),
+                        password: Some(format!("{}-password", e.id)),
+                        totp: e.has_totp.then(|| format!("{}-totp", e.id)),
+                        uris: e
+                            .uris
+                            .iter()
+                            .map(|uri| rbw::db::Uri {
+                                uri: uri.clone(),
+                                match_type: None,
+                            })
+                            .collect(),
+                    },
+                    _ => rbw::db::EntryData::SecureNote,
+                },
+                fields: vec![],
+                notes: Some(format!("{}-notes", e.id)),
+                history: vec![],
+                key: None,
+                master_password_reprompt: if e.reprompt {
+                    rbw::api::CipherRepromptType::Password
+                } else {
+                    rbw::api::CipherRepromptType::None
+                },
+                archived_date: None,
+                favorite: e.favorite,
+            })
+            .collect();
+        rbw::db::Db {
+            entries,
+            ..rbw::db::Db::default()
+        }
+    }
+
+    /// An `App` over exactly these entries, with clipboard support.
+    pub fn app_with(entries: Vec<ListEntry>) -> App {
+        let mut app = App {
+            db: db(&entries),
+            entries,
+            visible: vec![],
+            selected: 0,
+            query: String::new(),
+            view: View::All,
+            focus: Focus::Search,
+            details: vec![],
+            field_cursor: 0,
+            revealed: None,
+            totp: None,
+            totp_paused: false,
+            status: None,
+            help: false,
+            clipboard: true,
+            usage: rbw::usage::Usage::default(),
+            stale: false,
+        };
+        app.refilter(&FakeBackend::default());
+        app
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{app_with, login, FakeBackend};
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn press(app: &mut App, b: &FakeBackend, keys: &[KeyEvent]) {
+        for k in keys {
+            assert_eq!(app.handle_key(*k, b).unwrap(), Outcome::Continue);
+        }
+    }
+
+    fn calls(b: &FakeBackend) -> Vec<String> {
+        b.calls.borrow_mut().drain(..).collect()
+    }
+
+    fn protected(id: &str) -> ListEntry {
+        ListEntry {
+            reprompt: true,
+            has_totp: true,
+            ..login(id, id)
+        }
+    }
+
+    #[test]
+    fn test_typing_filters_list() {
+        let mut app = app_with(vec![
+            login("a", "github"),
+            login("b", "gitlab"),
+            login("c", "bank"),
+        ]);
+        let b = FakeBackend::default();
+        assert_eq!(app.visible.len(), 3);
+        let keys: Vec<_> =
+            "hub".chars().map(|c| key(KeyCode::Char(c))).collect();
+        press(&mut app, &b, &keys);
+        let names: Vec<_> = app
+            .visible
+            .iter()
+            .map(|&i| app.entries[i].name.as_str())
+            .collect();
+        assert_eq!(names, ["github"]);
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert_eq!(app.visible.len(), 3);
+        assert_eq!(
+            app.handle_key(key(KeyCode::Esc), &b).unwrap(),
+            Outcome::Quit
+        );
+    }
+
+    #[test]
+    fn test_selection_change_drops_revealed() {
+        let mut app = app_with(vec![login("a", "a"), login("b", "b")]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[ctrl('r')]);
+        let revealed = app.revealed.as_ref().unwrap();
+        let values: Vec<_> = revealed.iter().map(|s| s.as_str()).collect();
+        assert_eq!(values, ["a-password", "a-notes"]);
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        assert_eq!(app.entries[app.visible[app.selected]].id, "b");
+        assert!(app.revealed.is_none());
+        assert!(app.totp.is_none());
+    }
+
+    #[test]
+    fn test_lock_key_quits_and_drops_secrets() {
+        let mut app = app_with(vec![ListEntry {
+            has_totp: true,
+            ..login("a", "a")
+        }]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(app.revealed.is_some() && app.totp.is_some());
+        assert_eq!(app.handle_key(ctrl('l'), &b).unwrap(), Outcome::Quit);
+        assert!(app.revealed.is_none() && app.totp.is_none());
+        assert!(calls(&b).contains(&"lock".to_string()));
+    }
+
+    #[test]
+    fn test_protected_totp_masks_after_grace() {
+        let mut app = app_with(vec![protected("a")]);
+        let b = FakeBackend {
+            totp_fails: true,
+            ..FakeBackend::default()
+        };
+        // nothing for a reprompt entry until the user asks
+        app.tick(&b);
+        assert_eq!(calls(&b), Vec::<String>::new());
+        press(&mut app, &b, &[ctrl('r')]);
+        assert_eq!(calls(&b), ["suspend", "totp true", "resume"]);
+        assert_eq!(app.totp.as_ref().unwrap().0, "123456");
+
+        // the code runs out after the grace is over
+        app.totp.as_mut().unwrap().1 = 0;
+        app.tick(&b);
+        app.tick(&b);
+        assert_eq!(calls(&b), ["totp false"]);
+        assert!(app.totp.is_none());
+        assert!(app.totp_paused);
+    }
+
+    #[test]
+    fn test_locked_error_suspends_and_resumes() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert_eq!(
+            calls(&b),
+            [
+                "copy a-password",
+                "suspend",
+                "unlock",
+                "resume",
+                "copy a-password"
+            ]
+        );
+        // a retry that fails again ends the TUI
+        let b = FakeBackend {
+            stays_locked: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        assert!(app.handle_key(key(KeyCode::Enter), &b).is_err());
+    }
+
+    #[test]
+    fn test_reprompt_entry_copy_runs_suspended() {
+        let mut app = app_with(vec![protected("a")]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert_eq!(calls(&b), ["suspend", "copy a-password", "resume"]);
+        // a non-secret value never prompts
+        press(&mut app, &b, &[ctrl('u')]);
+        assert_eq!(calls(&b), ["copy_text a-user"]);
+    }
+
+    #[test]
+    fn test_enter_in_details_copies_field_under_cursor() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        // Name, Username, Password, URI, Notes
+        press(
+            &mut app,
+            &b,
+            &[
+                key(KeyCode::Tab),
+                key(KeyCode::Tab),
+                key(KeyCode::Down),
+                key(KeyCode::Enter),
+                key(KeyCode::Down),
+                key(KeyCode::Enter),
+            ],
+        );
+        assert_eq!(app.focus, Focus::Details);
+        assert_eq!(calls(&b), ["copy_text a-user", "copy a-password"]);
+    }
+
+    #[test]
+    fn test_without_clipboard_copy_reports() {
+        let mut app = app_with(vec![login("a", "a")]);
+        app.clipboard = false;
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[key(KeyCode::Enter), ctrl('p')]);
+        assert_eq!(calls(&b), Vec::<String>::new());
+        assert_eq!(app.status.as_deref(), Some(NO_CLIPBOARD));
+    }
+
+    #[test]
+    fn test_stale_reload_keeps_selection_and_query() {
+        let entries = vec![login("a", "alpha"), login("b", "beta")];
+        let mut app = app_with(entries.clone());
+        let b = FakeBackend {
+            entries,
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::F(1))]);
+        assert_eq!(calls(&b), ["reload"]);
+        assert_eq!(app.entries[app.visible[app.selected]].id, "b");
+        assert!(app.help);
+    }
+}

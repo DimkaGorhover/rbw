@@ -56,6 +56,7 @@ base64 0.23, rust 1.100.0.
 | -- | -- | -- | -- |
 | signature | 2.x | ssh-agent-lib 0.6 uses ssh-key 0.6, which signs ed25519 through signature 2. rsa 0.10 brings signature 3 for the RSA path (`rsa::signature`). | ssh-key 0.7 is stable and ssh-agent-lib moves to it |
 | ssh-key (transitive) | 0.6 | 0.7 is still a release candidate. It keeps the old RustCrypto stack (rsa 0.9, digest 0.10, crypto-bigint 0.5, rand 0.8) in the tree; deny.toml has a `skip-tree` for ssh-agent-lib. | same |
+| foldhash (transitive) | 0.1 and 0.2 | ratatui 0.30 (via hashbrown 0.17) brings foldhash 0.2, while hashbrown 0.15 (arboard on Linux) keeps 0.1; deny.toml has a `skip` for foldhash 0.1. | hashbrown 0.15 leaves the tree |
 
 The mise tool lockfile bumps from the dry run were releases under seven days
 old, which mise's `minimum_release_age` holds back. They come in once they are
