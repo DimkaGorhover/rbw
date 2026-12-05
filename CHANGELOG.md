@@ -32,6 +32,10 @@
 
 ## 🐛 Fixed
 
+* 🪪 `rbw get --field` now finds the title, first, middle and last name
+  and the address lines of an identity (`first_name`, `address2` and so on).
+  Before, those names were accepted but never matched, and the unused
+  `identityname` field is gone.
 * 🪪 `rbw get --full` now shows custom fields for cards, identities and secure
   notes, not only for logins and SSH keys.
 * 🔄 A burst of vault-change notifications no longer starts a pile of

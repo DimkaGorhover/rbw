@@ -55,7 +55,6 @@ enum Field {
     Password,
     Totp,
     Uris,
-    IdentityName,
     City,
     State,
     PostalCode,
@@ -96,7 +95,6 @@ impl std::str::FromStr for Field {
             "password" => Self::Password,
             "totp" | "code" => Self::Totp,
             "uris" | "urls" | "sites" => Self::Uris,
-            "identityname" => Self::IdentityName,
             "city" => Self::City,
             "state" => Self::State,
             "postcode" | "zipcode" | "zip" => Self::PostalCode,
@@ -139,7 +137,6 @@ impl Field {
             Self::Password => "password",
             Self::Totp => "totp",
             Self::Uris => "uris",
-            Self::IdentityName => "identityname",
             Self::City => "city",
             Self::State => "state",
             Self::PostalCode => "postcode",
@@ -514,6 +511,13 @@ impl DecryptedCipher {
                             .collect();
                     (!names.is_empty()).then(|| names.join(" "))
                 }
+                Ok(Field::Title) => title.clone(),
+                Ok(Field::FirstName) => first_name.clone(),
+                Ok(Field::MiddleName) => middle_name.clone(),
+                Ok(Field::LastName) => last_name.clone(),
+                Ok(Field::Address1) => address1.clone(),
+                Ok(Field::Address2) => address2.clone(),
+                Ok(Field::Address3) => address3.clone(),
                 Ok(Field::Email) => email.clone(),
                 Ok(Field::Address) => {
                     let strs: Vec<_> = [address1, address2, address3]
@@ -781,6 +785,19 @@ impl DecryptedCipher {
                 {
                     // the display_field combines all these fields together.
                     println!("name");
+                }
+                for (set, f) in [
+                    (title.is_some(), Field::Title),
+                    (first_name.is_some(), Field::FirstName),
+                    (middle_name.is_some(), Field::MiddleName),
+                    (last_name.is_some(), Field::LastName),
+                    (address1.is_some(), Field::Address1),
+                    (address2.is_some(), Field::Address2),
+                    (address3.is_some(), Field::Address3),
+                ] {
+                    if set {
+                        println!("{f}");
+                    }
                 }
                 if email.is_some() {
                     println!("{}", Field::Email);
@@ -2860,6 +2877,40 @@ mod test {
             history: vec![],
         };
         assert!(!cipher.display_field("password", false).unwrap());
+    }
+
+    #[test]
+    fn test_display_field_identity_parts() {
+        let cipher = DecryptedCipher {
+            id: String::new(),
+            folder: None,
+            name: String::new(),
+            data: DecryptedData::Identity {
+                title: None,
+                first_name: Some("Ann".to_string()),
+                middle_name: None,
+                last_name: None,
+                address1: None,
+                address2: Some("Apt 2".to_string()),
+                address3: None,
+                city: None,
+                state: None,
+                postal_code: None,
+                country: None,
+                phone: None,
+                email: None,
+                ssn: None,
+                license_number: None,
+                passport_number: None,
+                username: None,
+            },
+            fields: vec![],
+            notes: None,
+            history: vec![],
+        };
+        assert!(cipher.display_field("first_name", false).unwrap());
+        assert!(cipher.display_field("address2", false).unwrap());
+        assert!(!cipher.display_field("middle_name", false).unwrap());
     }
 
     #[test]
