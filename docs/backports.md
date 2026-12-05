@@ -85,6 +85,11 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | review 2026-12-05 | `rbw-fzf`/`rbw-rofi` `\|\| exit 0` cancel guard also hides an `rbw ls` failure | P3 | pending | — | Deferred minor, audit 2 task review |
 | own | review 2026-12-05 | First decrypt after an agent restart can wait up to 5 s for the reprompt sync | P3 | pending | — | Deferred minor, audit 2 task review |
 | own | review 2026-12-05 | CHANGELOG audit-2 bullet for stderr escape stripping names entry names; the sources are TOTP algorithm text and server messages | P3 | pending | — | Deferred minor, audit 2 task review |
+| own | review 2026-12-05 | When every SSH key fails to decrypt or parse, the SSH agent returns an empty key list instead of an error | P3 | pending | — | Final review of audit 2 |
+| own | review 2026-12-05 | The Task-12 test (one bad organization key) only asserts `is_err()`, not which error | P3 | pending | — | Final review of audit 2 |
+| own | review 2026-12-05 | A panicking background sync can leave the `AGAIN` follow-up flag set until the next notification | P3 | pending | — | Final review of audit 2 |
+| own | review 2026-12-05 | No test that a SecureNote's notes print once under `rbw get --full` | P3 | pending | — | Final review of audit 2 |
+| own | review 2026-12-05 | Clipboard `get_text`/`set_text` run under the state lock; an X11 clipboard hang stalls the agent | P3 | pending | — | Final review of audit 2 |
 
 ## Skipped
 
