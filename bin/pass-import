@@ -10,30 +10,30 @@ EOF
 chmod 700 "$EDITOR"
 export EDITOR
 
-for entry in $(pass git ls-files | grep '\.gpg$' | sed 's/\.gpg$//'); do
-    echo "$entry"
-    pw=$(pass show "$entry")
+pass git ls-files | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry; do
+    printf '%s\n' "$entry"
+    pw=$(pass show "$entry" </dev/null)
 
     user="${entry##*/}"
     full_name="${entry%/*}"
-    if echo "$full_name" | grep -q /; then
+    if printf '%s\n' "$full_name" | grep -q /; then
         name="${full_name##*/}"
         folder="${full_name%/*}"
     else
         name="$full_name"
         folder=""
     fi
-    if echo "$name" | grep -q '\.'; then
+    if printf '%s\n' "$name" | grep -q '\.'; then
         if [ -z "$folder" ]; then
-            echo "$pw" | rbw add --uri "$name" "$name" "$user"
+            printf '%s\n' "$pw" | rbw add --uri "$name" "$name" "$user"
         else
-            echo "$pw" | rbw add --uri "$name" --folder "$folder" "$name" "$user"
+            printf '%s\n' "$pw" | rbw add --uri "$name" --folder "$folder" "$name" "$user"
         fi
     else
         if [ -z "$folder" ]; then
-            echo "$pw" | rbw add "$name" "$user"
+            printf '%s\n' "$pw" | rbw add "$name" "$user"
         else
-            echo "$pw" | rbw add --folder "$folder" "$name" "$user"
+            printf '%s\n' "$pw" | rbw add --folder "$folder" "$name" "$user"
         fi
     fi
 done

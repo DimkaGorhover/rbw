@@ -2,9 +2,12 @@
 set -eu
 set -o pipefail
 
-rbw ls --fields name,user,folder | \
-    perl -plE'/^([^\t]*)\t([^\t]*)\t([^\t]*)$/; $_ = join("/", grep { length } ($3, $1, $2)) . "\0$_"' | \
-    sort | \
-    fzf --with-nth=1 -d '\x00' | \
-    perl -ple'/^([^\0]*)\0([^\t]*)\t([^\t]*)\t([^\t]*)$/; $_ = "$2 $3"; $_ .= " --folder=\"$4\"" if length $4' | \
-    xargs -r rbw get
+# Select by id so names with spaces, quotes or duplicates resolve correctly.
+choice=$(rbw ls --fields id,name,user,folder | \
+    perl -F'\t' -lane 'print join("\t", $F[0], join("/", grep { length } ($F[3], $F[1], $F[2])))' | \
+    sort -t$'\t' -k2 | \
+    fzf -d '\t' --with-nth=2..) || exit 0
+id=$(printf '%s\n' "$choice" | cut -f1)
+if [ -n "$id" ]; then
+    rbw get "$id"
+fi

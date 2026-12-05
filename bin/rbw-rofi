@@ -2,4 +2,12 @@
 set -eu
 set -o pipefail
 
-rbw ls --fields folder,name,user | sed 's/\t/\//g' | sort | rofi -dmenu | sed 's/^[^\/]*\///' | sed 's/\// /' | xargs -r rbw get | xclip -l 1
+# Select by id so names with spaces, quotes or duplicates resolve correctly.
+# Needs rofi >= 1.7 for -display-columns.
+choice=$(rbw ls --fields id,folder,name,user | \
+    sort -t$'\t' -k2 | \
+    rofi -dmenu -display-columns 2,3,4 -display-column-separator '\t') || exit 0
+id=$(printf '%s\n' "$choice" | cut -f1)
+if [ -n "$id" ]; then
+    rbw get "$id" | xclip -l 1
+fi

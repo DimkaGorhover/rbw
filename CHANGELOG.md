@@ -32,6 +32,10 @@
 
 ## 🐛 Fixed
 
+* 📜 The `rbw-fzf` and `rbw-rofi` helper scripts now look entries up by id, so
+  names with spaces, quotes or duplicates open the right entry. `pass-import`
+  now handles entry names with spaces and keeps backslashes in passwords.
+  `rbw-rofi` now needs rofi 1.7 or newer.
 * 🪪 `rbw get --field` now finds the title, first, middle and last name
   and the address lines of an identity (`first_name`, `address2` and so on).
   Before, those names were accepted but never matched, and the unused
