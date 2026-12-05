@@ -4,6 +4,11 @@
 
 ## 🔒 Security
 
+* 🔑 The git credential helper no longer parses `rbw get --full` output.
+  Before, an entry whose first line was not the password, or one with no
+  password at all, could hand git a note or username as the password. It now
+  reads the password and username with plain `rbw get`, and the username it
+  prints always belongs to the password it prints.
 * 🔏 Pinentry prompts no longer let a newline in an entry name or error text
   add extra pinentry commands. Before, a name with a line break could change
   the dialog that asks for your master password.
