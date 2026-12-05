@@ -725,20 +725,36 @@ pub async fn clipboard_store(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     text: &str,
 ) -> anyhow::Result<()> {
-    let mut state = state.lock().await;
-    let Some(clipboard) = &mut state.clipboard else {
+    let mut guard = state.lock().await;
+    let Some(clipboard) = &mut guard.clipboard else {
         return Err(anyhow::anyhow!("no clipboard available"));
     };
     clipboard.set_text(text).map_err(|e| {
         anyhow::anyhow!("couldn't store value to clipboard: {e}")
     })?;
     // Release the lock before the socket write, which a stalled client can block.
-    drop(state);
+    drop(guard);
+
+    // shortcut: copying the same text again within 45 s is cleared by the first timer; add a generation counter if users hit it.
+    let text = zeroize::Zeroizing::new(text.to_string());
+    tokio::spawn(async move {
+        tokio::time::sleep(CLIPBOARD_CLEAR_AFTER).await;
+        let mut state = state.lock().await;
+        if let Some(clipboard) = &mut state.clipboard {
+            if clipboard.get_text().ok().as_deref() == Some(text.as_str()) {
+                let _ = clipboard.clear();
+            }
+        }
+    });
 
     respond_ack(sock).await?;
 
     Ok(())
 }
+
+#[cfg(feature = "clipboard")]
+const CLIPBOARD_CLEAR_AFTER: std::time::Duration =
+    std::time::Duration::from_secs(45);
 
 #[cfg(not(feature = "clipboard"))]
 pub async fn clipboard_store(

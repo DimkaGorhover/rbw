@@ -4,6 +4,9 @@
 
 ## 🔒 Security
 
+* 📋 Secrets copied to the clipboard are now cleared after 45 seconds, but
+  only if unchanged. If you copied something else in the meantime, it is left
+  alone.
 * 🧽 The memory used to derive your key (Argon2id and HMAC) is now wiped when
   it is freed. Before, pieces of key material could stay in the agent's freed
   memory.
