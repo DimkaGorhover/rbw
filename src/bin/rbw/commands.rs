@@ -2096,7 +2096,7 @@ enum Part {
     Notes,
 }
 
-fn entry_item(
+pub fn entry_item(
     entry: &rbw::db::Entry,
     cipherstring: &str,
 ) -> rbw::protocol::DecryptItem {
@@ -2698,7 +2698,7 @@ fn parse_editor(
     (password, notes)
 }
 
-fn load_db() -> anyhow::Result<rbw::db::Db> {
+pub fn load_db() -> anyhow::Result<rbw::db::Db> {
     let config = rbw::config::Config::load()?;
     config.email.as_ref().map_or_else(
         || Err(anyhow::anyhow!("failed to find email address in config")),
