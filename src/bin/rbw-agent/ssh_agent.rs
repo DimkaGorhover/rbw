@@ -29,6 +29,28 @@ impl SshAgent {
     }
 }
 
+// one unparseable key must not hide the others
+fn identities(keys: Vec<String>) -> Vec<ssh_agent_lib::proto::Identity> {
+    keys.into_iter()
+        .filter_map(|p| {
+            match p.parse::<ssh_agent_lib::ssh_key::PublicKey>() {
+                Ok(pk) => Some(ssh_agent_lib::proto::Identity {
+                    credential: ssh_agent_lib::proto::PublicCredential::Key(
+                        pk.key_data().clone(),
+                    ),
+                    comment: String::new(),
+                }),
+                Err(e) => {
+                    log::warn!(
+                        "skipping ssh key that failed to parse: {e:#}"
+                    );
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 #[ssh_agent_lib::async_trait]
 impl ssh_agent_lib::agent::Session for SshAgent {
     async fn request_identities(
@@ -37,22 +59,10 @@ impl ssh_agent_lib::agent::Session for SshAgent {
         Vec<ssh_agent_lib::proto::Identity>,
         ssh_agent_lib::error::AgentError,
     > {
-        crate::actions::get_ssh_public_keys(self.state.clone())
+        let keys = crate::actions::get_ssh_public_keys(self.state.clone())
             .await
-            .map_err(|e| ssh_agent_lib::error::AgentError::Other(e.into()))?
-            .into_iter()
-            .map(|p| {
-                p.parse::<ssh_agent_lib::ssh_key::PublicKey>()
-                    .map(|pk| ssh_agent_lib::proto::Identity {
-                        credential:
-                            ssh_agent_lib::proto::PublicCredential::Key(
-                                pk.key_data().clone(),
-                            ),
-                        comment: String::new(),
-                    })
-                    .map_err(ssh_agent_lib::error::AgentError::other)
-            })
-            .collect()
+            .map_err(|e| ssh_agent_lib::error::AgentError::Other(e.into()))?;
+        Ok(identities(keys))
     }
 
     async fn sign(
@@ -149,6 +159,15 @@ fn sign_rsa(
 // expected values: python cryptography, see src/testdata/README.md
 #[cfg(test)]
 mod test {
+    #[test]
+    fn test_identities_skips_bad_key() {
+        let keys = vec![
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICrw9+Z4xAg0h4/Ewvde0IbOCldQJJQG6HKJPiPUkmBf".to_string(),
+            "garbage".to_string(),
+        ];
+        assert_eq!(super::identities(keys).len(), 1);
+    }
+
     fn sign(flags: u32) -> (String, String) {
         let key = ssh_agent_lib::ssh_key::PrivateKey::from_openssh(
             include_str!("../../testdata/rsa2048.openssh"),

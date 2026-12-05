@@ -905,14 +905,21 @@ pub async fn get_ssh_public_keys(
             ..
         } = &entry.data
         {
-            let plaintext = decrypt_cipher(
+            let plaintext = match decrypt_cipher(
                 state.clone(),
                 &environment,
                 encrypted,
                 entry.key.as_deref(),
                 entry.org_id.as_deref(),
             )
-            .await?;
+            .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    log::warn!("skipping ssh key '{}': {e:#}", entry.id);
+                    continue;
+                }
+            };
 
             pubkeys.push(plaintext);
         }
@@ -946,20 +953,25 @@ pub async fn find_ssh_private_key(
             let Some(public_key_enc) = public_key else {
                 continue;
             };
-            let public_key_plaintext = decrypt_cipher(
+            let public_key_bytes = match decrypt_cipher(
                 state.clone(),
                 &environment,
                 public_key_enc,
                 entry.key.as_deref(),
                 entry.org_id.as_deref(),
             )
-            .await?;
-            let public_key_bytes =
-                ssh_agent_lib::ssh_key::PublicKey::from_openssh(
-                    &public_key_plaintext,
-                )
-                .map_err(anyhow::Error::new)?
-                .to_bytes();
+            .await
+            .and_then(|plain| {
+                ssh_agent_lib::ssh_key::PublicKey::from_openssh(&plain)
+                    .map(|k| k.to_bytes())
+                    .map_err(anyhow::Error::new)
+            }) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    log::warn!("skipping ssh key '{}': {e:#}", entry.id);
+                    continue;
+                }
+            };
 
             if public_key_bytes == request_bytes {
                 let private_key_enc =

@@ -25,6 +25,10 @@
   Before, every other field the entry showed (username, TOTP secret, URIs and
   so on) was copied too, so the clipboard could end up holding one of those
   instead of the password.
+* 🗝️ One broken SSH key in the vault no longer stops the SSH agent from
+  listing or using the others. Before, a key that failed to decrypt or parse
+  made the whole key list fail; it is now skipped with a warning in the agent
+  log.
 
 ## [1.17.2] - 2026-12-05
 
