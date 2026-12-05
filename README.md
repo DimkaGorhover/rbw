@@ -46,7 +46,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.17.2"
+rbw = "tag:v1.18.0"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -55,7 +55,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.17.2 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.18.0 rbw
 ```
 
 Releases are listed on the

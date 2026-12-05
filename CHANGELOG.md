@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-05
+
 ## 🔒 Security
 
 * 📝 Editing with vim or nvim no longer leaves undo or backup copies of your
