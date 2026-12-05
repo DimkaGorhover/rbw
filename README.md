@@ -14,23 +14,7 @@ maintaining the necessary state.
 ## This fork
 
 This is a fork of [doy/rbw](https://github.com/doy/rbw), which has had no
-commits or releases since 1.15.0. It takes security and correctness fixes
-from other community forks, one reviewed commit at a time, and adds its own.
-Changes are not sent back upstream.
-
-What differs from upstream:
-
-* Items in the Bitwarden archive are hidden from `rbw list`, `rbw search` and
-  `rbw get`, and the SSH agent never offers archived SSH keys.
-* Fixes for refresh-token rotation, atomic database saves, `rbw edit` data
-  loss, terminal escape sequences in vault data, and dependency advisories.
-
-Records:
-
-* [CHANGELOG.md](CHANGELOG.md): what each release changed, with sources.
-* [docs/backports.md](docs/backports.md): every upstream or fork change
-  evaluated, and whether it was taken.
-* [docs/adr/](docs/adr/): the bigger decisions.
+commits or releases since 1.15.0.
 
 ## Installation
 
