@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fake pinentry for tests: answers every GETPIN with $RBW_TEST_PIN and, when
+# $RBW_TEST_PINLOG is set, appends one line to it per prompt.
+echo "OK Pleased to meet you"
+while IFS= read -r line; do
+  case "$line" in
+    GETPIN*)
+      if [ -n "${RBW_TEST_PINLOG:-}" ]; then echo prompt >>"$RBW_TEST_PINLOG"; fi
+      echo "D ${RBW_TEST_PIN}"
+      echo OK ;;
+    BYE*) echo "OK closing connection"; exit 0 ;;
+    *) echo OK ;;
+  esac
+done

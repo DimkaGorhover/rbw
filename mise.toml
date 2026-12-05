@@ -77,6 +77,11 @@ run = [
     "cargo test --doc --all-features",
 ]
 
+[tasks.e2e]
+description = "cli end-to-end test against a throwaway vaultwarden in docker (DOCKER=podman works)"
+dir = "{{config_root}}"
+run = "tests/vw/e2e.sh"
+
 [tasks.pre-commit]
 description = "run pre-commit and pre-push hooks on all files"
 run = [
