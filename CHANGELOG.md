@@ -32,6 +32,9 @@
 
 ## 🐛 Fixed
 
+* 🔄 A burst of vault-change notifications no longer starts a pile of
+  overlapping background syncs. The agent now runs one at a time and does a
+  single follow-up sync if more notifications arrived meanwhile.
 * 📏 A vault entry whose encrypted data is larger than the agent's protected
   memory now gives an error instead of crashing the agent.
 * 🔓 Several `rbw` commands started at once while the vault is locked now open

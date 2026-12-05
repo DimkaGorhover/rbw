@@ -104,14 +104,21 @@ impl Agent {
                     self.state.lock().await.clear();
                 }
                 Event::Sync(()) => {
+                    static RUNNING: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    static AGAIN: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
                     let state = self.state.clone();
-                    tokio::spawn(async move {
-                        // this could fail if we aren't logged in, but we
-                        // don't care about that
-                        if let Err(e) =
-                            crate::actions::sync(None, state.clone()).await
-                        {
-                            eprintln!("failed to sync: {e:#}");
+                    spawn_coalesced(&RUNNING, &AGAIN, move || {
+                        let state = state.clone();
+                        async move {
+                            // this could fail if we aren't logged in, but
+                            // we don't care about that
+                            if let Err(e) =
+                                crate::actions::sync(None, state).await
+                            {
+                                eprintln!("failed to sync: {e:#}");
+                            }
                         }
                     });
                     self.state.lock().await.set_sync_timeout();
@@ -120,6 +127,37 @@ impl Agent {
         }
         Ok(())
     }
+}
+
+// Runs at most one background sync at a time; events that arrive meanwhile
+// collapse into a single follow-up run.
+fn spawn_coalesced<F, Fut>(
+    running: &'static std::sync::atomic::AtomicBool,
+    again: &'static std::sync::atomic::AtomicBool,
+    sync: F,
+) where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    use std::sync::atomic::Ordering::SeqCst;
+    if running.swap(true, SeqCst) {
+        again.store(true, SeqCst);
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            sync().await;
+            if again.swap(false, SeqCst) {
+                continue;
+            }
+            running.store(false, SeqCst);
+            // an event may have landed between the check and the store
+            if again.swap(false, SeqCst) && !running.swap(true, SeqCst) {
+                continue;
+            }
+            break;
+        }
+    });
 }
 
 async fn handle_request(
@@ -219,4 +257,36 @@ async fn handle_request(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    #[tokio::test]
+    async fn coalesces_events_during_a_running_sync() {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        static AGAIN: AtomicBool = AtomicBool::new(false);
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let g = gate.clone();
+        super::spawn_coalesced(&RUNNING, &AGAIN, move || {
+            let g = g.clone();
+            async move {
+                RUNS.fetch_add(1, SeqCst);
+                drop(g.acquire().await.unwrap());
+            }
+        });
+        tokio::task::yield_now().await;
+        for _ in 0..10 {
+            super::spawn_coalesced(&RUNNING, &AGAIN, || async {
+                RUNS.fetch_add(100, SeqCst);
+            });
+        }
+        gate.add_permits(10);
+        while RUNNING.load(SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(RUNS.load(SeqCst), 2);
+    }
 }
