@@ -58,6 +58,8 @@ pub enum Outcome {
 }
 
 const PAGE: usize = 10;
+// how often `tick` asks whether the agent locked while secrets are shown
+const LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const NO_CLIPBOARD: &str = "built without clipboard support";
 // the agent's answer to `prompt: false` when pinentry would be needed
 const MASTER_PASSWORD_REQUIRED: &str = "master password required";
@@ -83,6 +85,8 @@ pub struct App {
     pub status: Option<String>,
     pub help: bool,
     pub clipboard: bool,
+    /// when `tick` last asked the agent whether it is locked
+    lock_checked: std::time::Instant,
     db: rbw::db::Db,
     usage: rbw::usage::Usage,
     stale: bool,
@@ -173,6 +177,7 @@ impl App {
             status: None,
             help: false,
             clipboard: cfg!(feature = "clipboard"),
+            lock_checked: std::time::Instant::now(),
             db,
             usage,
             stale: false,
@@ -286,8 +291,21 @@ impl App {
         Ok(Outcome::Continue)
     }
 
-    /// Keeps the live TOTP code fresh; never suspends, unlocks or prompts.
+    /// Drops shown secrets once the agent has locked, and keeps the live
+    /// TOTP code fresh; never suspends, unlocks or prompts.
     pub fn tick(&mut self, b: &dyn Backend) {
+        // `CheckLock` does not restart the agent's lock timer
+        if (self.revealed.is_some() || self.totp.is_some())
+            && self.lock_checked.elapsed() >= LOCK_CHECK
+        {
+            self.lock_checked = std::time::Instant::now();
+            if b.is_locked() {
+                self.drop_secrets();
+                self.totp_paused = true;
+                self.status =
+                    Some("vault locked: secrets hidden".to_string());
+            }
+        }
         if self.totp_paused {
             return;
         }
@@ -544,14 +562,26 @@ impl App {
         self.totp_paused = false;
         let got = self.act(b, true, &|p| {
             let revealed = feed::reveal(&items, &decrypt_with(b, p))?;
-            let code = totp.clone().map(|t| b.totp(t, p)).transpose()?;
+            // a bad seed must not hide the rest of the entry
+            let code = match totp.clone().map(|t| b.totp(t, p)).transpose() {
+                Err(e) if needs_prompt(&e) || b.is_locked() => return Err(e),
+                code => code,
+            };
             Ok((revealed, code))
         })?;
         if let Some((revealed, code)) = got {
             self.revealed = Some(revealed);
-            self.totp = code.map(|(code, remaining)| {
-                (code, remaining, std::time::Instant::now())
-            });
+            match code {
+                Ok(code) => {
+                    self.totp = code.map(|(code, remaining)| {
+                        (code, remaining, std::time::Instant::now())
+                    });
+                }
+                Err(e) => {
+                    self.totp_paused = true;
+                    self.fail(&e.context("TOTP"));
+                }
+            }
         }
         Ok(())
     }
@@ -598,6 +628,8 @@ pub mod test_support {
         pub needs_master_password: bool,
         /// `totp(prompt: false)` fails, as outside the reprompt grace
         pub totp_fails: bool,
+        /// `totp` always fails, as with a seed that isn't base32
+        pub bad_seed: bool,
     }
 
     impl FakeBackend {
@@ -652,6 +684,7 @@ pub mod test_support {
             prompt: bool,
         ) -> anyhow::Result<(String, u64)> {
             self.secret("totp", prompt)?;
+            anyhow::ensure!(!self.bad_seed, "invalid base32");
             anyhow::ensure!(
                 prompt || !self.totp_fails,
                 MASTER_PASSWORD_REQUIRED
@@ -782,6 +815,7 @@ pub mod test_support {
             status: None,
             help: false,
             clipboard: true,
+            lock_checked: std::time::Instant::now(),
             usage: rbw::usage::Usage::default(),
             stale: false,
         };
@@ -1089,5 +1123,59 @@ mod tests {
         assert_eq!(calls(&b), ["reload"]);
         assert_eq!(app.entries[app.visible[app.selected]].id, "b");
         assert!(app.help);
+    }
+
+    fn screen(app: &App) -> String {
+        let mut t = ratatui::Terminal::new(
+            ratatui::backend::TestBackend::new(100, 20),
+        )
+        .unwrap();
+        t.draw(|f| super::super::draw::draw(f, app)).unwrap();
+        t.backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    #[test]
+    fn test_agent_lock_drops_revealed() {
+        let mut app = app_with(vec![ListEntry {
+            has_totp: true,
+            ..login("a", "a")
+        }]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(screen(&app).contains("a-password"));
+        // the agent locks on its own, or `rbw lock` elsewhere
+        b.locked.set(true);
+        app.tick(&b);
+        assert!(app.revealed.is_some(), "checked at most every LOCK_CHECK");
+        app.lock_checked -= LOCK_CHECK;
+        app.tick(&b);
+        assert!(app.revealed.is_none() && app.totp.is_none());
+        let shown = screen(&app);
+        assert!(!shown.contains("a-password") && !shown.contains("123456"));
+        // no TOTP fetch on a locked agent
+        calls(&b);
+        app.tick(&b);
+        assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_bad_totp_seed_still_reveals() {
+        let mut app = app_with(vec![ListEntry {
+            has_totp: true,
+            ..login("a", "a")
+        }]);
+        let b = FakeBackend {
+            bad_seed: true,
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(app.revealed.is_some() && app.totp.is_none());
+        assert_eq!(app.status.as_deref(), Some("TOTP: invalid base32"));
+        assert!(app.totp_paused);
     }
 }
