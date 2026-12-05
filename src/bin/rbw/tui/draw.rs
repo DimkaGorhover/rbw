@@ -298,7 +298,8 @@ fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
         ("^S", "sync"),
         ("^L", "lock and quit"),
         ("F1", "close this help"),
-        ("Esc  ^C", "clear filter / quit"),
+        ("Esc", "clear the filter, then quit"),
+        ("^C", "quit"),
     ]);
     let lines: Vec<Line> = rows
         .iter()
