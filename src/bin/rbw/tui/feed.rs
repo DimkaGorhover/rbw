@@ -115,7 +115,7 @@ pub fn entries(
     // an undecryptable cell reads as None; the name has a placeholder
     let mut next = || plain.next().and_then(Result::ok).map(|s| one_line(&s));
 
-    let mut list: Vec<_> = active
+    let list: Vec<_> = active
         .into_iter()
         .map(|entry| {
             // same order as list_items
@@ -148,13 +148,14 @@ pub fn entries(
             }
         })
         .collect();
-    list.sort_by(|a, b| {
-        usage
-            .score(&b.id)
-            .total_cmp(&usage.score(&a.id))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    Ok(list)
+    // score reads the clock, so each entry's key is computed once to keep
+    // the comparisons consistent
+    let mut keyed: Vec<_> = list
+        .into_iter()
+        .map(|e| (usage.score(&e.id), e.name.to_lowercase(), e))
+        .collect();
+    keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(keyed.into_iter().map(|(_, _, e)| e).collect())
 }
 
 fn find<'a>(db: &'a rbw::db::Db, id: &str) -> Option<&'a rbw::db::Entry> {
@@ -339,12 +340,19 @@ pub fn reveal(
     items: &[DecryptItem],
     decrypt: DecryptFn,
 ) -> anyhow::Result<Vec<Zeroizing<String>>> {
-    decrypt_all(items.to_vec(), decrypt)?
+    // wrap every plaintext before anything can fail, so an early return
+    // wipes the rest too: the collect is what makes that happen
+    #[allow(clippy::needless_collect)]
+    let raw: Vec<_> = decrypt_all(items.to_vec(), decrypt)?
         .into_iter()
+        .map(|res| res.map(Zeroizing::new))
+        .collect();
+    raw.into_iter()
         .map(|res| {
-            let raw =
-                Zeroizing::new(res.map_err(crate::actions::DecryptRejected)?);
-            Ok(Zeroizing::new(crate::commands::strip_unprintable(&raw)))
+            let raw = res.map_err(crate::actions::DecryptRejected)?;
+            let mut out = Zeroizing::new(String::new());
+            crate::commands::strip_unprintable_into(&raw, &mut out);
+            Ok(out)
         })
         .collect()
 }
@@ -531,6 +539,64 @@ mod test {
             ]
         );
         assert_eq!(totp_item(&db, "a").unwrap().cipherstring, "a-totp");
+    }
+
+    #[test]
+    fn test_details_card_and_identity_secrets() {
+        let s = |v: &str| Some(v.to_string());
+        let mut card = login("c", "card");
+        card.data = rbw::db::EntryData::Card {
+            cardholder_name: s("c-holder"),
+            number: s("c-number"),
+            brand: s("c-brand"),
+            exp_month: None,
+            exp_year: None,
+            code: s("c-code"),
+        };
+        let mut ident = login("i", "ident");
+        ident.data = rbw::db::EntryData::Identity {
+            title: None,
+            first_name: s("i-first"),
+            middle_name: None,
+            last_name: s("i-last"),
+            address1: None,
+            address2: None,
+            address3: None,
+            city: None,
+            state: None,
+            postal_code: None,
+            country: None,
+            phone: None,
+            email: None,
+            ssn: s("i-ssn"),
+            license_number: s("i-license"),
+            passport_number: s("i-passport"),
+            username: None,
+        };
+        let db = db(vec![card, ident]);
+        for (id, plain, secret) in [
+            ("c", &["c-holder"][..], &["c-number", "c-code"][..]),
+            (
+                "i",
+                &["i-first", "i-last"][..],
+                &["i-ssn", "i-passport", "i-license"][..],
+            ),
+        ] {
+            let log = std::cell::RefCell::new(vec![]);
+            let fields = details(&db, id, &echo(&log)).unwrap();
+            for cs in secret {
+                assert!(!log.borrow()[0].iter().any(|s| s == cs));
+                assert!(fields.iter().any(|f| matches!(
+                    &f.value,
+                    FieldValue::Secret(i) if i.cipherstring == *cs
+                )));
+            }
+            for v in plain {
+                assert!(fields.iter().any(
+                    |f| matches!(&f.value, FieldValue::Plain(p) if p == v)
+                ));
+            }
+        }
     }
 
     #[test]

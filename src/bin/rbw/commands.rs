@@ -899,9 +899,17 @@ fn is_unprintable(c: char) -> bool {
 }
 
 pub fn strip_unprintable(s: &str) -> String {
-    s.chars()
-        .map(|c| if is_unprintable(c) { '\u{fffd}' } else { c })
-        .collect()
+    let mut out = String::new();
+    strip_unprintable_into(s, &mut out);
+    out
+}
+
+// reserves the exact size before pushing, so `dst` never reallocates
+// while holding text: a secret leaves no unwiped copies behind
+pub fn strip_unprintable_into(src: &str, dst: &mut String) {
+    let map = |c| if is_unprintable(c) { '\u{fffd}' } else { c };
+    dst.reserve(src.chars().map(|c| map(c).len_utf8()).sum());
+    dst.extend(src.chars().map(map));
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
