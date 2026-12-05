@@ -1318,7 +1318,7 @@ pub fn get(
             ));
         }
     } else if !decrypted.display_short(&desc, clipboard) {
-        return Err(anyhow::anyhow!("nothing to show for '{desc}'"));
+        return Err(anyhow::anyhow!("couldn't show or copy '{desc}'"));
     }
 
     Ok(())
