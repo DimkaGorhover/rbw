@@ -17,6 +17,13 @@ const TICK: std::time::Duration = std::time::Duration::from_millis(250);
 // set by `Real::resume`: what was on screen is gone, so the next draw
 // repaints everything
 static RESUMED: AtomicBool = AtomicBool::new(false);
+// set on SIGTERM or SIGHUP: the loop ends and the guard restores the
+// terminal
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, Ordering::Relaxed);
+}
 
 pub fn run() -> anyhow::Result<()> {
     crate::commands::unlock()?;
@@ -34,13 +41,21 @@ pub fn run() -> anyhow::Result<()> {
     // installs a panic hook that restores the terminal first
     let mut term = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     real.screen.set(true);
-    let mut err = None;
-    let events = std::iter::from_fn(|| match next_event() {
-        Ok(ev) => Some(ev),
-        Err(e) => {
-            err = Some(e);
-            None
+    for sig in [libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only stores to an atomic
+        #[allow(clippy::as_conversions)]
+        unsafe {
+            libc::signal(sig, on_signal as *const () as libc::sighandler_t);
         }
+    }
+    let mut err = None;
+    let events = std::iter::from_fn(|| {
+        let ev = if SIGNALLED.load(Ordering::Relaxed) {
+            Err(std::io::Error::other("terminated by a signal"))
+        } else {
+            next_event()
+        };
+        ev.map_err(|e| err = Some(e)).ok()
     });
     // on a panic ratatui's hook has restored already: don't leave the
     // alternate screen twice
