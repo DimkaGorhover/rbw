@@ -46,6 +46,8 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | — | GitHub Actions removed; Makefile replaced by mise tasks; README for the fork | P2 | taken | 2bd2bc8, 7a3ef82, 38c1d6e | [ADR 0005](adr/0005-source-only-distribution.md); reverts the workflows of e843b71 and 0e5f1d8 |
 | own | audit 2026-12-04 | Audit fixes: completion injection, git-credential lookalike hosts, exact `rm` to trash, editor `#` lines, sync_interval 0 loop, client cert on writes, pinentry/KDF/key-length/mlock hardening, atomic config, refresh-token keep, agent lock/accept/timeouts, TOTP, `--field`, skip undecryptable entries, 5 deps dropped, dead/duplicate code | P0 | taken | 12208e4..a1c0bd2 | [audit](superpowers/specs/2026-12-04-repo-audit.md) |
 | own | audit 2026-12-05 | Audit 2 fixes: pinentry escaping, git-credential plain get, `--full` with `-c` clipboard, ssh unlock timer, ssh accept retry, skip bad ssh/org keys, stderr escape stripping, get/code exit codes, single unlock prompt, oversized ciphertext, argon2/hmac zeroize, clipboard error and 45 s auto-clear, no request text in parse errors, vim undo/backup off, coalesced background sync, `--full` custom fields, identity sub-fields, helper scripts, reprompt list from server, shared add flow | P0 | taken | c828624..68858d4 | [audit](superpowers/specs/2026-12-05-repo-audit-2.md) |
+| rylos | tui (ae376ca, affb318, b9aefd6) | Terminal vault manager `rbw tui` | P2 | in progress | 2a2c28e, 3888dc0, c2279c9, 14a9337, 021904c (stage 1, 1.19.0) | [ADR 0007](adr/0007-tui-port.md); stages 2 to 5 pending |
+| rylos 010d736, neumannt | cfe3a59, 4f4a9b0 | `DecryptMany` batch decrypt; one reprompt per entry | P2 | ported | 2ecc1d0, 81a9825 | [ADR 0007](adr/0007-tui-port.md); reprompt reworked into a 60 s per-entry grace |
 
 ## Pending
 
@@ -70,7 +72,6 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | torreirow, deade1e, rylos | — | Full review of these forks | P1 | pending | — | Research agent blocked in auto mode; run where tool calls are approved |
 | rylos | enhanced | Folders, trash, attachments core of the raw-cipher commit | P2 | pending | — | Release 2; skip TUI, polkit, face unlock |
 | deade1e | feature/confirm_ssh (4c1389e), doy PR #335 | Per-use confirmation for SSH signing | P2 | pending | — | Release 3; also NanShanFish's GUI-pinentry variant |
-| neumannt | cfe3a59, 4f4a9b0 | `DecryptMany` batch decrypt; one reprompt per batch | P2 | pending | — | Same origin as rylos 010d736: port once |
 | neumannt | 6ae6b8d | Pinentry over ssh: drop `DBUS_SESSION_BUS_ADDRESS`; empty env = unset | P2 | pending | — | Builds on 1af07e7 |
 | NanShanFish | d02e5ae6, f6b51cea, 4c392607 | `edit --field`; keep URI match types on edit | P2 | pending | — |  |
 | doy#324 | doy PR #355, #395 | Touch ID unlock | P2 | pending | — | macOS |
@@ -97,11 +98,11 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | -- | -- | -- | -- | -- | -- | -- |
 | pschmitt | — | Browser API and MCP server | — | skipped | — | Never port: they expose the vault to other processes |
 | neumannt | 8191cae, 09a849e, … | Dependency-removal series (ssh-agent-lib, arboard, axum, totp, uuid, daemonize, directories) | — | skipped | — | Large rewrite, out of scope |
-| neumannt | 9f66a78, b349bd0, 1fa3be3 | `rbw tui` and its clipboard work | P3 | skipped | — | Conflicts with rylos's TUI; not wanted now |
+| neumannt | 9f66a78, b349bd0, 1fa3be3 | `rbw tui` and its clipboard work | P3 | skipped | — | Superseded by the rylos port ([ADR 0007](adr/0007-tui-port.md)); its lazy decryption and per-batch reprompt ideas were reused |
 | neumannt | 5e12dc5 | SSO stray-request tolerance | — | skipped | — | Upstream already rejects callbacks with the wrong state; needs axum removal |
 | torreirow | 03c17d7 | "Tier 1" patches | — | skipped | — | Conflicts; panic fix covered by 44b194f, dependency bumps by df1c419 |
 | torreirow | e0f01b9, 8eb0f5e | Edit fixes | — | skipped | — | Replaced by 6604982 |
-| rylos | tui, polkit/howdy, face unlock, personal setup | — | — | skipped | — | Out of scope |
+| rylos | polkit/howdy, face unlock, personal setup | — | — | skipped | — | Out of scope |
 | own | review 2026-12-04 | Release jobs install every mise tool | P3 | skipped | — | CI removed ([ADR 0005](adr/0005-source-only-distribution.md)) |
 | natsukagami | — | Skip master-password reprompt in `get`/`search` | — | skipped | — | Built before 1.15; superseded upstream |
 | pschmitt | 6d0c86c0 (idea) | Create config and device_id with mode 0600 | P1 | skipped | — | Data dir is forced to 0700 on every start, the db is written 0600 through `tempfile`, and config.json holds no secrets |

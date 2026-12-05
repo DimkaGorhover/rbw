@@ -126,6 +126,38 @@ Items in the Bitwarden archive are hidden from `rbw list`, `rbw search` and
 `rbw get`. Pass `--archived` to any of them to see only archived items. A
 UUID passed to `rbw get` finds the item whether it is archived or not.
 
+### Terminal UI
+
+`rbw tui` opens a full-screen vault browser: type to filter (fuzzy; `'exact`,
+`^prefix`, `suffix$` and `!not` work), pick an entry, copy a value. Entries
+you use most come first, and a sidebar shows favorites, types and folders.
+Archived items are hidden.
+
+| Key | Action |
+| -- | -- |
+| type, Backspace | filter the list |
+| Up, Down, PgUp, PgDn | move |
+| Tab, Shift+Tab | next, previous pane (search, sidebar, list, details) |
+| Enter | copy the field (the password in the list) |
+| Ctrl+P, Ctrl+U, Ctrl+T | copy password, username, TOTP code |
+| Ctrl+R | show or hide secrets |
+| Ctrl+O | open the entry's web address |
+| Ctrl+S | sync |
+| Ctrl+L | lock and quit |
+| F1 | help |
+| Esc, Ctrl+C | clear the filter, then quit |
+
+Secrets are decrypted only when you reveal or copy them. For an entry that
+asks for the master password again (reprompt), you are asked once and that
+entry then stays open for 60 seconds, restarted each time you use it and
+cleared on lock and sync. The same rule applies to `rbw get`, `rbw code` and
+`rbw history`.
+
+Copying works through the agent: the value never reaches the TUI process, and
+the clipboard is cleared after 45 seconds if it has not changed. On macOS the
+TUI steps aside while pinentry asks for the master password. The copy keys
+need the `clipboard` build feature (on by default).
+
 *Note to users of the official Bitwarden server (at bitwarden.com)*: The
 official server has a tendency to detect command line traffic as bot traffic
 (see [this issue](https://github.com/bitwarden/cli/issues/383) for details). In
