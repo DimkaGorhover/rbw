@@ -255,7 +255,7 @@ impl App {
             KeyCode::Char('r') if ctrl => self.toggle_reveal(b)?,
             KeyCode::Char('o') if ctrl => self.open(b)?,
             KeyCode::Char('s') if ctrl => {
-                if self.act(b, &|_| b.sync())?.is_some() {
+                if self.act(b, false, &|_| b.sync())?.is_some() {
                     match self.reload(b) {
                         Ok(()) => self.status = Some("synced".to_string()),
                         Err(e) => self.fail(&e),
@@ -368,10 +368,12 @@ impl App {
     }
 
     // a key action, asked as `ask` does; a locked agent is unlocked and the
-    // action retried once. `None`: the error is in status
+    // action retried once. `None`: the error is in status. `fatal`: a
+    // failed retry ends the TUI (secret actions)
     fn act<T>(
         &mut self,
         b: &dyn Backend,
+        fatal: bool,
         f: &dyn Fn(bool) -> anyhow::Result<T>,
     ) -> anyhow::Result<Option<T>> {
         match ask(b, f)? {
@@ -386,7 +388,14 @@ impl App {
             self.fail(&e);
             return Ok(None);
         }
-        ask(b, f)?.map(Some)
+        match ask(b, f)? {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if fatal => Err(e),
+            Err(e) => {
+                self.fail(&e);
+                Ok(None)
+            }
+        }
     }
 
     fn cycle_focus(&mut self, by: usize) {
@@ -479,10 +488,10 @@ impl App {
         };
         let done = match value {
             FieldValue::Plain(text) => {
-                self.act(b, &|_| b.copy_text(&text))?
+                self.act(b, false, &|_| b.copy_text(&text))?
             }
             FieldValue::Secret(item) => {
-                self.act(b, &|p| b.copy(item.clone(), p))?
+                self.act(b, true, &|p| b.copy(item.clone(), p))?
             }
         };
         if done.is_some() {
@@ -504,7 +513,10 @@ impl App {
             return Ok(());
         };
         self.totp_paused = false;
-        if self.act(b, &|p| b.copy_totp(item.clone(), p))?.is_some() {
+        if self
+            .act(b, true, &|p| b.copy_totp(item.clone(), p))?
+            .is_some()
+        {
             b.record_usage(&id);
             self.status = Some("copied TOTP code".to_string());
         }
@@ -530,7 +542,7 @@ impl App {
             })
             .collect();
         self.totp_paused = false;
-        let got = self.act(b, &|p| {
+        let got = self.act(b, true, &|p| {
             let revealed = feed::reveal(&items, &decrypt_with(b, p))?;
             let code = totp.clone().map(|t| b.totp(t, p)).transpose()?;
             Ok((revealed, code))
@@ -558,7 +570,7 @@ impl App {
             self.status = Some("no web address".to_string());
             return Ok(());
         };
-        if self.act(b, &|_| b.open_url(&uri))?.is_some() {
+        if self.act(b, false, &|_| b.open_url(&uri))?.is_some() {
             self.status = Some(format!("opened {uri}"));
         }
         Ok(())
@@ -927,6 +939,22 @@ mod tests {
         };
         b.locked.set(true);
         assert!(app.handle_key(key(KeyCode::Enter), &b).is_err());
+    }
+
+    #[test]
+    fn test_sync_failing_after_unlock_stays_open() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            stays_locked: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(app.status.as_deref(), Some("agent is locked"));
+        assert_eq!(
+            calls(&b),
+            ["sync", "suspend", "unlock", "resume", "sync"]
+        );
     }
 
     #[test]

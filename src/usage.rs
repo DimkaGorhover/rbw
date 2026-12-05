@@ -56,9 +56,14 @@ impl Usage {
     // there is no locking, but the file is replaced atomically so that
     // readers never see half of it
     pub fn record(id: &str) {
-        if let Err(e) = Self::record_to(&crate::dirs::usage_file(), id) {
+        if let Err(e) = Self::try_record(id) {
             log::warn!("failed to record usage: {e}");
         }
+    }
+
+    /// `record` without the warning, for when stderr isn't the user's
+    pub fn try_record(id: &str) -> std::io::Result<()> {
+        Self::record_to(&crate::dirs::usage_file(), id)
     }
 
     fn record_to(file: &std::path::Path, id: &str) -> std::io::Result<()> {

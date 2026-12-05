@@ -931,6 +931,7 @@ async fn check_clipboard(
 }
 
 #[cfg(not(feature = "clipboard"))]
+#[allow(clippy::unused_async)] // same signature as the clipboard build's
 async fn check_clipboard(
     _state: &std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {

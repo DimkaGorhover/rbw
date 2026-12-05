@@ -42,7 +42,14 @@ pub fn run() -> anyhow::Result<()> {
             None
         }
     });
-    run_with(&mut term, &mut app, &real, events, ratatui::restore)?;
+    // on a panic ratatui's hook has restored already: don't leave the
+    // alternate screen twice
+    let restore = || {
+        if terminal::is_raw_mode_enabled().unwrap_or(true) {
+            ratatui::restore();
+        }
+    };
+    run_with(&mut term, &mut app, &real, events, restore)?;
     err.map_or(Ok(()), |e| Err(e.into()))
 }
 
@@ -206,7 +213,9 @@ impl Backend for Real {
             lower.starts_with("http://") || lower.starts_with("https://"),
             "not a web address"
         );
-        open::that(url)?;
+        // a launcher that runs the browser in the foreground would freeze
+        // the TUI, revealed secrets and all
+        open::that_detached(url)?;
         Ok(())
     }
 
@@ -215,7 +224,8 @@ impl Backend for Real {
     }
 
     fn record_usage(&self, id: &str) {
-        rbw::usage::Usage::record(id);
+        // `record` warns on stderr, which would land on the TUI's screen
+        let _ = rbw::usage::Usage::try_record(id);
     }
 }
 
@@ -256,6 +266,26 @@ mod tests {
             run_events(&b, vec![None, Some(Event::Key(ctrl_p))]);
         assert!(res.is_err());
         assert_eq!(restored, 1);
+    }
+
+    #[test]
+    fn test_restore_runs_once_on_panic() {
+        let mut term = ratatui::Terminal::new(
+            ratatui::backend::TestBackend::new(80, 24),
+        )
+        .unwrap();
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        let b = FakeBackend::default();
+        let restored = Cell::new(0);
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let events = std::iter::from_fn(|| panic!("in the loop"));
+                run_with(&mut term, &mut app, &b, events, || {
+                    restored.set(restored.get() + 1);
+                })
+            }));
+        assert!(res.is_err());
+        assert_eq!(restored.get(), 1);
     }
 
     #[test]
