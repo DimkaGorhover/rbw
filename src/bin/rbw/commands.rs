@@ -2189,17 +2189,19 @@ fn decrypt_search_cipher(
     let text = text
         .into_iter()
         .filter_map(|s| {
-            crate::actions::decrypt(
+            match crate::actions::decrypt(
                 s,
                 entry.key.as_deref(),
                 entry.org_id.as_deref(),
-            )
-            .inspect_err(|e| {
-                log::warn!("failed to decrypt notes or field: {e}");
-            })
-            .ok()
+            ) {
+                Err(e) if e.is::<crate::actions::DecryptRejected>() => {
+                    log::warn!("failed to decrypt notes or field: {e:#}");
+                    None
+                }
+                res => Some(res),
+            }
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     let entry_type = (match &entry.data {
         rbw::db::EntryData::Login { .. } => "Login",
         rbw::db::EntryData::Identity { .. } => "Identity",

@@ -66,6 +66,9 @@ impl Reprompt {
             for field in &entry.fields {
                 insert(field.value.as_deref());
             }
+            for h in &entry.history {
+                insert(Some(&h.password));
+            }
         }
     }
 
@@ -143,7 +146,10 @@ mod tests {
                 },
             ],
             notes: Some(format!("{id}-notes")),
-            history: vec![],
+            history: vec![rbw::db::HistoryEntry {
+                last_used_date: String::new(),
+                password: format!("{id}-old-password"),
+            }],
             key: None,
             master_password_reprompt: if protected {
                 rbw::api::CipherRepromptType::Password
@@ -169,6 +175,14 @@ mod tests {
                 Some("a")
             );
         }
+    }
+
+    #[test]
+    fn test_history_passwords_protected() {
+        let mut r = filled();
+        let now = Instant::now();
+        assert!(r.needs_prompt(&hash("a-old-password"), now));
+        assert!(!r.needs_prompt(&hash("b-old-password"), now));
     }
 
     #[test]
