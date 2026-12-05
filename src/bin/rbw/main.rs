@@ -245,6 +245,9 @@ enum Opt {
         find_args: FindArgs,
     },
 
+    #[command(about = "Browse the vault in a terminal UI")]
+    Tui,
+
     #[command(about = "Lock the password database")]
     Lock,
 
@@ -281,6 +284,7 @@ impl Opt {
             Self::Edit { .. } => "edit".to_string(),
             Self::Remove { .. } => "remove".to_string(),
             Self::History { .. } => "history".to_string(),
+            Self::Tui => "tui".to_string(),
             Self::Lock => "lock".to_string(),
             Self::Purge => "purge".to_string(),
             Self::StopAgent => "stop-agent".to_string(),
@@ -489,6 +493,7 @@ fn main() {
             find_args.folder.as_deref(),
             find_args.ignorecase,
         ),
+        Opt::Tui => tui::run(),
         Opt::Lock => commands::lock(),
         Opt::Purge => commands::purge(),
         Opt::StopAgent => commands::stop_agent(),

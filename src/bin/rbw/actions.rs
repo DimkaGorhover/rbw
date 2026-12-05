@@ -191,7 +191,6 @@ pub fn clipboard_store(text: &str) -> anyhow::Result<()> {
     })
 }
 
-#[allow(dead_code)] // used by Task 10
 pub fn copy_decrypted(
     item: rbw::protocol::DecryptItem,
     prompt: bool,
@@ -201,7 +200,6 @@ pub fn copy_decrypted(
 
 // the code and how many seconds it stays valid. prompt: false never prompts
 // and fails if the entry needs the master password
-#[allow(dead_code)] // used by Task 10
 pub fn totp(
     item: rbw::protocol::DecryptItem,
     prompt: bool,
