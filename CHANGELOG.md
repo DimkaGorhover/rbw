@@ -19,9 +19,10 @@
   password at all, could hand git a note or username as the password. It now
   reads the password and username with plain `rbw get`, and the username it
   prints always belongs to the password it prints.
-* 🔏 Pinentry prompts no longer let a newline in an entry name or error text
-  add extra pinentry commands. Before, a name with a line break could change
-  the dialog that asks for your master password.
+* 🔏 Pinentry prompts no longer let a newline in the text they show add extra
+  pinentry commands. Before, a line break in the server's error message, the
+  host name or the profile name could change the dialog that asks for your
+  master password.
 * 🧹 Error messages no longer print terminal control characters from vault
   data. Before, an error that echoed an entry name or field could carry escape
   sequences or bidi overrides that change what your terminal shows.
@@ -57,18 +58,20 @@
   one unlock prompt instead of one each. The others wait and use the unlocked
   vault. If you cancel that prompt, the next waiting command opens its own.
 * 🏢 One organization key that can't be decrypted no longer blocks unlock.
-That organization is skipped with a warning, and the rest of the vault still
-opens. Before, a single bad key made `rbw unlock` fail for everything.
+  That organization is skipped with a warning, and the rest of the vault still
+  opens. Before, a single bad key made `rbw unlock` fail for everything.
 * 🔒 Cancelling the one-time master password prompt that guards reprompt
   entries while rbw can't sync now locks the agent. Before, `rbw ls` or an
   SSH key listing opened one more prompt for every remaining entry.
-* 🚦 `rbw get` and `rbw code` now exit with an error when nothing was shown or
-  copied. Before, a bad TOTP secret, a failed clipboard copy or an entry with
-  no password still exited with success, so scripts carried on with no value.
+* 🚦 `rbw get` (without `--full`) and `rbw code` now exit with an error when
+  nothing was shown or copied. Before, a bad TOTP secret, a failed clipboard
+  copy or an entry with no password still exited with success, so scripts
+  carried on with no value.
 * 📋 `rbw get --full -c` now copies only the main value, such as the password.
   Before, every other field the entry showed (username, TOTP secret, URIs and
   so on) was copied too, so the clipboard could end up holding one of those
-  instead of the password.
+  instead of the password. Those other fields (TOTP secret, hidden fields,
+  card code, SSN and so on) are now printed on screen instead.
 * 🗝️ One broken SSH key in the vault no longer stops the SSH agent from
   listing or using the others. Before, a key that failed to decrypt or parse
   made the whole key list fail; it is now skipped with a warning in the agent
