@@ -173,6 +173,10 @@ impl Environment {
     }
 }
 
+/// The error of a `prompt: false` request that would need pinentry; the
+/// client matches on it to retry with a prompt.
+pub const MASTER_PASSWORD_REQUIRED: &str = "master password required";
+
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 #[serde(tag = "type")]
 pub enum Action {
@@ -194,7 +198,7 @@ pub enum Action {
     },
     // many cipherstrings in one round trip; each item fails on its own
     // prompt: false never opens pinentry: an item that needs the master
-    // password fails with "master password required"
+    // password fails with `MASTER_PASSWORD_REQUIRED`
     DecryptMany {
         items: Vec<DecryptItem>,
         prompt: bool,

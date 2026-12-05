@@ -1,5 +1,5 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use rbw::protocol::DecryptItem;
+use rbw::protocol::{DecryptItem, MASTER_PASSWORD_REQUIRED};
 use zeroize::Zeroizing;
 
 use super::feed::{self, Field, FieldValue, Kind, ListEntry};
@@ -63,8 +63,6 @@ const PAGE_ROWS: u16 = 10;
 // how often `tick` asks whether the agent locked while secrets are shown
 const LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const NO_CLIPBOARD: &str = "built without clipboard support";
-// the agent's answer to `prompt: false` when pinentry would be needed
-const MASTER_PASSWORD_REQUIRED: &str = "master password required";
 
 pub struct App {
     pub entries: Vec<ListEntry>,

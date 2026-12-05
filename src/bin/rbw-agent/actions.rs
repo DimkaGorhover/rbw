@@ -1,6 +1,8 @@
 use anyhow::Context as _;
 use sha2::Digest as _;
 
+use rbw::protocol::MASTER_PASSWORD_REQUIRED;
+
 pub async fn register(
     sock: &mut crate::sock::Sock,
     environment: &rbw::protocol::Environment,
@@ -985,8 +987,6 @@ fn totp_now(secret: &str) -> anyhow::Result<(String, u64)> {
         .as_secs();
     rbw::totp::generate_at(secret, now)
 }
-
-const MASTER_PASSWORD_REQUIRED: &str = "master password required";
 
 // whether an item may be decrypted without a prompt; only reads the grace,
 // and fails closed until the reprompt set is filled
