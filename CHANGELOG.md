@@ -4,9 +4,10 @@
 
 ## 🐛 Fixed
 
-* 🔐 Pressing Ctrl+C at an unlock prompt no longer leaves pinentry running.
-  The agent ends the prompt as soon as its client goes away. Before, the
-  terminal was left broken and every later `rbw unlock` hung forever.
+* 🔐 Pressing Ctrl+C at a password prompt (unlock, login, 2FA code, master
+  password reprompt) no longer leaves pinentry running. The agent ends the
+  prompt as soon as its client goes away. Before, the terminal was left
+  broken and every later `rbw unlock` hung forever.
 * ⏱️ A pinentry prompt now times out after 120 seconds instead of never.
 * 🚦 `rbw unlock` fails at once with "unlock is pending in another terminal"
   while another terminal has the prompt open, instead of waiting for it. SSH

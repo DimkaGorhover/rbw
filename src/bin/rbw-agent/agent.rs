@@ -188,23 +188,51 @@ async fn handle_request(
         }
     };
     let (action, environment) = req.into_parts();
-    let set_timeout = match &action {
+    let (gone_tx, gone) = tokio::sync::watch::channel(false);
+    let hangup = sock.hangup()?;
+    let watcher = tokio::spawn(async move {
+        hangup.await;
+        let _ = gone_tx.send(true);
+    });
+    let res = crate::actions::CLIENT_GONE
+        .scope(gone, dispatch(sock, state.clone(), &action, &environment))
+        .await;
+    watcher.abort();
+    let set_timeout = res?;
+
+    let mut state = state.lock().await;
+    state.set_last_environment(environment);
+    if set_timeout {
+        state.set_timeout();
+    }
+
+    Ok(())
+}
+
+// Returns whether the request should restart the lock timer.
+async fn dispatch(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    action: &rbw::protocol::Action,
+    environment: &rbw::protocol::Environment,
+) -> anyhow::Result<bool> {
+    Ok(match action {
         rbw::protocol::Action::Register => {
-            crate::actions::register(sock, &environment).await?;
+            crate::actions::register(sock, environment).await?;
             true
         }
         rbw::protocol::Action::Login { explicit } => {
             crate::actions::login(
                 sock,
                 state.clone(),
-                &environment,
+                environment,
                 *explicit,
             )
             .await?;
             true
         }
         rbw::protocol::Action::Unlock => {
-            crate::actions::unlock(sock, state.clone(), &environment).await?;
+            crate::actions::unlock(sock, state.clone(), environment).await?;
             true
         }
         rbw::protocol::Action::CheckLock => {
@@ -230,7 +258,7 @@ async fn handle_request(
             crate::actions::decrypt(
                 sock,
                 state.clone(),
-                &environment,
+                environment,
                 &cipherstring,
                 entry_key.as_deref(),
                 org_id.as_deref(),
@@ -242,7 +270,7 @@ async fn handle_request(
             crate::actions::decrypt_many(
                 sock,
                 state.clone(),
-                &environment,
+                environment,
                 items,
                 *prompt,
             )
@@ -273,7 +301,7 @@ async fn handle_request(
             crate::actions::copy_decrypted(
                 sock,
                 state.clone(),
-                &environment,
+                environment,
                 item,
                 *prompt,
             )
@@ -285,7 +313,7 @@ async fn handle_request(
             crate::actions::totp(
                 sock,
                 state.clone(),
-                &environment,
+                environment,
                 item,
                 *prompt,
             )
@@ -296,7 +324,7 @@ async fn handle_request(
             crate::actions::copy_totp(
                 sock,
                 state.clone(),
-                &environment,
+                environment,
                 item,
                 *prompt,
             )
@@ -308,15 +336,7 @@ async fn handle_request(
             crate::actions::version(sock).await?;
             false
         }
-    };
-
-    let mut state = state.lock().await;
-    state.set_last_environment(environment);
-    if set_timeout {
-        state.set_timeout();
-    }
-
-    Ok(())
+    })
 }
 
 #[cfg(test)]

@@ -30,12 +30,26 @@ impl Sock {
         Ok(())
     }
 
-    /// Resolves once the client hangs up; anything it sends is discarded.
-    pub async fn closed(&mut self) {
+    /// Resolves once the client hangs up, through a second handle on the
+    /// socket so the request can keep using this one. Call after `recv`:
+    /// anything the client sends later is discarded.
+    pub fn hangup(
+        &self,
+    ) -> anyhow::Result<impl std::future::Future<Output = ()> + Send + 'static>
+    {
+        use std::os::fd::AsFd as _;
         use tokio::io::AsyncReadExt as _;
-        let Self(sock) = self;
-        let mut buf = [0_u8; 64];
-        while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {}
+        let fd = self
+            .0
+            .as_fd()
+            .try_clone_to_owned()
+            .context("failed to duplicate the client socket")?;
+        let mut sock = tokio::net::UnixStream::from_std(fd.into())
+            .context("failed to watch the client socket")?;
+        Ok(async move {
+            let mut buf = [0_u8; 64];
+            while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {}
+        })
     }
 
     pub async fn recv(
@@ -80,16 +94,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn closed_resolves_when_the_client_hangs_up() {
+    async fn hangup_resolves_when_the_client_hangs_up() {
         let (agent, client) = tokio::net::UnixStream::pair().unwrap();
-        let mut sock = Sock::new(agent);
+        let sock = Sock::new(agent);
+        let hangup = sock.hangup().unwrap();
         drop(client);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            sock.closed(),
-        )
-        .await
-        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), hangup)
+            .await
+            .unwrap();
     }
 
     #[test]

@@ -297,6 +297,18 @@ fn test_read_password() {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn test_dropped_prompt_terminates_pinentry() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        drop(TermOnDrop(child.id()));
+        let status = child.wait().await.unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
     #[test]
     fn test_assuan_escape() {
         assert_eq!(assuan_escape("a%b\r\nc"), "a%25b%0D%0Ac");

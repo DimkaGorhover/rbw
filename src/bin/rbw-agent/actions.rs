@@ -30,7 +30,7 @@ pub async fn register(
             } else {
                 None
             };
-            let client_id = rbw::pinentry::getpin(
+            let client_id = getpin(
                 &config_pinentry()?,
                 "API key client__id",
                 &format!("Log in to {host}"),
@@ -40,7 +40,7 @@ pub async fn register(
             )
             .await
             .context("failed to read client_id from pinentry")?;
-            let client_secret = rbw::pinentry::getpin(
+            let client_secret = getpin(
                 &config_pinentry()?,
                 "API key client__secret",
                 &format!("Log in to {host}"),
@@ -106,7 +106,7 @@ pub async fn login(
             } else {
                 None
             };
-            let password = rbw::pinentry::getpin(
+            let password = getpin(
                 &config_pinentry()?,
                 "Master Password",
                 &format!("Log in to {host}"),
@@ -250,7 +250,7 @@ async fn two_factor(
         } else {
             None
         };
-        let code = rbw::pinentry::getpin(
+        let code = getpin(
             &config_pinentry()?,
             provider.header(),
             provider.message(),
@@ -417,7 +417,7 @@ async fn prompt_master_password(
         } else {
             None
         };
-        let password = rbw::pinentry::getpin(
+        let password = getpin(
             &config_pinentry()?,
             "Master Password",
             description,
@@ -452,6 +452,36 @@ async fn prompt_master_password(
         }
     }
     unreachable!("the third attempt always returns")
+}
+
+tokio::task_local! {
+    /// Set per CLI request; turns true once that client hangs up.
+    pub static CLIENT_GONE: tokio::sync::watch::Receiver<bool>;
+}
+
+// A client gone mid-prompt (Ctrl+C, closed tab) ends its prompt: dropping
+// the pinentry future kills pinentry and frees any lock held around it.
+// Only the prompt is cut short, never the save that follows it.
+async fn getpin(
+    pinentry: &str,
+    prompt: &str,
+    desc: &str,
+    err: Option<&str>,
+    environment: &rbw::protocol::Environment,
+    grab: bool,
+) -> rbw::error::Result<rbw::locked::Password> {
+    let pin =
+        rbw::pinentry::getpin(pinentry, prompt, desc, err, environment, grab);
+    // ssh agent requests have no client socket to watch
+    let Ok(mut gone) = CLIENT_GONE.try_with(Clone::clone) else {
+        return pin.await;
+    };
+    tokio::select! {
+        res = pin => res,
+        Ok(_) = gone.wait_for(|gone| *gone) => {
+            Err(rbw::error::Error::PinentryCancelled)
+        }
+    }
 }
 
 // Serializes unlock prompts: concurrent CLI calls would each open a prompt.
@@ -502,14 +532,7 @@ pub async fn unlock(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
 ) -> anyhow::Result<()> {
-    // A client gone mid-prompt (Ctrl+C, closed tab) drops the prompt: that
-    // kills its pinentry and frees the unlock lock for other terminals.
-    tokio::select! {
-        res = unlock_state(state, environment, false) => res?,
-        () = sock.closed() => {
-            anyhow::bail!("client disconnected during the unlock prompt")
-        }
-    }
+    unlock_state(state, environment, false).await?;
 
     respond_ack(sock).await?;
 
@@ -682,7 +705,7 @@ impl std::fmt::Display for PromptCancelled {
 
 impl std::error::Error for PromptCancelled {}
 
-// only `rbw::pinentry::getpin` returns these
+// only `getpin` returns these
 fn is_pinentry_failure(e: &anyhow::Error) -> bool {
     matches!(
         e.downcast_ref::<rbw::error::Error>(),
@@ -1397,9 +1420,9 @@ pub async fn find_ssh_private_key(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_pinentry_failure, no_prompt_gate, reprompt_decision,
+        getpin, is_pinentry_failure, no_prompt_gate, reprompt_decision,
         reprompt_hash, unlock_guard, PromptCancelled, RepromptDecision,
-        UNLOCK_PENDING,
+        CLIENT_GONE, UNLOCK_PENDING,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
@@ -1423,6 +1446,37 @@ mod tests {
             })
             .context("failed to unlock database");
         assert!(!is_pinentry_failure(&wrong.unwrap_err()));
+    }
+
+    #[tokio::test]
+    async fn client_hangup_cancels_the_prompt() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let pinentry = dir.path().join("pinentry");
+        // a pinentry that never answers
+        std::fs::write(&pinentry, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(
+            &pinentry,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let env = rbw::protocol::Environment::default();
+        let prompt = CLIENT_GONE.scope(
+            rx,
+            getpin(pinentry.to_str().unwrap(), "p", "d", None, &env, false),
+        );
+        let hangup = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tx.send(true).unwrap();
+            std::future::pending::<()>().await;
+        };
+        let res = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! { res = prompt => res, () = hangup => unreachable!() }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(res, Err(rbw::error::Error::PinentryCancelled)));
     }
 
     #[tokio::test]
