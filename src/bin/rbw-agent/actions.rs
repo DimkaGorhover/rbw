@@ -726,11 +726,14 @@ pub async fn clipboard_store(
     text: &str,
 ) -> anyhow::Result<()> {
     let mut state = state.lock().await;
-    if let Some(clipboard) = &mut state.clipboard {
-        clipboard.set_text(text).map_err(|e| {
-            anyhow::anyhow!("couldn't store value to clipboard: {e}")
-        })?;
-    }
+    let Some(clipboard) = &mut state.clipboard else {
+        return Err(anyhow::anyhow!("no clipboard available"));
+    };
+    clipboard.set_text(text).map_err(|e| {
+        anyhow::anyhow!("couldn't store value to clipboard: {e}")
+    })?;
+    // Release the lock before the socket write, which a stalled client can block.
+    drop(state);
 
     respond_ack(sock).await?;
 

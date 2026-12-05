@@ -46,6 +46,9 @@ opens. Before, a single bad key made `rbw unlock` fail for everything.
 * ⏱️ An SSH request that unlocks the agent now restarts the lock timer. Before,
   the timer could fire while the unlock prompt was open, so the agent locked
   again right after the SSH client got its keys.
+* 📋 A clipboard copy now fails with an error when the agent has no clipboard
+  to write to. Before, the copy reported success and the clipboard stayed
+  unchanged, so scripts carried on as if the value had been copied.
 
 ## [1.17.2] - 2026-12-05
 
