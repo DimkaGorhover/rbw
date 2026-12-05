@@ -58,6 +58,8 @@ pub enum Outcome {
 }
 
 const PAGE: usize = 10;
+// a page of the details pane
+const PAGE_ROWS: u16 = 10;
 // how often `tick` asks whether the agent locked while secrets are shown
 const LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const NO_CLIPBOARD: &str = "built without clipboard support";
@@ -76,6 +78,9 @@ pub struct App {
     /// the selected entry's fields
     pub details: Vec<Field>,
     pub field_cursor: usize,
+    /// rows scrolled into a cursor field taller than the details pane;
+    /// `draw` caps it at the field's end
+    pub details_scroll: std::cell::Cell<u16>,
     /// one value per `FieldValue::Secret` in `details`, in order
     pub revealed: Option<Vec<Zeroizing<String>>>,
     /// code, its remaining seconds, and when it was fetched
@@ -171,6 +176,7 @@ impl App {
             focus: Focus::Search,
             details: vec![],
             field_cursor: 0,
+            details_scroll: std::cell::Cell::new(0),
             revealed: None,
             totp: None,
             totp_paused: false,
@@ -372,6 +378,7 @@ impl App {
     fn on_select(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         self.drop_secrets();
         self.field_cursor = 0;
+        self.details_scroll.set(0);
         self.totp_paused = self.reprompt();
         self.details = vec![];
         let Some(id) = self.current().map(|e| e.id.clone()) else {
@@ -437,11 +444,24 @@ impl App {
                     }
                 }
             }
+            // PgUp/PgDn scroll, so a long note or key can be read
             Focus::Details => {
-                if let Some(next) =
-                    step(self.field_cursor, self.details.len(), code)
-                {
-                    self.field_cursor = next;
+                let scroll = self.details_scroll.get();
+                match code {
+                    KeyCode::PageUp => self
+                        .details_scroll
+                        .set(scroll.saturating_sub(PAGE_ROWS)),
+                    KeyCode::PageDown => self
+                        .details_scroll
+                        .set(scroll.saturating_add(PAGE_ROWS)),
+                    _ => {
+                        if let Some(next) =
+                            step(self.field_cursor, self.details.len(), code)
+                        {
+                            self.field_cursor = next;
+                            self.details_scroll.set(0);
+                        }
+                    }
                 }
             }
             Focus::Sidebar => {
@@ -809,6 +829,7 @@ pub mod test_support {
             focus: Focus::Search,
             details: vec![],
             field_cursor: 0,
+            details_scroll: std::cell::Cell::new(0),
             revealed: None,
             totp: None,
             totp_paused: false,
@@ -1177,5 +1198,46 @@ mod tests {
         assert!(app.revealed.is_some() && app.totp.is_none());
         assert_eq!(app.status.as_deref(), Some("TOTP: invalid base32"));
         assert!(app.totp_paused);
+    }
+
+    #[test]
+    fn test_details_scroll_follows_cursor_and_pages() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        // a long field, as an SSH key; the notes come after it
+        let lines: Vec<_> =
+            (0..60).map(|n| format!("key-line-{n}")).collect();
+        app.db.entries[0].fields.push(rbw::db::Field {
+            ty: Some(rbw::api::FieldType::Text),
+            name: Some("Key".to_string()),
+            value: Some(lines.join("\n")),
+            linked_id: None,
+        });
+        app.on_select(&b).unwrap();
+        press(
+            &mut app,
+            &b,
+            &[ctrl('r'), key(KeyCode::Tab), key(KeyCode::Tab)],
+        );
+        assert_eq!(app.focus, Focus::Details);
+        let shown = screen(&app);
+        assert!(shown.contains("Username:") && !shown.contains("Notes:"));
+        // the last field, below the long one, comes into view
+        press(&mut app, &b, &[key(KeyCode::End)]);
+        let shown = screen(&app);
+        assert!(shown.contains("Notes: a-notes"));
+        assert!(!shown.contains("Username:"));
+        // back up to the key: its start, not the rows above
+        press(&mut app, &b, &[key(KeyCode::Up)]);
+        let shown = screen(&app);
+        assert!(shown.contains("key-line-0 ") && !shown.contains("Notes:"));
+        // PgDn reads on through the key
+        press(&mut app, &b, &[key(KeyCode::PageDown); 4]);
+        assert!(screen(&app).contains("key-line-45"));
+        press(&mut app, &b, &[key(KeyCode::Home)]);
+        let shown = screen(&app);
+        assert!(
+            shown.contains("Username:") && !shown.contains("key-line-45")
+        );
     }
 }

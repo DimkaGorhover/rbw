@@ -179,30 +179,37 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
         entry.name.as_str(),
         Style::new().bold(),
     ))];
+    // the cursor field's first and past-the-end line
+    let mut cursor = None;
     let mut secret = 0;
     for (i, field) in app.details.iter().enumerate() {
+        // borrowed: drawing makes no copy of a revealed secret
         let text = match &field.value {
-            FieldValue::Plain(s) => s.clone(),
+            FieldValue::Plain(s) => s.as_str(),
             FieldValue::Secret(_) => {
                 let n = secret;
                 secret += 1;
                 app.revealed
                     .as_ref()
                     .and_then(|r| r.get(n))
-                    .map_or_else(|| MASK.to_string(), |s| s.to_string())
+                    .map_or(MASK, |s| s.as_str())
             }
         };
         let style = row_style(focused && i == app.field_cursor, true);
+        let first = lines.len();
         let mut value = text.split('\n');
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", field.label),
                 Style::new().fg(ACCENT),
             ),
-            Span::styled(value.next().unwrap_or("").to_string(), style),
+            Span::styled(value.next().unwrap_or(""), style),
         ]));
         for rest in value {
-            lines.push(Line::from(Span::styled(rest.to_string(), style)));
+            lines.push(Line::from(Span::styled(rest, style)));
+        }
+        if i == app.field_cursor {
+            cursor = Some((first, lines.len()));
         }
     }
     if entry.kind == Kind::Login && entry.has_totp {
@@ -218,12 +225,42 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
             Span::raw(code),
         ]));
     }
+    let top = details_top(app, &lines, cursor, area);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
+            .scroll((top, 0))
             .block(pane(focused, "Details")),
         area,
     );
+}
+
+// the first row to show: just enough to show the cursor field's end, or
+// for a field taller than the pane its start plus `app.details_scroll`
+fn details_top(
+    app: &App,
+    lines: &[Line],
+    cursor: Option<(usize, usize)>,
+    area: Rect,
+) -> u16 {
+    let width = area.width.saturating_sub(2);
+    let height = usize::from(area.height.saturating_sub(2));
+    let rows = |lines: &[Line]| {
+        Paragraph::new(lines.to_vec())
+            .wrap(Wrap { trim: false })
+            .line_count(width)
+    };
+    let top = cursor.map_or(0, |(first, last)| {
+        let (start, end) = (rows(&lines[..first]), rows(&lines[..last]));
+        let fit = end.saturating_sub(height);
+        let scroll = usize::from(app.details_scroll.get())
+            .min(fit.saturating_sub(start));
+        app.details_scroll
+            .set(u16::try_from(scroll).unwrap_or(u16::MAX));
+        fit.min(start) + scroll
+    });
+    let top = top.min(rows(lines).saturating_sub(height));
+    u16::try_from(top).unwrap_or(u16::MAX)
 }
 
 fn key_bar(clipboard: bool) -> String {
@@ -245,7 +282,8 @@ fn key_bar(clipboard: bool) -> String {
 fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
     let mut rows = vec![
         ("type", "filter the list"),
-        ("↑ ↓ PgUp PgDn", "move"),
+        ("↑ ↓ Home End", "move"),
+        ("PgUp PgDn", "move a page; scroll the details"),
         ("Tab  ⇧Tab", "next, previous pane"),
     ];
     if clipboard {
