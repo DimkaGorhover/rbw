@@ -877,24 +877,6 @@ pub async fn decrypt_many(
     Ok(())
 }
 
-// whether `decrypt_cipher` would open a prompt; never restarts a grace.
-// a locked agent doesn't prompt here: `decrypt_cipher` fails as locked
-async fn would_prompt(
-    state: &std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
-    cipherstring: &str,
-) -> bool {
-    let state = state.lock().await;
-    !state.needs_unlock()
-        && no_prompt_gate(
-            &state.reprompt,
-            state.master_password_reprompt_initialized(),
-            state.reprompt_fallback_ok,
-            &reprompt_hash(cipherstring),
-            std::time::Instant::now(),
-        )
-        .is_err()
-}
-
 pub async fn copy_decrypted(
     sock: &mut crate::sock::Sock,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
@@ -915,30 +897,7 @@ pub async fn totp(
     item: &rbw::protocol::DecryptItem,
     prompt: bool,
 ) -> anyhow::Result<()> {
-    let secret = if prompt {
-        decrypt_item(state, environment, item, true).await?
-    } else {
-        let state = state.lock().await;
-        if state.needs_unlock() {
-            return Err(anyhow::anyhow!(
-                "failed to find decryption keys in in-memory state"
-            ));
-        }
-        no_prompt_gate(
-            &state.reprompt,
-            state.master_password_reprompt_initialized(),
-            state.reprompt_fallback_ok,
-            &reprompt_hash(&item.cipherstring),
-            std::time::Instant::now(),
-        )
-        .map_err(anyhow::Error::msg)?;
-        decrypt_with_keys(
-            &state,
-            &item.cipherstring,
-            item.entry_key.as_deref(),
-            item.org_id.as_deref(),
-        )?
-    };
+    let secret = decrypt_item(state, environment, item, prompt).await?;
     let (code, remaining) = totp_now(&secret)?;
     sock.send(&rbw::protocol::Response::Totp { code, remaining })
         .await?;
@@ -978,15 +937,36 @@ async fn check_clipboard(
     Err(anyhow::anyhow!("clipboard not supported"))
 }
 
-// prompt: false never opens pinentry: an item that would prompt fails
+// prompt: false can't reach pinentry: the gate and `decrypt_with_keys`
+// run under one lock, and an item that would prompt fails. it only reads
+// the grace, so a live refresh never extends it
 async fn decrypt_item(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
     item: &rbw::protocol::DecryptItem,
     prompt: bool,
 ) -> anyhow::Result<zeroize::Zeroizing<String>> {
-    if !prompt && would_prompt(&state, &item.cipherstring).await {
-        return Err(anyhow::anyhow!(MASTER_PASSWORD_REQUIRED));
+    if !prompt {
+        let state = state.lock().await;
+        if state.needs_unlock() {
+            return Err(anyhow::anyhow!(
+                "failed to find decryption keys in in-memory state"
+            ));
+        }
+        no_prompt_gate(
+            &state.reprompt,
+            state.master_password_reprompt_initialized(),
+            state.reprompt_fallback_ok,
+            &reprompt_hash(&item.cipherstring),
+            std::time::Instant::now(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        return decrypt_with_keys(
+            &state,
+            &item.cipherstring,
+            item.entry_key.as_deref(),
+            item.org_id.as_deref(),
+        );
     }
     decrypt_cipher(
         state,
