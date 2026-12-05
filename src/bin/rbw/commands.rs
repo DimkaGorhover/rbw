@@ -2186,22 +2186,29 @@ fn decrypt_search_cipher(
     } else {
         vec![]
     };
-    let text = text
-        .into_iter()
-        .filter_map(|s| {
-            match crate::actions::decrypt(
-                s,
+    // the helper lists the notes first, when it lists them at all
+    let (notes, fields) =
+        text.split_at(usize::from(entry.notes.is_some() && !text.is_empty()));
+    let mut text: Vec<String> = fields
+        .iter()
+        .map(|value| {
+            crate::actions::decrypt(
+                value,
                 entry.key.as_deref(),
                 entry.org_id.as_deref(),
-            ) {
-                Err(e) if e.is::<crate::actions::DecryptRejected>() => {
-                    log::warn!("failed to decrypt notes or field: {e:#}");
-                    None
-                }
-                res => Some(res),
-            }
+            )
         })
         .collect::<anyhow::Result<_>>()?;
+    for notes in notes {
+        match crate::actions::decrypt(
+            notes,
+            entry.key.as_deref(),
+            entry.org_id.as_deref(),
+        ) {
+            Ok(notes) => text.push(notes),
+            Err(e) => log::warn!("failed to decrypt notes: {e}"),
+        }
+    }
     let entry_type = (match &entry.data {
         rbw::db::EntryData::Login { .. } => "Login",
         rbw::db::EntryData::Identity { .. } => "Identity",
