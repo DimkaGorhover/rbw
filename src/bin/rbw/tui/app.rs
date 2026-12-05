@@ -6,13 +6,16 @@ use super::feed::{self, Field, FieldValue, Kind, ListEntry};
 use super::query;
 use super::sidebar::{self, View};
 
-/// Everything the TUI asks of the agent and the terminal.
+/// Everything the TUI asks of the agent and the terminal. `prompt: false`
+/// never opens pinentry: what needs the master password fails with
+/// "master password required" (per item in `decrypt_many`).
 pub trait Backend {
     fn decrypt_many(
         &self,
         items: Vec<DecryptItem>,
+        prompt: bool,
     ) -> anyhow::Result<Vec<Result<String, String>>>;
-    fn copy(&self, item: DecryptItem) -> anyhow::Result<()>;
+    fn copy(&self, item: DecryptItem, prompt: bool) -> anyhow::Result<()>;
     /// for non-secret values (username, URI)
     fn copy_text(&self, text: &str) -> anyhow::Result<()>;
     fn totp(
@@ -20,7 +23,11 @@ pub trait Backend {
         item: DecryptItem,
         prompt: bool,
     ) -> anyhow::Result<(String, u64)>;
-    fn copy_totp(&self, item: DecryptItem) -> anyhow::Result<()>;
+    fn copy_totp(
+        &self,
+        item: DecryptItem,
+        prompt: bool,
+    ) -> anyhow::Result<()>;
     fn is_locked(&self) -> bool;
     /// leave the alternate screen and raw mode, so pinentry can run
     fn suspend(&self) -> anyhow::Result<()>;
@@ -30,6 +37,7 @@ pub trait Backend {
     fn lock(&self) -> anyhow::Result<()>;
     fn open_url(&self, url: &str) -> anyhow::Result<()>;
     fn reload(&self) -> anyhow::Result<rbw::db::Db>;
+    fn record_usage(&self, id: &str);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,6 +59,8 @@ pub enum Outcome {
 
 const PAGE: usize = 10;
 const NO_CLIPBOARD: &str = "built without clipboard support";
+// the agent's answer to `prompt: false` when pinentry would be needed
+const MASTER_PASSWORD_REQUIRED: &str = "master password required";
 
 pub struct App {
     pub entries: Vec<ListEntry>,
@@ -78,19 +88,51 @@ pub struct App {
     stale: bool,
 }
 
-// `f`, suspended when it may prompt; the outer error is the terminal's
-fn run<T>(
+fn needs_prompt(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains(MASTER_PASSWORD_REQUIRED)
+}
+
+// a batch with any item that needs the master password fails as a whole,
+// so that `ask` asks again with a prompt
+fn decrypt_with(
     b: &dyn Backend,
-    prompts: bool,
+    prompt: bool,
+) -> impl Fn(Vec<DecryptItem>) -> anyhow::Result<Vec<Result<String, String>>> + '_
+{
+    move |items| {
+        let out = b.decrypt_many(items, prompt)?;
+        anyhow::ensure!(
+            !out.iter().any(|r| r
+                .as_ref()
+                .is_err_and(|e| e.contains(MASTER_PASSWORD_REQUIRED))),
+            MASTER_PASSWORD_REQUIRED
+        );
+        Ok(out)
+    }
+}
+
+// `f` with the terminal handed back for pinentry; the outer error is the
+// terminal's
+fn suspended<T>(
+    b: &dyn Backend,
     f: &dyn Fn() -> anyhow::Result<T>,
 ) -> anyhow::Result<anyhow::Result<T>> {
-    if !prompts {
-        return Ok(f());
-    }
     b.suspend()?;
     let res = f();
     b.resume()?;
     Ok(res)
+}
+
+// `f(prompt)`: without a prompt first, then suspended with one if the
+// agent needs the master password
+fn ask<T>(
+    b: &dyn Backend,
+    f: &dyn Fn(bool) -> anyhow::Result<T>,
+) -> anyhow::Result<anyhow::Result<T>> {
+    match f(false) {
+        Err(e) if needs_prompt(&e) => suspended(b, &|| f(true)),
+        res => Ok(res),
+    }
 }
 
 // the new cursor for a movement key in a pane of `len` rows
@@ -115,7 +157,7 @@ impl App {
         b: &dyn Backend,
     ) -> anyhow::Result<Self> {
         let entries =
-            feed::entries(&db, &usage, &|items| b.decrypt_many(items))?;
+            ask(b, &|p| feed::entries(&db, &usage, &decrypt_with(b, p)))??;
         let mut app = Self {
             entries,
             visible: vec![],
@@ -135,7 +177,7 @@ impl App {
             usage,
             stale: false,
         };
-        app.refilter(b);
+        app.refilter(b)?;
         Ok(app)
     }
 
@@ -145,26 +187,26 @@ impl App {
 
     /// Reads the db again, keeping the query and the selected entry.
     pub fn reload(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
-        self.db = b.reload()?;
+        let db = b.reload()?;
         #[cfg(not(test))]
-        {
-            self.usage = rbw::usage::Usage::load();
-        }
+        let usage = rbw::usage::Usage::load();
+        #[cfg(test)]
+        let usage = rbw::usage::Usage::default();
+        let entries =
+            ask(b, &|p| feed::entries(&db, &usage, &decrypt_with(b, p)))??;
         let id = self.current().map(|e| e.id.clone());
-        self.entries = feed::entries(&self.db, &self.usage, &|items| {
-            b.decrypt_many(items)
-        })?;
+        (self.db, self.usage, self.entries) = (db, usage, entries);
         self.filter();
         self.selected = id
             .and_then(|id| {
                 self.visible.iter().position(|&i| self.entries[i].id == id)
             })
             .unwrap_or(0);
-        self.on_select(b);
-        Ok(())
+        self.on_select(b)
     }
 
-    /// `Err` only when the TUI must end: the retry after an unlock failed.
+    /// `Err` only when the TUI must end: the terminal failed, or the retry
+    /// after an unlock failed.
     pub fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -185,20 +227,35 @@ impl App {
                 self.drop_secrets();
                 match b.lock() {
                     Ok(()) => return Ok(self.quit()),
+                    // stays open: the error says why the vault isn't locked
                     Err(e) => self.fail(&e),
                 }
             }
             KeyCode::Char('p') if ctrl => {
-                self.copy_labelled(b, "Password")?;
+                let value = self.current().and_then(|e| {
+                    feed::password_item(&self.db, &e.id).map(|i| {
+                        ("password".to_string(), FieldValue::Secret(i))
+                    })
+                });
+                self.copy(b, value, "no password")?;
             }
             KeyCode::Char('u') if ctrl => {
-                self.copy_labelled(b, "Username")?;
+                // custom fields are secrets: a plain one is the built-in
+                let value = self
+                    .details
+                    .iter()
+                    .find(|f| {
+                        f.label == "Username"
+                            && matches!(f.value, FieldValue::Plain(_))
+                    })
+                    .map(|f| ("username".to_string(), f.value.clone()));
+                self.copy(b, value, "no username")?;
             }
             KeyCode::Char('t') if ctrl => self.copy_totp(b)?,
             KeyCode::Char('r') if ctrl => self.toggle_reveal(b)?,
             KeyCode::Char('o') if ctrl => self.open(b)?,
             KeyCode::Char('s') if ctrl => {
-                if self.act(b, false, &|| b.sync())?.is_some() {
+                if self.act(b, &|_| b.sync())?.is_some() {
                     match self.reload(b) {
                         Ok(()) => self.status = Some("synced".to_string()),
                         Err(e) => self.fail(&e),
@@ -207,24 +264,24 @@ impl App {
             }
             KeyCode::Char(c) if !ctrl && !alt => {
                 self.query.push(c);
-                self.refilter(b);
+                self.refilter(b)?;
             }
             KeyCode::Backspace => {
                 if self.query.pop().is_some() {
-                    self.refilter(b);
+                    self.refilter(b)?;
                 }
             }
             KeyCode::Esc if self.help => self.help = false,
             KeyCode::Esc if self.query.is_empty() => return Ok(self.quit()),
             KeyCode::Esc => {
                 self.query.clear();
-                self.refilter(b);
+                self.refilter(b)?;
             }
             KeyCode::F(1) => self.help = !self.help,
             KeyCode::Tab => self.cycle_focus(1),
             KeyCode::BackTab => self.cycle_focus(FOCUS_ORDER.len() - 1),
             KeyCode::Enter => self.enter(b)?,
-            code => self.move_cursor(code, b),
+            code => self.move_cursor(code, b)?,
         }
         Ok(Outcome::Continue)
     }
@@ -239,7 +296,7 @@ impl App {
             return;
         }
         if let Some((_, remaining, at)) = &self.totp {
-            if at.elapsed().as_secs() < *remaining {
+            if at.elapsed().as_secs() < (*remaining).max(1) {
                 return;
             }
         }
@@ -256,20 +313,68 @@ impl App {
         }
     }
 
+    fn current(&self) -> Option<&ListEntry> {
+        self.visible.get(self.selected).map(|&i| &self.entries[i])
+    }
+
+    fn reprompt(&self) -> bool {
+        self.current().is_some_and(|e| e.reprompt)
+    }
+
+    fn fail(&mut self, e: &anyhow::Error) {
+        self.status = Some(format!("{e:#}"));
+    }
+
+    fn drop_secrets(&mut self) {
+        self.revealed = None;
+        self.totp = None;
+    }
+
     fn quit(&mut self) -> Outcome {
         self.drop_secrets();
         Outcome::Quit
     }
 
-    // a key action, suspended when it may prompt; a locked agent is
-    // unlocked and the action retried once. `None`: the error is in status
+    fn filter(&mut self) {
+        let (view, entries) = (&self.view, &self.entries);
+        self.visible = query::filter(&self.query, entries)
+            .into_iter()
+            .filter(|&i| sidebar::in_view(view, &entries[i]))
+            .collect();
+    }
+
+    fn refilter(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        self.filter();
+        self.selected = 0;
+        self.on_select(b)
+    }
+
+    // the previous selection's secrets go; a reprompt entry fetches no
+    // TOTP until the user asks for it
+    fn on_select(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        self.drop_secrets();
+        self.field_cursor = 0;
+        self.totp_paused = self.reprompt();
+        self.details = vec![];
+        let Some(id) = self.current().map(|e| e.id.clone()) else {
+            return Ok(());
+        };
+        let db = &self.db;
+        match ask(b, &|p| feed::details(db, &id, &decrypt_with(b, p)))? {
+            Ok(details) => self.details = details,
+            Err(e) => self.fail(&e),
+        }
+        Ok(())
+    }
+
+    // a key action, asked as `ask` does; a locked agent is unlocked and the
+    // action retried once. `None`: the error is in status
     fn act<T>(
         &mut self,
         b: &dyn Backend,
-        prompts: bool,
-        f: &dyn Fn() -> anyhow::Result<T>,
+        f: &dyn Fn(bool) -> anyhow::Result<T>,
     ) -> anyhow::Result<Option<T>> {
-        match run(b, prompts, f)? {
+        match ask(b, f)? {
             Ok(v) => return Ok(Some(v)),
             Err(e) if !b.is_locked() => {
                 self.fail(&e);
@@ -277,8 +382,11 @@ impl App {
             }
             Err(_) => {}
         }
-        run(b, true, &|| b.unlock())??;
-        run(b, prompts, f)?.map(Some)
+        if let Err(e) = suspended(b, &|| b.unlock())? {
+            self.fail(&e);
+            return Ok(None);
+        }
+        ask(b, f)?.map(Some)
     }
 
     fn cycle_focus(&mut self, by: usize) {
@@ -286,7 +394,11 @@ impl App {
         self.focus = FOCUS_ORDER[(i.unwrap_or(0) + by) % FOCUS_ORDER.len()];
     }
 
-    fn move_cursor(&mut self, code: KeyCode, b: &dyn Backend) {
+    fn move_cursor(
+        &mut self,
+        code: KeyCode,
+        b: &dyn Backend,
+    ) -> anyhow::Result<()> {
         match self.focus {
             Focus::Search | Focus::List => {
                 if let Some(next) =
@@ -294,7 +406,7 @@ impl App {
                 {
                     if next != self.selected {
                         self.selected = next;
-                        self.on_select(b);
+                        self.on_select(b)?;
                     }
                 }
             }
@@ -312,11 +424,12 @@ impl App {
                 {
                     if Some(next) != cur {
                         self.view = views[next].0.clone();
-                        self.refilter(b);
+                        self.refilter(b)?;
                     }
                 }
             }
         }
+        Ok(())
     }
 
     fn enter(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
@@ -341,46 +454,40 @@ impl App {
                 }
             }
         };
-        self.copy_field(b, field, "nothing to copy")
+        let value = field
+            .and_then(|i| self.details.get(i))
+            .map(|f| (f.label.to_lowercase(), f.value.clone()));
+        self.copy(b, value, "nothing to copy")
     }
 
-    fn copy_labelled(
+    // `value`: what to name it in the status, and the value
+    fn copy(
         &mut self,
         b: &dyn Backend,
-        label: &str,
-    ) -> anyhow::Result<()> {
-        let field = self.details.iter().position(|f| f.label == label);
-        self.copy_field(b, field, &format!("no {}", label.to_lowercase()))
-    }
-
-    fn copy_field(
-        &mut self,
-        b: &dyn Backend,
-        field: Option<usize>,
+        value: Option<(String, FieldValue)>,
         missing: &str,
     ) -> anyhow::Result<()> {
         if !self.clipboard {
             self.status = Some(NO_CLIPBOARD.to_string());
             return Ok(());
         }
-        let Some(field) = field.and_then(|i| self.details.get(i)) else {
+        let (Some(id), Some((what, value))) =
+            (self.current().map(|e| e.id.clone()), value)
+        else {
             self.status = Some(missing.to_string());
             return Ok(());
         };
-        let label = field.label.to_lowercase();
-        let done = match &field.value {
+        let done = match value {
             FieldValue::Plain(text) => {
-                let text = text.clone();
-                self.act(b, false, &|| b.copy_text(&text))?
+                self.act(b, &|_| b.copy_text(&text))?
             }
             FieldValue::Secret(item) => {
-                let item = item.clone();
-                let prompts = self.reprompt();
-                self.act(b, prompts, &|| b.copy(item.clone()))?
+                self.act(b, &|p| b.copy(item.clone(), p))?
             }
         };
         if done.is_some() {
-            self.status = Some(format!("copied {label}"));
+            b.record_usage(&id);
+            self.status = Some(format!("copied {what}"));
         }
         Ok(())
     }
@@ -390,19 +497,15 @@ impl App {
             self.status = Some(NO_CLIPBOARD.to_string());
             return Ok(());
         }
-        let Some(item) = self
-            .current()
-            .and_then(|e| feed::totp_item(&self.db, &e.id))
-        else {
+        let Some((id, item)) = self.current().and_then(|e| {
+            feed::totp_item(&self.db, &e.id).map(|i| (e.id.clone(), i))
+        }) else {
             self.status = Some("no TOTP".to_string());
             return Ok(());
         };
         self.totp_paused = false;
-        let prompts = self.reprompt();
-        if self
-            .act(b, prompts, &|| b.copy_totp(item.clone()))?
-            .is_some()
-        {
+        if self.act(b, &|p| b.copy_totp(item.clone(), p))?.is_some() {
+            b.record_usage(&id);
             self.status = Some("copied TOTP code".to_string());
         }
         Ok(())
@@ -411,6 +514,7 @@ impl App {
     fn toggle_reveal(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         if self.revealed.is_some() {
             self.drop_secrets();
+            self.totp_paused = self.reprompt();
             return Ok(());
         }
         let Some(e) = self.current() else {
@@ -425,12 +529,10 @@ impl App {
                 FieldValue::Plain(_) => None,
             })
             .collect();
-        let prompts = self.reprompt();
         self.totp_paused = false;
-        let got = self.act(b, prompts, &|| {
-            let revealed = feed::reveal(&items, &|i| b.decrypt_many(i))?;
-            let code =
-                totp.clone().map(|t| b.totp(t, prompts)).transpose()?;
+        let got = self.act(b, &|p| {
+            let revealed = feed::reveal(&items, &decrypt_with(b, p))?;
+            let code = totp.clone().map(|t| b.totp(t, p)).transpose()?;
             Ok((revealed, code))
         })?;
         if let Some((revealed, code)) = got {
@@ -456,64 +558,10 @@ impl App {
             self.status = Some("no web address".to_string());
             return Ok(());
         };
-        if self.act(b, false, &|| b.open_url(&uri))?.is_some() {
+        if self.act(b, &|_| b.open_url(&uri))?.is_some() {
             self.status = Some(format!("opened {uri}"));
         }
         Ok(())
-    }
-
-    fn current(&self) -> Option<&ListEntry> {
-        self.visible.get(self.selected).map(|&i| &self.entries[i])
-    }
-
-    fn reprompt(&self) -> bool {
-        self.current().is_some_and(|e| e.reprompt)
-    }
-
-    fn fail(&mut self, e: &anyhow::Error) {
-        self.status = Some(format!("{e:#}"));
-    }
-
-    fn drop_secrets(&mut self) {
-        self.revealed = None;
-        self.totp = None;
-    }
-
-    fn filter(&mut self) {
-        let (view, entries) = (&self.view, &self.entries);
-        self.visible = query::filter(&self.query, entries)
-            .into_iter()
-            .filter(|&i| sidebar::in_view(view, &entries[i]))
-            .collect();
-    }
-
-    fn refilter(&mut self, b: &dyn Backend) {
-        self.filter();
-        self.selected = 0;
-        self.on_select(b);
-    }
-
-    // the previous selection's secrets go; a reprompt entry fetches no
-    // TOTP until the user asks for it
-    fn on_select(&mut self, b: &dyn Backend) {
-        self.drop_secrets();
-        self.field_cursor = 0;
-        self.totp_paused = self.reprompt();
-        let id = self.current().map(|e| e.id.clone());
-        self.details = match id {
-            None => vec![],
-            Some(id) => {
-                match feed::details(&self.db, &id, &|items| {
-                    b.decrypt_many(items)
-                }) {
-                    Ok(details) => details,
-                    Err(e) => {
-                        self.fail(&e);
-                        vec![]
-                    }
-                }
-            }
-        };
     }
 }
 
@@ -532,6 +580,10 @@ pub mod test_support {
         pub locked: Cell<bool>,
         /// `unlock` succeeds but leaves the agent locked
         pub stays_locked: bool,
+        /// `unlock` fails, as when pinentry is cancelled
+        pub unlock_fails: bool,
+        /// secrets need the master password: `prompt: false` fails
+        pub needs_master_password: bool,
         /// `totp(prompt: false)` fails, as outside the reprompt grace
         pub totp_fails: bool,
     }
@@ -539,11 +591,16 @@ pub mod test_support {
     impl FakeBackend {
         fn call(&self, what: String) -> anyhow::Result<()> {
             self.calls.borrow_mut().push(what);
-            self.check()
+            anyhow::ensure!(!self.locked.get(), "agent is locked");
+            Ok(())
         }
 
-        fn check(&self) -> anyhow::Result<()> {
-            anyhow::ensure!(!self.locked.get(), "agent is locked");
+        fn secret(&self, what: &str, prompt: bool) -> anyhow::Result<()> {
+            self.call(format!("{what}({prompt})"))?;
+            anyhow::ensure!(
+                prompt || !self.needs_master_password,
+                MASTER_PASSWORD_REQUIRED
+            );
             Ok(())
         }
     }
@@ -552,12 +609,27 @@ pub mod test_support {
         fn decrypt_many(
             &self,
             items: Vec<DecryptItem>,
+            prompt: bool,
         ) -> anyhow::Result<Vec<Result<String, String>>> {
-            self.check()?;
-            Ok(items.into_iter().map(|i| Ok(i.cipherstring)).collect())
+            anyhow::ensure!(!self.locked.get(), "agent is locked");
+            let refuse = !prompt && self.needs_master_password;
+            Ok(items
+                .into_iter()
+                .map(|i| {
+                    if refuse {
+                        Err(MASTER_PASSWORD_REQUIRED.to_string())
+                    } else {
+                        Ok(i.cipherstring)
+                    }
+                })
+                .collect())
         }
-        fn copy(&self, item: DecryptItem) -> anyhow::Result<()> {
-            self.call(format!("copy {}", item.cipherstring))
+        fn copy(
+            &self,
+            item: DecryptItem,
+            prompt: bool,
+        ) -> anyhow::Result<()> {
+            self.secret(&format!("copy {}", item.cipherstring), prompt)
         }
         fn copy_text(&self, text: &str) -> anyhow::Result<()> {
             self.call(format!("copy_text {text}"))
@@ -567,12 +639,19 @@ pub mod test_support {
             _item: DecryptItem,
             prompt: bool,
         ) -> anyhow::Result<(String, u64)> {
-            self.call(format!("totp {prompt}"))?;
-            anyhow::ensure!(prompt || !self.totp_fails, "reprompt needed");
+            self.secret("totp", prompt)?;
+            anyhow::ensure!(
+                prompt || !self.totp_fails,
+                MASTER_PASSWORD_REQUIRED
+            );
             Ok(("123456".to_string(), 30))
         }
-        fn copy_totp(&self, _item: DecryptItem) -> anyhow::Result<()> {
-            self.call("copy_totp".to_string())
+        fn copy_totp(
+            &self,
+            _item: DecryptItem,
+            prompt: bool,
+        ) -> anyhow::Result<()> {
+            self.secret("copy_totp", prompt)
         }
         fn is_locked(&self) -> bool {
             self.locked.get()
@@ -586,8 +665,9 @@ pub mod test_support {
             Ok(())
         }
         fn unlock(&self) -> anyhow::Result<()> {
-            self.locked.set(self.stays_locked);
             self.calls.borrow_mut().push("unlock".to_string());
+            anyhow::ensure!(!self.unlock_fails, "pinentry cancelled");
+            self.locked.set(self.stays_locked);
             Ok(())
         }
         fn sync(&self) -> anyhow::Result<()> {
@@ -604,6 +684,9 @@ pub mod test_support {
         fn reload(&self) -> anyhow::Result<rbw::db::Db> {
             self.call("reload".to_string())?;
             Ok(db(&self.entries))
+        }
+        fn record_usage(&self, id: &str) {
+            self.calls.borrow_mut().push(format!("record_usage {id}"));
         }
     }
 
@@ -690,7 +773,7 @@ pub mod test_support {
             usage: rbw::usage::Usage::default(),
             stale: false,
         };
-        app.refilter(&FakeBackend::default());
+        app.refilter(&FakeBackend::default()).unwrap();
         app
     }
 }
@@ -791,16 +874,33 @@ mod tests {
         app.tick(&b);
         assert_eq!(calls(&b), Vec::<String>::new());
         press(&mut app, &b, &[ctrl('r')]);
-        assert_eq!(calls(&b), ["suspend", "totp true", "resume"]);
+        assert_eq!(
+            calls(&b),
+            ["totp(false)", "suspend", "totp(true)", "resume"]
+        );
         assert_eq!(app.totp.as_ref().unwrap().0, "123456");
 
         // the code runs out after the grace is over
-        app.totp.as_mut().unwrap().1 = 0;
+        app.totp.as_mut().unwrap().2 -= std::time::Duration::from_secs(30);
         app.tick(&b);
         app.tick(&b);
-        assert_eq!(calls(&b), ["totp false"]);
+        assert_eq!(calls(&b), ["totp(false)"]);
         assert!(app.totp.is_none());
         assert!(app.totp_paused);
+    }
+
+    #[test]
+    fn test_reveal_off_pauses_protected_totp() {
+        let mut app = app_with(vec![protected("a")]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(!app.totp_paused);
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(app.revealed.is_none() && app.totp.is_none());
+        assert!(app.totp_paused);
+        calls(&b);
+        app.tick(&b);
+        assert_eq!(calls(&b), Vec::<String>::new());
     }
 
     #[test]
@@ -812,11 +912,12 @@ mod tests {
         assert_eq!(
             calls(&b),
             [
-                "copy a-password",
+                "copy a-password(false)",
                 "suspend",
                 "unlock",
                 "resume",
-                "copy a-password"
+                "copy a-password(false)",
+                "record_usage a",
             ]
         );
         // a retry that fails again ends the TUI
@@ -829,14 +930,62 @@ mod tests {
     }
 
     #[test]
-    fn test_reprompt_entry_copy_runs_suspended() {
+    fn test_cancelled_unlock_stays_open() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert_eq!(
+            calls(&b),
+            ["copy a-password(false)", "suspend", "unlock", "resume"]
+        );
+        assert_eq!(app.status.as_deref(), Some("pinentry cancelled"));
+    }
+
+    #[test]
+    fn test_no_prompt_first_then_suspended_retry() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            needs_master_password: true,
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert_eq!(
+            calls(&b),
+            [
+                "copy a-password(false)",
+                "suspend",
+                "copy a-password(true)",
+                "resume",
+                "record_usage a",
+            ]
+        );
+        // a batch decrypt too: the details of the next entry
+        let mut app = app_with(vec![login("a", "a"), login("b", "b")]);
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        assert_eq!(calls(&b), ["suspend", "resume"]);
+        assert_eq!(app.details.len(), 5);
+    }
+
+    #[test]
+    fn test_no_suspend_when_no_prompt_needed() {
         let mut app = app_with(vec![protected("a")]);
         let b = FakeBackend::default();
-        press(&mut app, &b, &[key(KeyCode::Enter)]);
-        assert_eq!(calls(&b), ["suspend", "copy a-password", "resume"]);
-        // a non-secret value never prompts
-        press(&mut app, &b, &[ctrl('u')]);
-        assert_eq!(calls(&b), ["copy_text a-user"]);
+        press(&mut app, &b, &[key(KeyCode::Enter), ctrl('u'), ctrl('t')]);
+        assert_eq!(
+            calls(&b),
+            [
+                "copy a-password(false)",
+                "record_usage a",
+                "copy_text a-user",
+                "record_usage a",
+                "copy_totp(false)",
+                "record_usage a",
+            ]
+        );
     }
 
     #[test]
@@ -857,7 +1006,35 @@ mod tests {
             ],
         );
         assert_eq!(app.focus, Focus::Details);
-        assert_eq!(calls(&b), ["copy_text a-user", "copy a-password"]);
+        assert_eq!(
+            calls(&b),
+            [
+                "copy_text a-user",
+                "record_usage a",
+                "copy a-password(false)",
+                "record_usage a",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_password_key_ignores_custom_password_field() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        let entry = &mut app.db.entries[0];
+        if let rbw::db::EntryData::Login { password, .. } = &mut entry.data {
+            *password = None;
+        }
+        entry.fields.push(rbw::db::Field {
+            ty: Some(rbw::api::FieldType::Text),
+            name: Some("Password".to_string()),
+            value: Some("a-custom".to_string()),
+            linked_id: None,
+        });
+        app.on_select(&b).unwrap();
+        press(&mut app, &b, &[ctrl('p')]);
+        assert_eq!(calls(&b), Vec::<String>::new());
+        assert_eq!(app.status.as_deref(), Some("no password"));
     }
 
     #[test]

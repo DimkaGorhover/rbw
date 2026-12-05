@@ -23,7 +23,8 @@ pub struct ListEntry {
     pub has_totp: bool,
 }
 
-// production passes `&crate::actions::decrypt_many`; tests pass a fake
+// production passes a closure over `crate::actions::decrypt_many`; tests
+// pass a fake
 pub type DecryptFn<'a> =
     &'a dyn Fn(
         Vec<DecryptItem>,
@@ -34,6 +35,7 @@ pub struct Field {
     pub value: FieldValue,
 }
 
+#[derive(Clone)]
 pub enum FieldValue {
     Plain(String),
     Secret(DecryptItem),
@@ -363,6 +365,18 @@ pub fn totp_item(db: &rbw::db::Db, id: &str) -> Option<DecryptItem> {
         rbw::db::EntryData::Login {
             totp: Some(totp), ..
         } => Some(crate::commands::entry_item(entry, totp)),
+        _ => None,
+    }
+}
+
+// the login's own password, never a custom field named "Password"
+pub fn password_item(db: &rbw::db::Db, id: &str) -> Option<DecryptItem> {
+    let entry = find(db, id)?;
+    match &entry.data {
+        rbw::db::EntryData::Login {
+            password: Some(password),
+            ..
+        } => Some(crate::commands::entry_item(entry, password)),
         _ => None,
     }
 }
