@@ -59,6 +59,9 @@
 * 🏢 One organization key that can't be decrypted no longer blocks unlock.
 That organization is skipped with a warning, and the rest of the vault still
 opens. Before, a single bad key made `rbw unlock` fail for everything.
+* 🔒 Cancelling the one-time master password prompt that guards reprompt
+  entries while rbw can't sync now locks the agent. Before, `rbw ls` or an
+  SSH key listing opened one more prompt for every remaining entry.
 * 🚦 `rbw get` and `rbw code` now exit with an error when nothing was shown or
   copied. Before, a bad TOTP secret, a failed clipboard copy or an entry with
   no password still exited with success, so scripts carried on with no value.

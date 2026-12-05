@@ -606,6 +606,8 @@ pub async fn sync(
 
 #[derive(Debug, PartialEq, Eq)]
 enum RepromptDecision {
+    // the keys are gone: fail without prompting
+    Locked,
     // the set was filled by a sync: look the cipherstring up in it
     UseSet,
     // a sync to fill the set failed recently: reprompt without retrying
@@ -617,12 +619,15 @@ enum RepromptDecision {
 }
 
 fn reprompt_decision(
+    locked: bool,
     initialized: bool,
     fallback_ok: bool,
     failed_at: Option<std::time::Instant>,
     now: std::time::Instant,
 ) -> RepromptDecision {
-    if initialized {
+    if locked {
+        RepromptDecision::Locked
+    } else if initialized {
         RepromptDecision::UseSet
     } else if fallback_ok {
         // still stronger than trusting the disk copy: the master password
@@ -650,6 +655,7 @@ async fn decrypt_cipher(
     let decision = {
         let state = state.lock().await;
         reprompt_decision(
+            state.needs_unlock(),
             state.master_password_reprompt_initialized(),
             state.reprompt_fallback_ok,
             state.reprompt_sync_failed_at,
@@ -658,6 +664,11 @@ async fn decrypt_cipher(
     };
     // (needs a prompt, the prompt is the fail-closed fallback)
     let (needs_reprompt, fallback) = match decision {
+        RepromptDecision::Locked => {
+            return Err(anyhow::anyhow!(
+                "failed to find decryption keys in in-memory state"
+            ));
+        }
         RepromptDecision::UseSet => (
             state
                 .lock()
@@ -715,20 +726,25 @@ async fn decrypt_cipher(
     // the agent's main loop, so nothing else could run and the vault would
     // never lock on timeout
     if needs_reprompt {
-        prompt_master_password(
+        let res = prompt_master_password(
             "Accessing this entry requires the master password",
             environment,
         )
-        .await?;
+        .await;
         if fallback {
-            // one fallback prompt covers the rest of this unlock; ignored
-            // once a sync fills the set. not if the agent locked meanwhile,
-            // or the flag would outlive that unlock.
             let mut state = state.lock().await;
-            if !state.needs_unlock() {
+            if res.is_err() {
+                // lock: otherwise every remaining entry of an `rbw ls`
+                // opens its own prompt for the next 60 s
+                state.clear();
+            } else if !state.needs_unlock() {
+                // one fallback prompt covers the rest of this unlock;
+                // ignored once a sync fills the set. not if the agent
+                // locked meanwhile, or the flag would outlive that unlock.
                 state.reprompt_fallback_ok = true;
             }
         }
+        res?;
     }
 
     let state = state.lock().await;
@@ -1130,14 +1146,37 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn reprompt_decision_fails_fast_when_locked() {
+        // checked before anything that could prompt or sync
+        let now = Instant::now();
+        for (initialized, fallback_ok, failed_at) in [
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some(now)),
+            (false, false, None),
+        ] {
+            assert_eq!(
+                reprompt_decision(
+                    true,
+                    initialized,
+                    fallback_ok,
+                    failed_at,
+                    now
+                ),
+                RepromptDecision::Locked
+            );
+        }
+    }
+
+    #[test]
     fn reprompt_decision_uses_the_synced_set() {
         let now = Instant::now();
         assert_eq!(
-            reprompt_decision(true, false, None, now),
+            reprompt_decision(false, true, false, None, now),
             RepromptDecision::UseSet
         );
         assert_eq!(
-            reprompt_decision(true, false, Some(now), now),
+            reprompt_decision(false, true, false, Some(now), now),
             RepromptDecision::UseSet
         );
     }
@@ -1146,7 +1185,7 @@ mod tests {
     fn reprompt_decision_ignores_fallback_once_initialized() {
         let now = Instant::now();
         assert_eq!(
-            reprompt_decision(true, true, None, now),
+            reprompt_decision(false, true, true, None, now),
             RepromptDecision::UseSet
         );
     }
@@ -1155,11 +1194,11 @@ mod tests {
     fn reprompt_decision_skips_prompt_after_fallback_prompt() {
         let now = Instant::now();
         assert_eq!(
-            reprompt_decision(false, true, None, now),
+            reprompt_decision(false, false, true, None, now),
             RepromptDecision::NoPrompt
         );
         assert_eq!(
-            reprompt_decision(false, true, Some(now), now),
+            reprompt_decision(false, false, true, Some(now), now),
             RepromptDecision::NoPrompt
         );
     }
@@ -1169,7 +1208,7 @@ mod tests {
         let failed = Instant::now();
         let now = failed + Duration::from_secs(59);
         assert_eq!(
-            reprompt_decision(false, false, Some(failed), now),
+            reprompt_decision(false, false, false, Some(failed), now),
             RepromptDecision::Reprompt
         );
     }
@@ -1178,11 +1217,12 @@ mod tests {
     fn reprompt_decision_syncs_otherwise() {
         let failed = Instant::now();
         assert_eq!(
-            reprompt_decision(false, false, None, failed),
+            reprompt_decision(false, false, false, None, failed),
             RepromptDecision::Sync
         );
         assert_eq!(
             reprompt_decision(
+                false,
                 false,
                 false,
                 Some(failed),
