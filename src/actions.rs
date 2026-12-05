@@ -365,3 +365,66 @@ fn api_client() -> Result<(crate::api::Client, crate::config::Config)> {
     );
     Ok((client, config))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn locked(bytes: impl Iterator<Item = u8>) -> crate::locked::Vec {
+        let mut v = crate::locked::Vec::new();
+        v.extend(bytes);
+        v
+    }
+
+    #[test]
+    fn test_unlock_skips_bad_org_key() {
+        let pw = locked(b"password".iter().copied());
+        let password = crate::locked::Password::new(pw);
+        let (email, kdf, iters) =
+            ("a@b.c", crate::api::KdfType::Pbkdf2, 5_000);
+        let identity = crate::identity::Identity::new(
+            email, &password, kdf, iters, None, None,
+        )
+        .unwrap();
+
+        let master = crate::locked::Keys::new(locked(0..64)).unwrap();
+        let protected_key =
+            crate::cipherstring::CipherString::encrypt_symmetric(
+                &identity.keys,
+                master
+                    .enc_key()
+                    .iter()
+                    .chain(master.mac_key())
+                    .copied()
+                    .collect::<std::vec::Vec<u8>>()
+                    .as_slice(),
+            )
+            .unwrap()
+            .to_string();
+        let protected_private_key =
+            crate::cipherstring::CipherString::encrypt_symmetric(
+                &master,
+                b"not a real private key",
+            )
+            .unwrap()
+            .to_string();
+
+        let orgs = std::collections::HashMap::from([(
+            "bad".to_string(),
+            "2.garbage".to_string(),
+        )]);
+        let (_, org_keys) = unlock(
+            email,
+            &password,
+            kdf,
+            iters,
+            None,
+            None,
+            &protected_key,
+            &protected_private_key,
+            &orgs,
+        )
+        .unwrap();
+        assert!(org_keys.is_empty());
+    }
+}
