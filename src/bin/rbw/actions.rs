@@ -122,12 +122,24 @@ pub fn decrypt_many(
         rbw::protocol::Action::DecryptMany { items },
     ))?;
 
-    let res = sock.recv()?;
+    decrypt_many_response(sock.recv()?, len)
+}
+
+// a DecryptMany reply holds plaintexts: never Debug-format it
+fn decrypt_many_response(
+    res: rbw::protocol::Response,
+    len: usize,
+) -> anyhow::Result<Vec<Result<String, String>>> {
     match res {
-        rbw::protocol::Response::DecryptMany { plaintexts }
-            if plaintexts.len() == len =>
-        {
-            Ok(plaintexts)
+        rbw::protocol::Response::DecryptMany { plaintexts } => {
+            if plaintexts.len() == len {
+                Ok(plaintexts)
+            } else {
+                Err(anyhow::anyhow!(
+                    "agent returned {} plaintexts for {len} items",
+                    plaintexts.len()
+                ))
+            }
         }
         rbw::protocol::Response::Error { error } => {
             Err(anyhow::anyhow!("failed to decrypt: {error}"))
@@ -234,4 +246,20 @@ fn get_environment() -> rbw::protocol::Environment {
             .map(|p| std::ffi::OsString::from_vec(p.as_bytes().to_vec()))
     });
     rbw::protocol::Environment::from_process(tty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decrypt_many_mismatch_hides_plaintexts() {
+        let res = rbw::protocol::Response::DecryptMany {
+            plaintexts: vec![Ok("s3cret".to_string())],
+        };
+        let e = decrypt_many_response(res, 2).unwrap_err();
+        let msg = format!("{e:#} {e:?}");
+        assert!(!msg.contains("s3cret"), "{msg}");
+        assert!(msg.contains("agent returned 1 plaintexts for 2 items"));
+    }
 }
