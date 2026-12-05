@@ -82,7 +82,6 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | review 2026-12-04 | Old db + locked agent: ssh opens pinentry, then refuses keys; check `archive_aware` before `unlock_state` | P2 | pending | — | Final review of round 1 |
 | own | review 2026-12-04 | CLI `store_tokens` saves the db loaded at command start; a long `rbw edit` can write back pre-sync entries (pre-existing race) | P2 | pending | — | Final review of round 1 |
 | own | review 2026-12-04 | No hint when a name matches only an archived entry in `code`/`edit`/`remove`/`history` | P3 | pending | — | Final review of round 1 |
-| own | review 2026-12-05 | Clipboard auto-clear: the `get_text()` String copy of the secret is not zeroized | P3 | pending | — | Deferred minor, audit 2 task review |
 | own | review 2026-12-05 | `rbw-fzf`/`rbw-rofi` `\|\| exit 0` cancel guard also hides an `rbw ls` failure | P3 | pending | — | Deferred minor, audit 2 task review |
 | own | review 2026-12-05 | First decrypt after an agent restart can wait up to 5 s for the reprompt sync | P3 | pending | — | Deferred minor, audit 2 task review |
 | own | review 2026-12-05 | CHANGELOG audit-2 bullet for stderr escape stripping names entry names; the sources are TOTP algorithm text and server messages | P3 | pending | — | Deferred minor, audit 2 task review |

@@ -853,7 +853,12 @@ pub async fn clipboard_store(
         tokio::time::sleep(CLIPBOARD_CLEAR_AFTER).await;
         let mut state = state.lock().await;
         if let Some(clipboard) = &mut state.clipboard {
-            if clipboard.get_text().ok().as_deref() == Some(text.as_str()) {
+            if clipboard
+                .get_text()
+                .ok()
+                .map(zeroize::Zeroizing::new)
+                .is_some_and(|current| current == text)
+            {
                 let _ = clipboard.clear();
             }
         }
