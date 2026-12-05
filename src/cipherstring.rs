@@ -157,9 +157,14 @@ impl CipherString {
             mac,
         } = self
         {
+            let cipher = decrypt_common_symmetric(keys, iv, ciphertext, mac)?;
+            if ciphertext.len() > crate::locked::LEN {
+                return Err(Error::InvalidCipherString {
+                    reason: "ciphertext too large".to_string(),
+                });
+            }
             let mut res = crate::locked::Vec::new();
             res.extend(ciphertext.iter().copied());
-            let cipher = decrypt_common_symmetric(keys, iv, ciphertext, mac)?;
             cipher
                 .decrypt_padded::<block_padding::Pkcs7>(res.data_mut())
                 .map_err(|source| Error::Decrypt { source })?;
@@ -351,6 +356,13 @@ mod known_answer {
         let cs = CipherString::encrypt_symmetric(&keys(), PLAINTEXT).unwrap();
         let cs = CipherString::new(&cs.to_string()).unwrap();
         assert_eq!(cs.decrypt_symmetric(&keys(), None).unwrap(), PLAINTEXT);
+    }
+
+    #[test]
+    fn test_oversized_ciphertext_is_error() {
+        let cs =
+            CipherString::encrypt_symmetric(&keys(), &[0; 5000]).unwrap();
+        assert!(cs.decrypt_locked_symmetric(&keys()).is_err());
     }
 
     #[test]

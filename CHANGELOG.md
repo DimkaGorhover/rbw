@@ -21,6 +21,8 @@
 
 ## 🐛 Fixed
 
+* 📏 A vault entry whose encrypted data is larger than the agent's protected
+  memory now gives an error instead of crashing the agent.
 * 🔓 Several `rbw` commands started at once while the vault is locked now open
   one unlock prompt instead of one each. The others wait and use the unlocked
   vault. If you cancel that prompt, the next waiting command opens its own.

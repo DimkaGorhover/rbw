@@ -1,6 +1,6 @@
 use zeroize::Zeroize as _;
 
-const LEN: usize = 4096;
+pub(crate) const LEN: usize = 4096;
 
 static REGION_LOCK_WORKS: std::sync::OnceLock<bool> =
     std::sync::OnceLock::new();
