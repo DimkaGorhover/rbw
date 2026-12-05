@@ -18,6 +18,9 @@
 
 ## 🐛 Fixed
 
+* 🔓 Several `rbw` commands started at once while the vault is locked now open
+  one unlock prompt instead of one each. The others wait and use the unlocked
+  vault. If you cancel that prompt, the next waiting command opens its own.
 * 🏢 One organization key that can't be decrypted no longer blocks unlock.
 That organization is skipped with a warning, and the rest of the vault still
 opens. Before, a single bad key made `rbw unlock` fail for everything.

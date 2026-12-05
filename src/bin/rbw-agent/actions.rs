@@ -452,10 +452,16 @@ async fn prompt_master_password(
     unreachable!("the third attempt always returns")
 }
 
+// Serializes unlock prompts: concurrent CLI calls would each open a prompt.
+// Not held in the reprompt path (`decrypt_cipher`).
+static UNLOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn unlock_state(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
 ) -> anyhow::Result<()> {
+    // The check below is the re-check: a waiting caller sees the unlocked state.
+    let _guard = UNLOCK.lock().await;
     if state.lock().await.needs_unlock() {
         let (keys, org_keys) = prompt_master_password(
             &format!(
