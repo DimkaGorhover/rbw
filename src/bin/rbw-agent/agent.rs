@@ -268,6 +268,38 @@ async fn handle_request(
                 .await?;
             true
         }
+        rbw::protocol::Action::CopyDecrypted { item } => {
+            crate::actions::copy_decrypted(
+                sock,
+                state.clone(),
+                &environment,
+                item,
+            )
+            .await?;
+            true
+        }
+        // a live refresh (no prompt) must not keep the vault unlocked
+        rbw::protocol::Action::Totp { item, prompt } => {
+            crate::actions::totp(
+                sock,
+                state.clone(),
+                &environment,
+                item,
+                *prompt,
+            )
+            .await?;
+            *prompt
+        }
+        rbw::protocol::Action::CopyTotp { item } => {
+            crate::actions::copy_totp(
+                sock,
+                state.clone(),
+                &environment,
+                item,
+            )
+            .await?;
+            true
+        }
         rbw::protocol::Action::Quit => std::process::exit(0),
         rbw::protocol::Action::Version => {
             crate::actions::version(sock).await?;

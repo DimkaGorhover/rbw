@@ -680,7 +680,7 @@ async fn decrypt_cipher(
     cipherstring: &str,
     entry_key: Option<&str>,
     org_id: Option<&str>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<zeroize::Zeroizing<String>> {
     let master_password_reprompt = reprompt_hash(cipherstring);
     let decision = {
         let state = state.lock().await;
@@ -793,7 +793,16 @@ async fn decrypt_cipher(
         res?;
     }
 
-    let state = state.lock().await;
+    decrypt_with_keys(&*state.lock().await, cipherstring, entry_key, org_id)
+}
+
+// never prompts and never touches a grace: callers decide that first
+fn decrypt_with_keys(
+    state: &crate::state::State,
+    cipherstring: &str,
+    entry_key: Option<&str>,
+    org_id: Option<&str>,
+) -> anyhow::Result<zeroize::Zeroizing<String>> {
     let Some(keys) = state.key(org_id) else {
         return Err(anyhow::anyhow!(
             "failed to find decryption keys in in-memory state"
@@ -812,7 +821,7 @@ async fn decrypt_cipher(
     )
     .context("failed to parse decrypted secret")?;
 
-    Ok(plaintext)
+    Ok(zeroize::Zeroizing::new(plaintext))
 }
 
 pub async fn decrypt(
@@ -826,7 +835,7 @@ pub async fn decrypt(
     let plaintext =
         decrypt_cipher(state, environment, cipherstring, entry_key, org_id)
             .await?;
-    respond_decrypt(sock, plaintext).await?;
+    respond_decrypt(sock, plaintext.to_string()).await?;
 
     Ok(())
 }
@@ -860,7 +869,7 @@ pub async fn decrypt_many(
             item.org_id.as_deref(),
         )
         .await;
-        plaintexts.push(res.map_err(|e| {
+        plaintexts.push(res.map(|p| p.to_string()).map_err(|e| {
             cancelled |= e.downcast_ref::<PromptCancelled>().is_some();
             format!("{e:#}")
         }));
@@ -884,6 +893,114 @@ async fn would_prompt(
     } else {
         // the sync and fail-closed fallback paths prompt for everything
         !state.reprompt_fallback_ok
+    }
+}
+
+pub async fn copy_decrypted(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    item: &rbw::protocol::DecryptItem,
+) -> anyhow::Result<()> {
+    // no prompt just to learn there is no clipboard
+    if cfg!(not(feature = "clipboard")) {
+        return clipboard_store(sock, state, "").await;
+    }
+    let plaintext = decrypt_item(state.clone(), environment, item).await?;
+    clipboard_store(sock, state, &plaintext).await
+}
+
+pub async fn totp(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    item: &rbw::protocol::DecryptItem,
+    prompt: bool,
+) -> anyhow::Result<()> {
+    let secret = if prompt {
+        decrypt_item(state, environment, item).await?
+    } else {
+        let state = state.lock().await;
+        if state.needs_unlock() {
+            return Err(anyhow::anyhow!(
+                "failed to find decryption keys in in-memory state"
+            ));
+        }
+        totp_gate(
+            &state.reprompt,
+            state.master_password_reprompt_initialized(),
+            state.reprompt_fallback_ok,
+            &reprompt_hash(&item.cipherstring),
+            std::time::Instant::now(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        decrypt_with_keys(
+            &state,
+            &item.cipherstring,
+            item.entry_key.as_deref(),
+            item.org_id.as_deref(),
+        )?
+    };
+    let (code, remaining) = totp_now(&secret)?;
+    sock.send(&rbw::protocol::Response::Totp { code, remaining })
+        .await?;
+
+    Ok(())
+}
+
+pub async fn copy_totp(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    item: &rbw::protocol::DecryptItem,
+) -> anyhow::Result<()> {
+    if cfg!(not(feature = "clipboard")) {
+        return clipboard_store(sock, state, "").await;
+    }
+    let secret = decrypt_item(state.clone(), environment, item).await?;
+    let code = zeroize::Zeroizing::new(totp_now(&secret)?.0);
+    clipboard_store(sock, state, &code).await
+}
+
+async fn decrypt_item(
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    item: &rbw::protocol::DecryptItem,
+) -> anyhow::Result<zeroize::Zeroizing<String>> {
+    decrypt_cipher(
+        state,
+        environment,
+        &item.cipherstring,
+        item.entry_key.as_deref(),
+        item.org_id.as_deref(),
+    )
+    .await
+}
+
+fn totp_now(secret: &str) -> anyhow::Result<(String, u64)> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    rbw::totp::generate_at(secret, now)
+}
+
+// whether a TOTP code may be made without a prompt; only reads the grace
+fn totp_gate(
+    reprompt: &crate::reprompt::Reprompt,
+    initialized: bool,
+    fallback_ok: bool,
+    hash: &[u8; 32],
+    now: std::time::Instant,
+) -> Result<(), &'static str> {
+    let ok = if initialized {
+        reprompt.live(hash, now)
+    } else {
+        fallback_ok
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err("master password required")
     }
 }
 
@@ -1167,7 +1284,7 @@ pub async fn get_ssh_public_keys(
                 }
             };
 
-            pubkeys.push(plaintext);
+            pubkeys.push(plaintext.to_string());
         }
     }
 
@@ -1250,8 +1367,8 @@ pub async fn find_ssh_private_key(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_pinentry_failure, reprompt_decision, PromptCancelled,
-        RepromptDecision,
+        is_pinentry_failure, reprompt_decision, reprompt_hash, totp_gate,
+        PromptCancelled, RepromptDecision,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
@@ -1362,5 +1479,78 @@ mod tests {
             ),
             RepromptDecision::Sync
         );
+    }
+
+    fn reprompt() -> crate::reprompt::Reprompt {
+        let mut r = crate::reprompt::Reprompt::default();
+        r.fill(&[
+            crate::reprompt::tests::entry("a", true),
+            crate::reprompt::tests::entry("b", false),
+        ]);
+        r
+    }
+
+    #[test]
+    fn test_totp_without_prompt_fails_after_grace() {
+        let mut r = reprompt();
+        let protected = reprompt_hash("a-totp");
+        let t = Instant::now();
+        // unprotected
+        assert_eq!(
+            totp_gate(&r, true, false, &reprompt_hash("b-totp"), t),
+            Ok(())
+        );
+        assert_eq!(
+            totp_gate(&r, true, false, &protected, t),
+            Err("master password required")
+        );
+        r.granted(&protected, t);
+        assert_eq!(
+            totp_gate(
+                &r,
+                true,
+                false,
+                &protected,
+                t + Duration::from_secs(59)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            totp_gate(
+                &r,
+                true,
+                false,
+                &protected,
+                t + Duration::from_secs(61)
+            ),
+            Err("master password required")
+        );
+        // set not filled yet: only the fallback prompt lets it through
+        assert_eq!(
+            totp_gate(&r, false, false, &protected, t),
+            Err("master password required")
+        );
+        assert_eq!(totp_gate(&r, false, true, &protected, t), Ok(()));
+    }
+
+    #[test]
+    fn test_totp_no_prompt_keeps_grace_expiry() {
+        let mut r = reprompt();
+        let protected = reprompt_hash("a-totp");
+        let t = Instant::now();
+        r.granted(&protected, t);
+        // the no-prompt path only reads the grace (`&Reprompt`, and
+        // `decrypt_with_keys` takes `&State`), so it can't restart it
+        assert_eq!(
+            totp_gate(
+                &r,
+                true,
+                false,
+                &protected,
+                t + Duration::from_secs(50)
+            ),
+            Ok(())
+        );
+        assert!(!r.live(&protected, t + Duration::from_secs(61)));
     }
 }

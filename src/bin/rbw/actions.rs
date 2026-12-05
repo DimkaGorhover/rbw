@@ -34,7 +34,9 @@ pub fn unlocked() -> anyhow::Result<()> {
                 rbw::protocol::Response::Error { error } => {
                     Err(anyhow::anyhow!("{error}"))
                 }
-                _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+                _ => {
+                    Err(anyhow::anyhow!("unexpected message: {}", res.kind()))
+                }
             }
         }
         Err(e) => {
@@ -107,7 +109,7 @@ pub fn decrypt(
         rbw::protocol::Response::Error { error } => {
             Err(DecryptRejected(error).into())
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => Err(anyhow::anyhow!("unexpected message: {}", res.kind())),
     }
 }
 
@@ -144,7 +146,7 @@ fn decrypt_many_response(
         rbw::protocol::Response::Error { error } => {
             Err(anyhow::anyhow!("failed to decrypt: {error}"))
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => Err(anyhow::anyhow!("unexpected message: {}", res.kind())),
     }
 }
 
@@ -176,7 +178,7 @@ pub fn encrypt_with_key(
         rbw::protocol::Response::Error { error } => {
             Err(anyhow::anyhow!("failed to encrypt: {error}"))
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => Err(anyhow::anyhow!("unexpected message: {}", res.kind())),
     }
 }
 
@@ -184,6 +186,42 @@ pub fn clipboard_store(text: &str) -> anyhow::Result<()> {
     simple_action(rbw::protocol::Action::ClipboardStore {
         text: text.to_string(),
     })
+}
+
+#[allow(dead_code)] // used by Task 10
+pub fn copy_decrypted(
+    item: rbw::protocol::DecryptItem,
+) -> anyhow::Result<()> {
+    simple_action(rbw::protocol::Action::CopyDecrypted { item })
+}
+
+// the code and how many seconds it stays valid. prompt: false never prompts
+// and fails if the entry needs the master password
+#[allow(dead_code)] // used by Task 10
+pub fn totp(
+    item: rbw::protocol::DecryptItem,
+    prompt: bool,
+) -> anyhow::Result<(String, u64)> {
+    let mut sock = connect()?;
+    sock.send(&rbw::protocol::Request::new(
+        get_environment(),
+        rbw::protocol::Action::Totp { item, prompt },
+    ))?;
+
+    let res = sock.recv()?;
+    match res {
+        rbw::protocol::Response::Totp { code, remaining } => {
+            Ok((code, remaining))
+        }
+        rbw::protocol::Response::Error { error } => {
+            Err(anyhow::anyhow!("{error}"))
+        }
+        _ => Err(anyhow::anyhow!("unexpected message: {}", res.kind())),
+    }
+}
+
+pub fn copy_totp(item: rbw::protocol::DecryptItem) -> anyhow::Result<()> {
+    simple_action(rbw::protocol::Action::CopyTotp { item })
 }
 
 pub fn version() -> anyhow::Result<u32> {
@@ -199,7 +237,7 @@ pub fn version() -> anyhow::Result<u32> {
         rbw::protocol::Response::Error { error } => {
             Err(anyhow::anyhow!("failed to get version: {error}"))
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => Err(anyhow::anyhow!("unexpected message: {}", res.kind())),
     }
 }
 
@@ -214,7 +252,7 @@ fn simple_action(action: rbw::protocol::Action) -> anyhow::Result<()> {
         rbw::protocol::Response::Error { error } => {
             Err(anyhow::anyhow!("{error}"))
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => Err(anyhow::anyhow!("unexpected message: {}", res.kind())),
     }
 }
 
@@ -261,5 +299,31 @@ mod tests {
         let msg = format!("{e:#} {e:?}");
         assert!(!msg.contains("s3cret"), "{msg}");
         assert!(msg.contains("agent returned 1 plaintexts for 2 items"));
+    }
+
+    #[test]
+    fn test_misrouted_reply_hides_secret() {
+        let e = decrypt_many_response(
+            rbw::protocol::Response::Decrypt {
+                plaintext: "s3cret".to_string(),
+            },
+            1,
+        )
+        .unwrap_err();
+        let msg = format!("{e:#} {e:?}");
+        assert!(!msg.contains("s3cret"), "{msg}");
+        assert!(msg.contains("unexpected message: Decrypt"), "{msg}");
+
+        let e = decrypt_many_response(
+            rbw::protocol::Response::Totp {
+                code: "424242".to_string(),
+                remaining: 1,
+            },
+            1,
+        )
+        .unwrap_err();
+        let msg = format!("{e:#} {e:?}");
+        assert!(!msg.contains("424242"), "{msg}");
+        assert!(msg.contains("unexpected message: Totp"), "{msg}");
     }
 }

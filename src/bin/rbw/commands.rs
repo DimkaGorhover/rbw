@@ -1433,15 +1433,31 @@ pub fn code(
 
     let desc = entry_desc(&needle, user);
 
-    let (_, decrypted) =
+    let (entry, decrypted) =
         find_entry(&db, needle, user, folder, ignore_case, false)
             .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
     if let DecryptedData::Login { totp, .. } = decrypted.data {
         if let Some(totp) = totp {
-            if !val_display_or_store(clipboard, &rbw::totp::generate(&totp)?)
-            {
-                return Err(anyhow::anyhow!("couldn't copy the totp code"));
+            if clipboard {
+                // the agent copies the code: it never comes back here
+                let rbw::db::EntryData::Login {
+                    totp: Some(encrypted),
+                    ..
+                } = &entry.data
+                else {
+                    unreachable!("decrypted a totp the entry doesn't have");
+                };
+                if let Err(e) =
+                    crate::actions::copy_totp(entry_item(&entry, encrypted))
+                {
+                    eprintln!("{}", strip_unprintable(&e.to_string()));
+                    return Err(anyhow::anyhow!(
+                        "couldn't copy the totp code"
+                    ));
+                }
+            } else {
+                println!("{}", for_terminal(&rbw::totp::generate(&totp)?));
             }
         } else {
             return Err(anyhow::anyhow!(

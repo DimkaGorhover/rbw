@@ -110,14 +110,14 @@ impl Reprompt {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn hash(s: &str) -> [u8; 32] {
         sha2::Sha256::digest(s).into()
     }
 
-    fn entry(id: &str, protected: bool) -> rbw::db::Entry {
+    pub fn entry(id: &str, protected: bool) -> rbw::db::Entry {
         rbw::db::Entry {
             id: id.to_string(),
             org_id: None,

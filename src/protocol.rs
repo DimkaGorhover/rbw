@@ -204,6 +204,19 @@ pub enum Action {
     ClipboardStore {
         text: String,
     },
+    // the agent copies the plaintext itself, so it never reaches the client
+    CopyDecrypted {
+        item: DecryptItem,
+    },
+    // prompt: false never prompts and doesn't reset the lock timer (for a
+    // live refresh); it fails unless no prompt is needed
+    Totp {
+        item: DecryptItem,
+        prompt: bool,
+    },
+    CopyTotp {
+        item: DecryptItem,
+    },
     Quit,
     Version,
 }
@@ -231,9 +244,29 @@ pub enum Response {
     Encrypt {
         cipherstring: String,
     },
+    Totp {
+        code: String,
+        remaining: u64,
+    },
     Version {
         version: u32,
     },
+}
+
+impl Response {
+    // for errors about a misrouted reply: never Debug-print one, it may
+    // hold a plaintext or a code
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Ack => "Ack",
+            Self::Error { .. } => "Error",
+            Self::Decrypt { .. } => "Decrypt",
+            Self::DecryptMany { .. } => "DecryptMany",
+            Self::Encrypt { .. } => "Encrypt",
+            Self::Totp { .. } => "Totp",
+            Self::Version { .. } => "Version",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -272,5 +305,62 @@ mod tests {
             plaintexts,
             [Ok("plain".to_string()), Err("bad".to_string())]
         );
+    }
+
+    fn item() -> DecryptItem {
+        DecryptItem {
+            cipherstring: "2.a|b|c".to_string(),
+            entry_key: None,
+            org_id: Some("org".to_string()),
+        }
+    }
+
+    #[test]
+    fn test_copy_and_totp_roundtrip() {
+        let json =
+            serde_json::to_string(&Action::CopyDecrypted { item: item() })
+                .unwrap();
+        let Action::CopyDecrypted { item: got } =
+            serde_json::from_str(&json).unwrap()
+        else {
+            panic!("wrong action: {json}");
+        };
+        assert_eq!(got.cipherstring, "2.a|b|c");
+        assert_eq!(got.org_id.as_deref(), Some("org"));
+
+        let json = serde_json::to_string(&Action::Totp {
+            item: item(),
+            prompt: false,
+        })
+        .unwrap();
+        let Action::Totp { item: got, prompt } =
+            serde_json::from_str(&json).unwrap()
+        else {
+            panic!("wrong action: {json}");
+        };
+        assert_eq!(got.cipherstring, "2.a|b|c");
+        assert!(!prompt);
+
+        let json = serde_json::to_string(&Action::CopyTotp { item: item() })
+            .unwrap();
+        let Action::CopyTotp { item: got } =
+            serde_json::from_str(&json).unwrap()
+        else {
+            panic!("wrong action: {json}");
+        };
+        assert_eq!(got.cipherstring, "2.a|b|c");
+
+        let json = serde_json::to_string(&Response::Totp {
+            code: "123456".to_string(),
+            remaining: 17,
+        })
+        .unwrap();
+        let Response::Totp { code, remaining } =
+            serde_json::from_str(&json).unwrap()
+        else {
+            panic!("wrong response: {json}");
+        };
+        assert_eq!(code, "123456");
+        assert_eq!(remaining, 17);
     }
 }
