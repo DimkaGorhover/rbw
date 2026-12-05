@@ -109,7 +109,7 @@ impl Agent {
                     static AGAIN: std::sync::atomic::AtomicBool =
                         std::sync::atomic::AtomicBool::new(false);
                     let state = self.state.clone();
-                    spawn_coalesced(&RUNNING, &AGAIN, move || {
+                    let _ = spawn_coalesced(&RUNNING, &AGAIN, move || {
                         let state = state.clone();
                         async move {
                             // this could fail if we aren't logged in, but
@@ -129,35 +129,50 @@ impl Agent {
     }
 }
 
+// Clears the running flag if the worker task dies (e.g. a panic in sync)
+// while it still owns the slot.
+struct SlotGuard(&'static std::sync::atomic::AtomicBool, bool);
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
 // Runs at most one background sync at a time; events that arrive meanwhile
-// collapse into a single follow-up run.
+// collapse into a single follow-up run. `again` is set before `running` is
+// claimed, so an event can never be lost between the worker's last check and
+// its exit.
 fn spawn_coalesced<F, Fut>(
     running: &'static std::sync::atomic::AtomicBool,
     again: &'static std::sync::atomic::AtomicBool,
     sync: F,
-) where
+) -> Option<tokio::task::JoinHandle<()>>
+where
     F: Fn() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     use std::sync::atomic::Ordering::SeqCst;
+    again.store(true, SeqCst);
     if running.swap(true, SeqCst) {
-        again.store(true, SeqCst);
-        return;
+        return None;
     }
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
+        let mut guard = SlotGuard(running, true);
         loop {
-            sync().await;
-            if again.swap(false, SeqCst) {
-                continue;
+            while again.swap(false, SeqCst) {
+                sync().await;
             }
+            guard.1 = false;
             running.store(false, SeqCst);
-            // an event may have landed between the check and the store
-            if again.swap(false, SeqCst) && !running.swap(true, SeqCst) {
-                continue;
+            if !again.load(SeqCst) || running.swap(true, SeqCst) {
+                break;
             }
-            break;
+            guard.1 = true;
         }
-    });
+    }))
 }
 
 async fn handle_request(
@@ -270,7 +285,7 @@ mod tests {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
         let g = gate.clone();
-        super::spawn_coalesced(&RUNNING, &AGAIN, move || {
+        let _ = super::spawn_coalesced(&RUNNING, &AGAIN, move || {
             let g = g.clone();
             async move {
                 RUNS.fetch_add(1, SeqCst);
@@ -279,14 +294,30 @@ mod tests {
         });
         tokio::task::yield_now().await;
         for _ in 0..10 {
-            super::spawn_coalesced(&RUNNING, &AGAIN, || async {
+            let _ = super::spawn_coalesced(&RUNNING, &AGAIN, || async {
                 RUNS.fetch_add(100, SeqCst);
             });
         }
         gate.add_permits(10);
-        while RUNNING.load(SeqCst) {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while RUNNING.load(SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("RUNNING stuck");
         assert_eq!(RUNS.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn panicking_sync_frees_the_slot() {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        static AGAIN: AtomicBool = AtomicBool::new(false);
+        let h = super::spawn_coalesced(&RUNNING, &AGAIN, || async {
+            panic!("boom");
+        })
+        .unwrap();
+        assert!(h.await.is_err());
+        assert!(!RUNNING.load(SeqCst));
     }
 }
