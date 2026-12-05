@@ -225,11 +225,22 @@ impl App {
         if self.stale {
             self.stale = false;
             if let Err(e) = self.reload(b) {
+                // tried again on the next key
+                self.stale = true;
                 self.fail(&e);
             }
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // the help hides the panes: only closing it (or ^C) acts
+        if self.help {
+            match key.code {
+                KeyCode::Char('c') if ctrl => return Ok(self.quit()),
+                KeyCode::Esc | KeyCode::F(1) => self.help = false,
+                _ => {}
+            }
+            return Ok(Outcome::Continue);
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => return Ok(self.quit()),
             KeyCode::Char('l') if ctrl => {
@@ -280,13 +291,12 @@ impl App {
                     self.refilter(b)?;
                 }
             }
-            KeyCode::Esc if self.help => self.help = false,
             KeyCode::Esc if self.query.is_empty() => return Ok(self.quit()),
             KeyCode::Esc => {
                 self.query.clear();
                 self.refilter(b)?;
             }
-            KeyCode::F(1) => self.help = !self.help,
+            KeyCode::F(1) => self.help = true,
             KeyCode::Tab => self.cycle_focus(1),
             KeyCode::BackTab => self.cycle_focus(FOCUS_ORDER.len() - 1),
             KeyCode::Enter => self.enter(b)?,
@@ -1237,5 +1247,36 @@ mod tests {
         assert!(
             shown.contains("Username:") && !shown.contains("key-line-45")
         );
+    }
+
+    #[test]
+    fn test_keys_do_nothing_while_help_is_open() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        press(
+            &mut app,
+            &b,
+            &[key(KeyCode::F(1)), key(KeyCode::Char('x')), ctrl('p')],
+        );
+        assert!(app.help && app.query.is_empty());
+        assert_eq!(calls(&b), Vec::<String>::new());
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert!(!app.help);
+        press(&mut app, &b, &[key(KeyCode::F(1)), key(KeyCode::F(1))]);
+        assert!(!app.help);
+    }
+
+    #[test]
+    fn test_failed_stale_reload_is_retried() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        app.mark_stale();
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::Tab)]);
+        b.locked.set(false);
+        press(&mut app, &b, &[key(KeyCode::Tab)]);
+        assert_eq!(calls(&b), ["reload", "reload"]);
+        press(&mut app, &b, &[key(KeyCode::Tab)]);
+        assert_eq!(calls(&b), Vec::<String>::new());
     }
 }
