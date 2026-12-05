@@ -29,6 +29,9 @@
   listing or using the others. Before, a key that failed to decrypt or parse
   made the whole key list fail; it is now skipped with a warning in the agent
   log.
+* 🗝️ The SSH agent no longer shuts down for good when accepting a single
+  connection fails (for example when the system runs out of file
+  descriptors). It logs a warning, waits briefly and keeps listening.
 
 ## [1.17.2] - 2026-12-05
 

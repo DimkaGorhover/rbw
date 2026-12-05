@@ -23,9 +23,42 @@ impl SshAgent {
         let _ = std::fs::remove_file(&socket); // Ignore error if it doesn't exist
 
         let listener = tokio::net::UnixListener::bind(socket)?;
-        ssh_agent_lib::agent::listen(listener, self).await?;
+        ssh_agent_lib::agent::listen(RetryListener(listener), self).await?;
 
         Ok(())
+    }
+}
+
+// the library's own UnixListener impl makes `listen` return on the first
+// accept error (e.g. EMFILE), which would end the ssh-agent for good
+#[derive(Debug)]
+struct RetryListener(tokio::net::UnixListener);
+
+#[ssh_agent_lib::async_trait]
+impl ssh_agent_lib::agent::ListeningSocket for RetryListener {
+    type Stream = tokio::net::UnixStream;
+
+    async fn accept(&mut self) -> std::io::Result<Self::Stream> {
+        loop {
+            match self.0.accept().await {
+                Ok((s, _)) => return Ok(s),
+                Err(e) => {
+                    log::warn!("failed to accept ssh-agent connection: {e}");
+                    // without a pause, EMFILE would spin this loop
+                    tokio::time::sleep(std::time::Duration::from_millis(100))
+                        .await;
+                }
+            }
+        }
+    }
+}
+
+impl ssh_agent_lib::agent::Agent<RetryListener> for SshAgent {
+    fn new_session(
+        &mut self,
+        _socket: &tokio::net::UnixStream,
+    ) -> impl ssh_agent_lib::agent::Session {
+        self.clone()
     }
 }
 
