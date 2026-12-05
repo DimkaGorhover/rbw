@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use sha2::Digest as _;
 
-use rbw::protocol::MASTER_PASSWORD_REQUIRED;
+use rbw::protocol::{MASTER_PASSWORD_REQUIRED, UNLOCK_PENDING};
 
 pub async fn register(
     sock: &mut crate::sock::Sock,
@@ -458,12 +458,30 @@ async fn prompt_master_password(
 // Not held in the reprompt path (`decrypt_cipher`).
 static UNLOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+// `wait: false` fails fast with `UNLOCK_PENDING` instead of queueing behind
+// another client's open prompt.
+async fn unlock_guard(
+    wait: bool,
+) -> anyhow::Result<tokio::sync::MutexGuard<'static, ()>> {
+    if wait {
+        Ok(UNLOCK.lock().await)
+    } else {
+        UNLOCK
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!(UNLOCK_PENDING))
+    }
+}
+
 async fn unlock_state(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
+    wait: bool,
 ) -> anyhow::Result<()> {
+    if !state.lock().await.needs_unlock() {
+        return Ok(());
+    }
     // The check below is the re-check: a waiting caller sees the unlocked state.
-    let _guard = UNLOCK.lock().await;
+    let _guard = unlock_guard(wait).await?;
     if state.lock().await.needs_unlock() {
         let (keys, org_keys) = prompt_master_password(
             &format!(
@@ -484,7 +502,14 @@ pub async fn unlock(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
 ) -> anyhow::Result<()> {
-    unlock_state(state, environment).await?;
+    // A client gone mid-prompt (Ctrl+C, closed tab) drops the prompt: that
+    // kills its pinentry and frees the unlock lock for other terminals.
+    tokio::select! {
+        res = unlock_state(state, environment, false) => res?,
+        () = sock.closed() => {
+            anyhow::bail!("client disconnected during the unlock prompt")
+        }
+    }
 
     respond_ack(sock).await?;
 
@@ -1260,7 +1285,7 @@ pub async fn get_ssh_public_keys(
         state.set_timeout();
         state.last_environment().clone()
     };
-    unlock_state(state.clone(), &environment).await?;
+    unlock_state(state.clone(), &environment, true).await?;
     // The lock timer may have fired while the unlock prompt was open.
     state.lock().await.set_timeout();
 
@@ -1305,7 +1330,7 @@ pub async fn find_ssh_private_key(
         state.set_timeout();
         state.last_environment().clone()
     };
-    unlock_state(state.clone(), &environment).await?;
+    unlock_state(state.clone(), &environment, true).await?;
     // The lock timer may have fired while the unlock prompt was open.
     state.lock().await.set_timeout();
 
@@ -1373,7 +1398,8 @@ pub async fn find_ssh_private_key(
 mod tests {
     use super::{
         is_pinentry_failure, no_prompt_gate, reprompt_decision,
-        reprompt_hash, PromptCancelled, RepromptDecision,
+        reprompt_hash, unlock_guard, PromptCancelled, RepromptDecision,
+        UNLOCK_PENDING,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
@@ -1397,6 +1423,15 @@ mod tests {
             })
             .context("failed to unlock database");
         assert!(!is_pinentry_failure(&wrong.unwrap_err()));
+    }
+
+    #[tokio::test]
+    async fn cli_unlock_fails_fast_while_a_prompt_is_open() {
+        let open = unlock_guard(true).await.unwrap();
+        let err = unlock_guard(false).await.unwrap_err();
+        assert_eq!(err.to_string(), UNLOCK_PENDING);
+        drop(open);
+        assert!(unlock_guard(false).await.is_ok());
     }
 
     #[test]

@@ -30,6 +30,14 @@ impl Sock {
         Ok(())
     }
 
+    /// Resolves once the client hangs up; anything it sends is discarded.
+    pub async fn closed(&mut self) {
+        use tokio::io::AsyncReadExt as _;
+        let Self(sock) = self;
+        let mut buf = [0_u8; 64];
+        while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {}
+    }
+
     pub async fn recv(
         &mut self,
     ) -> anyhow::Result<std::result::Result<rbw::protocol::Request, String>>
@@ -70,6 +78,19 @@ pub fn listen() -> anyhow::Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closed_resolves_when_the_client_hangs_up() {
+        let (agent, client) = tokio::net::UnixStream::pair().unwrap();
+        let mut sock = Sock::new(agent);
+        drop(client);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            sock.closed(),
+        )
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn parse_error_omits_request_contents() {

@@ -15,7 +15,8 @@ pub async fn getpin(
     let mut opts = tokio::process::Command::new(pinentry);
     opts.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped());
-    let mut args = vec!["--timeout".into(), "0".into()];
+    // no prompt may hold the agent forever, e.g. one opened for ssh
+    let mut args = vec!["--timeout".into(), "120".into()];
     if let Some(tty) = environment.tty() {
         args.extend(["--ttyname".into(), tty.into()]);
     }
@@ -43,6 +44,8 @@ pub async fn getpin(
     opts.envs(env_vars);
 
     let mut child = opts.spawn().map_err(|source| Error::Spawn { source })?;
+    // declared after child, so dropped first: the pid is not yet reaped
+    let mut term = TermOnDrop(child.id());
     // unwrap is safe because we specified stdin as piped in the command opts
     // above
     let mut stdin = child.stdin.take().unwrap();
@@ -97,8 +100,24 @@ pub async fn getpin(
         .wait()
         .await
         .map_err(|source| Error::PinentryWait { source })?;
+    term.0 = None;
 
     Ok(crate::locked::Password::new(buf))
+}
+
+// SIGTERM, not kill_on_drop's SIGKILL: pinentry-curses restores the tty on
+// SIGTERM. Fires when the prompt is dropped, e.g. its client went away.
+struct TermOnDrop(Option<u32>);
+
+impl Drop for TermOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
+            // SAFETY: kill has no memory effects; the pid is our unreaped child
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+    }
 }
 
 // Assuan percent-escapes; a raw newline would start a new command.

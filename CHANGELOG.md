@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## 🐛 Fixed
+
+* 🔐 Pressing Ctrl+C at an unlock prompt no longer leaves pinentry running.
+  The agent ends the prompt as soon as its client goes away. Before, the
+  terminal was left broken and every later `rbw unlock` hung forever.
+* ⏱️ A pinentry prompt now times out after 120 seconds instead of never.
+* 🚦 `rbw unlock` fails at once with "unlock is pending in another terminal"
+  while another terminal has the prompt open, instead of waiting for it. SSH
+  agent requests still wait.
+
 ## [1.19.0] - 2026-12-05
 
 After upgrading, run `rbw stop-agent`: a new `rbw` cannot talk to an older
