@@ -9,7 +9,9 @@
 # tests/vw/bwtool.py (independent of rbw, run only inside a helper container),
 # then drives the debug build of rbw under RBW_PROFILE=e2e with HOME, XDG_* and
 # TMPDIR in a temp dir. The real profile and agent are never touched.
-# DOCKER=podman works too.
+# DOCKER=podman works too. Needs curl and jq on the host.
+# E2E_CLIPBOARD=1 also checks `rbw code --clipboard`: it overwrites the real
+# clipboard (text is saved and restored, anything else is lost).
 
 set -euo pipefail
 
@@ -59,13 +61,16 @@ rbw() {
 }
 
 # python in the helper container, on the vaultwarden network
+# the password and totp seed go in the environment, never in argv
 py() {
-  "${DOCKER}" run --rm -i --network "${NAME}" --read-only --cap-drop=ALL \
+  E2E_PASSWORD="${PW}" E2E_TOTP_SEED="${TOTP_SEED}" \
+    "${DOCKER}" run --rm -i --network "${NAME}" --read-only --cap-drop=ALL \
+    -e E2E_PASSWORD -e E2E_TOTP_SEED \
     -v "${ROOT}/tests/vw:/w:ro" "${PY_IMAGE}" python -I "$@"
 }
 
 bw() {
-  py /w/bwtool.py "http://${NAME}" "${EMAIL}" "${PW}" "$@"
+  py /w/bwtool.py "http://${NAME}" "${EMAIL}" "$@"
 }
 
 prompts() {
@@ -96,7 +101,7 @@ db_file() {
 }
 
 start_server() {
-  local port
+  local port i
   "${DOCKER}" build -q -t "${PY_IMAGE}" - <"${ROOT}/tests/vw/Dockerfile.py" \
     >/dev/null
   "${DOCKER}" network create "${NAME}" >/dev/null
@@ -107,8 +112,18 @@ start_server() {
     "${VW_IMAGE}" >/dev/null
   port="$("${DOCKER}" port "${NAME}" 80/tcp | head -1)"
   url="http://127.0.0.1:${port##*:}"
-  until curl -sf "${url}/alive" >/dev/null; do sleep 0.5; done
-  py /w/register.py "http://${NAME}" "${EMAIL}" "${PW}" >/dev/null
+  for (( i = 0; i < 120; i += 1 )); do
+    if curl -sf "${url}/alive" >/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  if (( i == 120 )); then
+    err "vaultwarden did not come up in 60 s"
+    "${DOCKER}" logs "${NAME}" >&2
+    exit 1
+  fi
+  py /w/register.py "http://${NAME}" "${EMAIL}" >/dev/null
 }
 
 seed() {
@@ -133,12 +148,13 @@ EOF
 # current totp codes of the seed, one window either side
 totp_codes() {
   py -c 'import base64,hmac,struct,sys,time
-k = base64.b32decode(sys.argv[1])
+import os
+k = base64.b32decode(os.environ["E2E_TOTP_SEED"])
 for w in (-1, 0, 1):
     h = hmac.digest(k, struct.pack(">Q", int(time.time()) // 30 + w), "sha1")
     o = h[-1] & 15
     print("%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7fffffff) % 10**6))
-' "${TOTP_SEED}"
+'
 }
 
 check_list_search() {
@@ -150,13 +166,17 @@ check_list_search() {
     "$(rbw list --fields name,user | grep '^plain')"
   check "list --archived" "shelved" "$(rbw list --archived)"
   check "search matches notes" "plain" "$(rbw search zebra)"
-  check "search skips protected notes" "" "$(rbw search giraffe)"
-  check "search skips protected fields" "" "$(rbw search okapi)"
-  check "search hides archived" "" "$(rbw search walrus)"
+  # no output and a zero exit: the search ran and matched nothing
+  check "search skips protected notes" "rc=0" \
+    "$(rbw search giraffe; echo "rc=$?")"
+  check "search skips protected fields" "rc=0" \
+    "$(rbw search okapi; echo "rc=$?")"
+  check "search hides archived" "rc=0" "$(rbw search walrus; echo "rc=$?")"
   check "  without a prompt" 0 "$(prompts)"
 }
 
 check_get() {
+  local out rc=0
   echo "== get"
   check "get" "pw-plain" "$(rbw get plain)"
   check "  without a prompt" 0 "$(prompts)"
@@ -166,7 +186,9 @@ check_get() {
   check "  without a prompt" 1 "$(prompts)"
   check "another protected entry" "pw-guarded2" "$(rbw get guarded2)"
   check "  prompts for itself" 2 "$(prompts)"
-  check "get hides archived" 1 "$(rbw get shelved >/dev/null 2>&1; echo $?)"
+  out="$(rbw get shelved 2>&1 >/dev/null)" || rc=$?
+  [[ "${out}" == *"couldn't find entry for 'shelved'"* ]] && out='not found'
+  check "get hides archived" "1 not found" "${rc} ${out}"
   check "get --archived" "pw-shelved" "$(rbw get --archived shelved)"
 }
 
@@ -176,6 +198,10 @@ check_code() {
   codes="$(totp_codes)"
   code="$(rbw code plain)" || true
   check "code" 1 "$(grep -cx "${code}" <<<"${codes}")"
+  if [[ "${E2E_CLIPBOARD:-}" != 1 ]]; then
+    echo "skip: clipboard (set E2E_CLIPBOARD=1)"
+    return
+  fi
   if ! command -v pbpaste >/dev/null; then
     echo "skip code --clipboard (no pbpaste)"
     return

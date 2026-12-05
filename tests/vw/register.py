@@ -5,7 +5,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 
-url, email, password = sys.argv[1], sys.argv[2], sys.argv[3]
+url, email = sys.argv[1], sys.argv[2]
+password = os.environ["E2E_PASSWORD"]
 ITER = 600000
 b64 = lambda b: base64.b64encode(b).decode()
 

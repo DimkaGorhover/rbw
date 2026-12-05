@@ -1,16 +1,19 @@
 """Independent Bitwarden client for seeding and checking a local Vaultwarden.
 
-  bwtool.py URL EMAIL PASSWORD mkitem   create a login from a JSON spec on stdin:
+  bwtool.py URL EMAIL mkitem   create a login from a JSON spec on stdin:
       {"name", "username", "password", "notes", "totp", "uri",
        "fields": {name: value}, "favorite", "reprompt", "archived"}
-  bwtool.py URL EMAIL PASSWORD dump     decrypt the whole vault
+  bwtool.py URL EMAIL dump     decrypt the whole vault
+
+The account password comes from $E2E_PASSWORD, never argv.
 """
-import base64, hashlib, hmac, json, os, sys, urllib.parse, urllib.request, uuid
+import base64, hashlib, hmac, json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
 from cryptography.hazmat.primitives import hashes, padding as sympad
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 
-url, email, password, cmd = sys.argv[1:5]
+url, email, cmd = sys.argv[1:4]
+password = os.environ["E2E_PASSWORD"]
 b64, unb64 = (lambda b: base64.b64encode(b).decode()), base64.b64decode
 
 def req(method, path, body=None, token=None, form=False):
