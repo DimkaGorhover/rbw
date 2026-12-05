@@ -80,6 +80,12 @@ opens. Before, a single bad key made `rbw unlock` fail for everything.
   to write to. Before, the copy reported success and the clipboard stayed
   unchanged, so scripts carried on as if the value had been copied.
 
+## 🔧 Changed
+
+* 🧱 `rbw add` and `rbw generate` now share one code path, and the
+  `user@name` text in error messages is built in one place. No behaviour
+  change.
+
 ## [1.17.2] - 2026-12-05
 
 ## 🔒 Security

@@ -1300,11 +1300,7 @@ pub fn get(
 
     let db = load_db()?;
 
-    let desc = format!(
-        "{}{}",
-        user.map_or_else(String::new, |s| format!("{s}@")),
-        needle
-    );
+    let desc = entry_desc(&needle, user);
 
     let (_, decrypted) =
         find_entry(&db, needle, user, folder, ignore_case, archived)
@@ -1440,11 +1436,7 @@ pub fn code(
 
     let db = load_db()?;
 
-    let desc = format!(
-        "{}{}",
-        user.map_or_else(String::new, |s| format!("{s}@")),
-        needle
-    );
+    let desc = entry_desc(&needle, user);
 
     let (_, decrypted) =
         find_entry(&db, needle, user, folder, ignore_case, false)
@@ -1497,11 +1489,22 @@ fn folder_id(
     Ok(res?)
 }
 
-pub fn add(
+fn entry_desc(needle: &Needle, user: Option<&str>) -> String {
+    format!(
+        "{}{}",
+        user.map_or_else(String::new, |s| format!("{s}@")),
+        needle
+    )
+}
+
+// `secrets` runs after the name and username are encrypted and returns the
+// already encrypted (password, notes)
+fn add_login(
     name: &str,
     username: Option<&str>,
     uris: &[(String, Option<rbw::api::UriMatchType>)],
     folder: Option<&str>,
+    secrets: impl FnOnce() -> anyhow::Result<(Option<String>, Option<String>)>,
 ) -> anyhow::Result<()> {
     unlock()?;
 
@@ -1513,15 +1516,7 @@ pub fn add(
         .map(|username| crate::actions::encrypt(username, None))
         .transpose()?;
 
-    let contents = rbw::edit::edit("", HELP_PW, false)?;
-
-    let (password, notes) = parse_editor(&contents, HELP_PW);
-    let password = password
-        .map(|password| crate::actions::encrypt(&password, None))
-        .transpose()?;
-    let notes = notes
-        .map(|notes| crate::actions::encrypt(&notes, None))
-        .transpose()?;
+    let (password, notes) = secrets()?;
     let uris: Vec<_> = uris
         .iter()
         .map(|uri| {
@@ -1556,6 +1551,26 @@ pub fn add(
     Ok(())
 }
 
+pub fn add(
+    name: &str,
+    username: Option<&str>,
+    uris: &[(String, Option<rbw::api::UriMatchType>)],
+    folder: Option<&str>,
+) -> anyhow::Result<()> {
+    add_login(name, username, uris, folder, || {
+        let contents = rbw::edit::edit("", HELP_PW, false)?;
+
+        let (password, notes) = parse_editor(&contents, HELP_PW);
+        let password = password
+            .map(|password| crate::actions::encrypt(&password, None))
+            .transpose()?;
+        let notes = notes
+            .map(|notes| crate::actions::encrypt(&notes, None))
+            .transpose()?;
+        Ok((password, notes))
+    })
+}
+
 pub fn generate(
     name: Option<&str>,
     username: Option<&str>,
@@ -1568,45 +1583,9 @@ pub fn generate(
     println!("{password}");
 
     if let Some(name) = name {
-        unlock()?;
-
-        let mut db = load_db()?;
-
-        let name = crate::actions::encrypt(name, None)?;
-        let username = username
-            .map(|username| crate::actions::encrypt(username, None))
-            .transpose()?;
-        let password = crate::actions::encrypt(&password, None)?;
-        let uris: Vec<_> = uris
-            .iter()
-            .map(|uri| {
-                Ok(rbw::db::Uri {
-                    uri: crate::actions::encrypt(&uri.0, None)?,
-                    match_type: uri.1,
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
-
-        let folder_id = folder.map(|f| folder_id(&mut db, f)).transpose()?;
-
-        let (access_token, refresh_token) = api_tokens(&db);
-        let (tokens, res) = rbw::actions::add(
-            access_token,
-            refresh_token,
-            &name,
-            &rbw::db::EntryData::Login {
-                username,
-                password: Some(password),
-                uris,
-                totp: None,
-            },
-            None,
-            folder_id.as_deref(),
-        );
-        store_tokens(&mut db, tokens)?;
-        res?;
-
-        crate::actions::sync()?;
+        add_login(name, username, uris, folder, || {
+            Ok((Some(crate::actions::encrypt(&password, None)?), None))
+        })?;
     }
 
     Ok(())
@@ -1622,11 +1601,7 @@ pub fn edit(
 
     let mut db = load_db()?;
 
-    let desc = format!(
-        "{}{}",
-        username.map_or_else(String::new, |s| format!("{s}@")),
-        name
-    );
+    let desc = entry_desc(&name, username);
 
     let entry = find_entry_undecrypted(
         &db,
@@ -1769,11 +1744,7 @@ pub fn remove(
 
     let mut db = load_db()?;
 
-    let desc = format!(
-        "{}{}",
-        username.map_or_else(String::new, |s| format!("{s}@")),
-        name
-    );
+    let desc = entry_desc(&name, username);
 
     let entry = find_entry_undecrypted(
         &db,
@@ -1807,11 +1778,7 @@ pub fn history(
 
     let db = load_db()?;
 
-    let desc = format!(
-        "{}{}",
-        username.map_or_else(String::new, |s| format!("{s}@")),
-        name
-    );
+    let desc = entry_desc(&name, username);
 
     let (_, decrypted) =
         find_entry(&db, name, username, folder, ignore_case, false)
