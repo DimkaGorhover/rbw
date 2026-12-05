@@ -35,6 +35,9 @@ opens. Before, a single bad key made `rbw unlock` fail for everything.
 * 🗝️ The SSH agent no longer shuts down for good when accepting a single
   connection fails (for example when the system runs out of file
   descriptors). It logs a warning, waits briefly and keeps listening.
+* ⏱️ An SSH request that unlocks the agent now restarts the lock timer. Before,
+  the timer could fire while the unlock prompt was open, so the agent locked
+  again right after the SSH client got its keys.
 
 ## [1.17.2] - 2026-12-05
 

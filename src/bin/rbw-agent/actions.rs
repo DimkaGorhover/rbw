@@ -895,6 +895,8 @@ pub async fn get_ssh_public_keys(
         state.last_environment().clone()
     };
     unlock_state(state.clone(), &environment).await?;
+    // The lock timer may have fired while the unlock prompt was open.
+    state.lock().await.set_timeout();
 
     let db = load_db()?;
     let mut pubkeys = Vec::new();
@@ -938,6 +940,8 @@ pub async fn find_ssh_private_key(
         state.last_environment().clone()
     };
     unlock_state(state.clone(), &environment).await?;
+    // The lock timer may have fired while the unlock prompt was open.
+    state.lock().await.set_timeout();
 
     let request_bytes = request_public_key.to_bytes();
 
