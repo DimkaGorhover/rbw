@@ -92,7 +92,6 @@ impl Reprompt {
     }
 
     // for background reads (e.g. a live TOTP code): never restarts the grace
-    #[allow(dead_code)] // used by Task 3/4
     pub fn live(&self, hash: &[u8; 32], now: Instant) -> bool {
         self.entries
             .get(hash)

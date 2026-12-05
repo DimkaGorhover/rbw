@@ -192,6 +192,10 @@ pub enum Action {
         entry_key: Option<String>,
         org_id: Option<String>,
     },
+    // many cipherstrings in one round trip; each item fails on its own
+    DecryptMany {
+        items: Vec<DecryptItem>,
+    },
     Encrypt {
         plaintext: String,
         entry_key: Option<String>,
@@ -204,12 +208,69 @@ pub enum Action {
     Version,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct DecryptItem {
+    pub cipherstring: String,
+    pub entry_key: Option<String>,
+    pub org_id: Option<String>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 #[serde(tag = "type")]
 pub enum Response {
     Ack,
-    Error { error: String },
-    Decrypt { plaintext: String },
-    Encrypt { cipherstring: String },
-    Version { version: u32 },
+    Error {
+        error: String,
+    },
+    Decrypt {
+        plaintext: String,
+    },
+    DecryptMany {
+        plaintexts: Vec<Result<String, String>>,
+    },
+    Encrypt {
+        cipherstring: String,
+    },
+    Version {
+        version: u32,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decrypt_many_roundtrip() {
+        let action = Action::DecryptMany {
+            items: vec![DecryptItem {
+                cipherstring: "2.a|b|c".to_string(),
+                entry_key: Some("key".to_string()),
+                org_id: None,
+            }],
+        };
+        let json = serde_json::to_string(&action).unwrap();
+        let Action::DecryptMany { items } =
+            serde_json::from_str(&json).unwrap()
+        else {
+            panic!("wrong action: {json}");
+        };
+        assert_eq!(items[0].cipherstring, "2.a|b|c");
+        assert_eq!(items[0].entry_key.as_deref(), Some("key"));
+        assert_eq!(items[0].org_id, None);
+
+        let res = Response::DecryptMany {
+            plaintexts: vec![Ok("plain".to_string()), Err("bad".to_string())],
+        };
+        let json = serde_json::to_string(&res).unwrap();
+        let Response::DecryptMany { plaintexts } =
+            serde_json::from_str(&json).unwrap()
+        else {
+            panic!("wrong response: {json}");
+        };
+        assert_eq!(
+            plaintexts,
+            [Ok("plain".to_string()), Err("bad".to_string())]
+        );
+    }
 }

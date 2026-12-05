@@ -111,6 +111,31 @@ pub fn decrypt(
     }
 }
 
+// one round trip; an item the agent can't decrypt is an `Err` of its own
+pub fn decrypt_many(
+    items: Vec<rbw::protocol::DecryptItem>,
+) -> anyhow::Result<Vec<Result<String, String>>> {
+    let len = items.len();
+    let mut sock = connect()?;
+    sock.send(&rbw::protocol::Request::new(
+        get_environment(),
+        rbw::protocol::Action::DecryptMany { items },
+    ))?;
+
+    let res = sock.recv()?;
+    match res {
+        rbw::protocol::Response::DecryptMany { plaintexts }
+            if plaintexts.len() == len =>
+        {
+            Ok(plaintexts)
+        }
+        rbw::protocol::Response::Error { error } => {
+            Err(anyhow::anyhow!("failed to decrypt: {error}"))
+        }
+        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+    }
+}
+
 pub fn encrypt(
     plaintext: &str,
     org_id: Option<&str>,

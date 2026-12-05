@@ -642,6 +642,38 @@ fn reprompt_decision(
     }
 }
 
+// the master password prompt of a reprompt was cancelled, or pinentry failed
+#[derive(Debug)]
+struct PromptCancelled;
+
+impl std::fmt::Display for PromptCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("master password prompt cancelled")
+    }
+}
+
+impl std::error::Error for PromptCancelled {}
+
+// only `rbw::pinentry::getpin` returns these
+fn is_pinentry_failure(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<rbw::error::Error>(),
+        Some(
+            rbw::error::Error::PinentryCancelled
+                | rbw::error::Error::PinentryErrorMessage { .. }
+                | rbw::error::Error::PinentryReadOutput { .. }
+                | rbw::error::Error::PinentryWait { .. }
+                | rbw::error::Error::FailedToParsePinentry { .. }
+                | rbw::error::Error::Spawn { .. }
+                | rbw::error::Error::WriteStdin { .. }
+        )
+    )
+}
+
+fn reprompt_hash(cipherstring: &str) -> [u8; 32] {
+    sha2::Sha256::digest(cipherstring).into()
+}
+
 async fn decrypt_cipher(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
@@ -649,9 +681,7 @@ async fn decrypt_cipher(
     entry_key: Option<&str>,
     org_id: Option<&str>,
 ) -> anyhow::Result<String> {
-    let mut sha256 = sha2::Sha256::new();
-    sha256.update(cipherstring);
-    let master_password_reprompt: [u8; 32] = sha256.finalize().into();
+    let master_password_reprompt = reprompt_hash(cipherstring);
     let decision = {
         let state = state.lock().await;
         reprompt_decision(
@@ -730,7 +760,14 @@ async fn decrypt_cipher(
             "Accessing this entry requires the master password",
             environment,
         )
-        .await;
+        .await
+        .map_err(|e| {
+            if is_pinentry_failure(&e) {
+                e.context(PromptCancelled)
+            } else {
+                e
+            }
+        });
         if fallback {
             let mut state = state.lock().await;
             if res.is_err() {
@@ -792,6 +829,62 @@ pub async fn decrypt(
     respond_decrypt(sock, plaintext).await?;
 
     Ok(())
+}
+
+// a cancelled prompt stops the batch from opening another one: the rest of
+// the items that would prompt fail instead
+pub async fn decrypt_many(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    items: &[rbw::protocol::DecryptItem],
+) -> anyhow::Result<()> {
+    if state.lock().await.needs_unlock() {
+        return Err(anyhow::anyhow!(
+            "failed to find decryption keys in in-memory state"
+        ));
+    }
+
+    let mut cancelled = false;
+    let mut plaintexts = Vec::with_capacity(items.len());
+    for item in items {
+        if cancelled && would_prompt(&state, &item.cipherstring).await {
+            plaintexts.push(Err("master password required".to_string()));
+            continue;
+        }
+        let res = decrypt_cipher(
+            state.clone(),
+            environment,
+            &item.cipherstring,
+            item.entry_key.as_deref(),
+            item.org_id.as_deref(),
+        )
+        .await;
+        plaintexts.push(res.map_err(|e| {
+            cancelled |= e.downcast_ref::<PromptCancelled>().is_some();
+            format!("{e:#}")
+        }));
+    }
+    sock.send(&rbw::protocol::Response::DecryptMany { plaintexts })
+        .await?;
+
+    Ok(())
+}
+
+// whether `decrypt_cipher` would open a prompt; never restarts a grace
+async fn would_prompt(
+    state: &std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    cipherstring: &str,
+) -> bool {
+    let state = state.lock().await;
+    if state.master_password_reprompt_initialized() {
+        !state
+            .reprompt
+            .live(&reprompt_hash(cipherstring), std::time::Instant::now())
+    } else {
+        // the sync and fail-closed fallback paths prompt for everything
+        !state.reprompt_fallback_ok
+    }
 }
 
 // entries can have their own encryption key, which is itself encrypted with
@@ -1156,8 +1249,33 @@ pub async fn find_ssh_private_key(
 
 #[cfg(test)]
 mod tests {
-    use super::{reprompt_decision, RepromptDecision};
+    use super::{
+        is_pinentry_failure, reprompt_decision, PromptCancelled,
+        RepromptDecision,
+    };
+    use anyhow::Context as _;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn test_only_pinentry_failure_is_cancel() {
+        // as prompt_master_password wraps them
+        let cancel: anyhow::Result<()> =
+            Err(rbw::error::Error::PinentryCancelled)
+                .context("failed to read password from pinentry");
+        let cancel = cancel.unwrap_err();
+        assert!(is_pinentry_failure(&cancel));
+        assert!(cancel
+            .context(PromptCancelled)
+            .downcast_ref::<PromptCancelled>()
+            .is_some());
+
+        let wrong: anyhow::Result<()> =
+            Err(rbw::error::Error::IncorrectPassword {
+                message: String::new(),
+            })
+            .context("failed to unlock database");
+        assert!(!is_pinentry_failure(&wrong.unwrap_err()));
+    }
 
     #[test]
     fn reprompt_decision_fails_fast_when_locked() {
