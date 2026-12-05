@@ -5,6 +5,7 @@ mod agent;
 mod daemon;
 mod debugger;
 mod notifications;
+mod reprompt;
 mod sock;
 mod ssh_agent;
 mod state;
@@ -39,7 +40,7 @@ async fn tokio_main(
             sync_timeout,
             sync_timeout_duration,
             notifications_handler,
-            master_password_reprompt: std::collections::HashSet::new(),
+            reprompt: crate::reprompt::Reprompt::default(),
             master_password_reprompt_initialized: false,
             reprompt_sync_failed_at: None,
             reprompt_fallback_ok: false,

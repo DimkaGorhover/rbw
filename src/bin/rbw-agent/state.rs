@@ -1,5 +1,3 @@
-use sha2::Digest as _;
-
 pub struct State {
     pub priv_key: Option<rbw::locked::Keys>,
     pub org_keys:
@@ -9,7 +7,7 @@ pub struct State {
     pub sync_timeout: crate::timeout::Timeout,
     pub sync_timeout_duration: std::time::Duration,
     pub notifications_handler: crate::notifications::Handler,
-    pub master_password_reprompt: std::collections::HashSet<[u8; 32]>,
+    pub reprompt: crate::reprompt::Reprompt,
     pub master_password_reprompt_initialized: bool,
     // when a sync to fill the reprompt set last failed, so decrypts back off
     // instead of each waiting on an unreachable server
@@ -53,6 +51,7 @@ impl State {
         self.priv_key = None;
         self.org_keys = None;
         self.reprompt_fallback_ok = false;
+        self.reprompt.clear_grace();
         self.timeout.clear();
     }
 
@@ -85,59 +84,13 @@ impl State {
     // unlock asks for the master password (fail closed).
     // if the agent gets a request for any of those cipherstrings that it saw
     // marked as master password reprompt during the most recent sync, it
-    // forces a reprompt.
+    // forces a reprompt, unless that entry was authorised within the last
+    // `crate::reprompt::GRACE`.
     pub fn set_master_password_reprompt(
         &mut self,
         entries: &[rbw::db::Entry],
     ) {
-        self.master_password_reprompt.clear();
-
-        let mut hasher = sha2::Sha256::new();
-        let mut insert = |s: Option<&str>| {
-            if let Some(s) = s {
-                if !s.is_empty() {
-                    hasher.update(s);
-                    self.master_password_reprompt
-                        .insert(hasher.finalize_reset().into());
-                }
-            }
-        };
-
-        for entry in entries {
-            if !entry.master_password_reprompt() {
-                continue;
-            }
-
-            match &entry.data {
-                rbw::db::EntryData::Login { password, totp, .. } => {
-                    insert(password.as_deref());
-                    insert(totp.as_deref());
-                }
-                rbw::db::EntryData::Card { number, code, .. } => {
-                    insert(number.as_deref());
-                    insert(code.as_deref());
-                }
-                rbw::db::EntryData::Identity {
-                    ssn,
-                    passport_number,
-                    ..
-                } => {
-                    insert(ssn.as_deref());
-                    insert(passport_number.as_deref());
-                }
-                rbw::db::EntryData::SecureNote => {}
-                rbw::db::EntryData::SshKey { private_key, .. } => {
-                    insert(private_key.as_deref());
-                }
-            }
-
-            for field in &entry.fields {
-                if field.ty == Some(rbw::api::FieldType::Hidden) {
-                    insert(field.value.as_deref());
-                }
-            }
-        }
-
+        self.reprompt.fill(entries);
         self.master_password_reprompt_initialized = true;
     }
 

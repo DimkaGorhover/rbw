@@ -670,11 +670,10 @@ async fn decrypt_cipher(
             ));
         }
         RepromptDecision::UseSet => (
-            state
-                .lock()
-                .await
-                .master_password_reprompt
-                .contains(&master_password_reprompt),
+            state.lock().await.reprompt.needs_prompt(
+                &master_password_reprompt,
+                std::time::Instant::now(),
+            ),
             false,
         ),
         RepromptDecision::NoPrompt => (false, false),
@@ -695,9 +694,10 @@ async fn decrypt_cipher(
             // out (e.g. slow notification subscribe, or a concurrent sync)
             if state.master_password_reprompt_initialized() {
                 (
-                    state
-                        .master_password_reprompt
-                        .contains(&master_password_reprompt),
+                    state.reprompt.needs_prompt(
+                        &master_password_reprompt,
+                        std::time::Instant::now(),
+                    ),
                     false,
                 )
             } else {
@@ -742,6 +742,15 @@ async fn decrypt_cipher(
                 // ignored once a sync fills the set. not if the agent
                 // locked meanwhile, or the flag would outlive that unlock.
                 state.reprompt_fallback_ok = true;
+            }
+        } else if res.is_ok() {
+            let mut state = state.lock().await;
+            // not if the agent locked meanwhile: the grace is per unlock
+            if !state.needs_unlock() {
+                state.reprompt.granted(
+                    &master_password_reprompt,
+                    std::time::Instant::now(),
+                );
             }
         }
         res?;
