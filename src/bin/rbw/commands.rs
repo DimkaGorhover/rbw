@@ -878,7 +878,7 @@ fn val_display_or_store(clipboard: bool, password: &str) -> bool {
         match clipboard_store(password) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", strip_unprintable(&e.to_string()));
                 false
             }
         }
@@ -908,7 +908,7 @@ fn is_unprintable(c: char) -> bool {
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn strip_unprintable(s: &str) -> String {
+pub fn strip_unprintable(s: &str) -> String {
     s.chars()
         .map(|c| if is_unprintable(c) { '\u{fffd}' } else { c })
         .collect()

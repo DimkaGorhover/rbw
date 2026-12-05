@@ -559,7 +559,7 @@ fn main() {
     .with_context(|| format!("rbw {subcommand_name}"));
 
     if let Err(e) = res {
-        eprintln!("{e:#}");
+        eprintln!("{}", commands::strip_unprintable(&format!("{e:#}")));
         std::process::exit(1);
     }
 }

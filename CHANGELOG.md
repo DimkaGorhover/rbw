@@ -12,6 +12,9 @@
 * 🔏 Pinentry prompts no longer let a newline in an entry name or error text
   add extra pinentry commands. Before, a name with a line break could change
   the dialog that asks for your master password.
+* 🧹 Error messages no longer print terminal control characters from vault
+  data. Before, an error that echoed an entry name or field could carry escape
+  sequences or bidi overrides that change what your terminal shows.
 
 ## 🐛 Fixed
 
