@@ -1459,9 +1459,10 @@ pub fn code(
                         "entry does not contain a totp secret"
                     ));
                 };
-                if let Err(e) =
-                    crate::actions::copy_totp(entry_item(&entry, encrypted))
-                {
+                if let Err(e) = crate::actions::copy_totp(
+                    entry_item(&entry, encrypted),
+                    true,
+                ) {
                     eprintln!("{}", strip_unprintable(&e.to_string()));
                     return Err(anyhow::anyhow!(
                         "couldn't copy the totp code"
@@ -2295,7 +2296,8 @@ fn decrypt_entries<'a, T>(
         layout.push((entry, parts));
     }
     // decrypt_many checks one plaintext came back per item
-    let mut plaintexts = crate::actions::decrypt_many(batch)?.into_iter();
+    let mut plaintexts =
+        crate::actions::decrypt_many(batch, true)?.into_iter();
     layout
         .into_iter()
         .filter_map(|(entry, parts)| {

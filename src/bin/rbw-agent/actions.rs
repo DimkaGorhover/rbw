@@ -848,6 +848,7 @@ pub async fn decrypt_many(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
     items: &[rbw::protocol::DecryptItem],
+    prompt: bool,
 ) -> anyhow::Result<()> {
     if state.lock().await.needs_unlock() {
         return Err(anyhow::anyhow!(
@@ -858,16 +859,11 @@ pub async fn decrypt_many(
     let mut cancelled = false;
     let mut plaintexts = Vec::with_capacity(items.len());
     for item in items {
-        if cancelled && would_prompt(&state, &item.cipherstring).await {
-            plaintexts.push(Err("master password required".to_string()));
-            continue;
-        }
-        let res = decrypt_cipher(
+        let res = decrypt_item(
             state.clone(),
             environment,
-            &item.cipherstring,
-            item.entry_key.as_deref(),
-            item.org_id.as_deref(),
+            item,
+            prompt && !cancelled,
         )
         .await;
         plaintexts.push(res.map(|p| p.to_string()).map_err(|e| {
@@ -881,20 +877,22 @@ pub async fn decrypt_many(
     Ok(())
 }
 
-// whether `decrypt_cipher` would open a prompt; never restarts a grace
+// whether `decrypt_cipher` would open a prompt; never restarts a grace.
+// a locked agent doesn't prompt here: `decrypt_cipher` fails as locked
 async fn would_prompt(
     state: &std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     cipherstring: &str,
 ) -> bool {
     let state = state.lock().await;
-    if state.master_password_reprompt_initialized() {
-        !state
-            .reprompt
-            .live(&reprompt_hash(cipherstring), std::time::Instant::now())
-    } else {
-        // the sync and fail-closed fallback paths prompt for everything
-        !state.reprompt_fallback_ok
-    }
+    !state.needs_unlock()
+        && no_prompt_gate(
+            &state.reprompt,
+            state.master_password_reprompt_initialized(),
+            state.reprompt_fallback_ok,
+            &reprompt_hash(cipherstring),
+            std::time::Instant::now(),
+        )
+        .is_err()
 }
 
 pub async fn copy_decrypted(
@@ -902,9 +900,11 @@ pub async fn copy_decrypted(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
     item: &rbw::protocol::DecryptItem,
+    prompt: bool,
 ) -> anyhow::Result<()> {
     check_clipboard(&state).await?;
-    let plaintext = decrypt_item(state.clone(), environment, item).await?;
+    let plaintext =
+        decrypt_item(state.clone(), environment, item, prompt).await?;
     clipboard_store(sock, state, &plaintext).await
 }
 
@@ -916,7 +916,7 @@ pub async fn totp(
     prompt: bool,
 ) -> anyhow::Result<()> {
     let secret = if prompt {
-        decrypt_item(state, environment, item).await?
+        decrypt_item(state, environment, item, true).await?
     } else {
         let state = state.lock().await;
         if state.needs_unlock() {
@@ -924,7 +924,7 @@ pub async fn totp(
                 "failed to find decryption keys in in-memory state"
             ));
         }
-        totp_gate(
+        no_prompt_gate(
             &state.reprompt,
             state.master_password_reprompt_initialized(),
             state.reprompt_fallback_ok,
@@ -951,9 +951,11 @@ pub async fn copy_totp(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
     item: &rbw::protocol::DecryptItem,
+    prompt: bool,
 ) -> anyhow::Result<()> {
     check_clipboard(&state).await?;
-    let secret = decrypt_item(state.clone(), environment, item).await?;
+    let secret =
+        decrypt_item(state.clone(), environment, item, prompt).await?;
     let code = zeroize::Zeroizing::new(totp_now(&secret)?.0);
     clipboard_store(sock, state, &code).await
 }
@@ -976,11 +978,16 @@ async fn check_clipboard(
     Err(anyhow::anyhow!("clipboard not supported"))
 }
 
+// prompt: false never opens pinentry: an item that would prompt fails
 async fn decrypt_item(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
     item: &rbw::protocol::DecryptItem,
+    prompt: bool,
 ) -> anyhow::Result<zeroize::Zeroizing<String>> {
+    if !prompt && would_prompt(&state, &item.cipherstring).await {
+        return Err(anyhow::anyhow!(MASTER_PASSWORD_REQUIRED));
+    }
     decrypt_cipher(
         state,
         environment,
@@ -998,8 +1005,11 @@ fn totp_now(secret: &str) -> anyhow::Result<(String, u64)> {
     rbw::totp::generate_at(secret, now)
 }
 
-// whether a TOTP code may be made without a prompt; only reads the grace
-fn totp_gate(
+const MASTER_PASSWORD_REQUIRED: &str = "master password required";
+
+// whether an item may be decrypted without a prompt; only reads the grace,
+// and fails closed until the reprompt set is filled
+fn no_prompt_gate(
     reprompt: &crate::reprompt::Reprompt,
     initialized: bool,
     fallback_ok: bool,
@@ -1014,7 +1024,7 @@ fn totp_gate(
     if ok {
         Ok(())
     } else {
-        Err("master password required")
+        Err(MASTER_PASSWORD_REQUIRED)
     }
 }
 
@@ -1381,8 +1391,8 @@ pub async fn find_ssh_private_key(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_pinentry_failure, reprompt_decision, reprompt_hash, totp_gate,
-        PromptCancelled, RepromptDecision,
+        is_pinentry_failure, no_prompt_gate, reprompt_decision,
+        reprompt_hash, PromptCancelled, RepromptDecision,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
@@ -1505,22 +1515,22 @@ mod tests {
     }
 
     #[test]
-    fn test_totp_without_prompt_fails_after_grace() {
+    fn test_no_prompt_gate_fails_closed() {
         let mut r = reprompt();
         let protected = reprompt_hash("a-totp");
         let t = Instant::now();
         // unprotected
         assert_eq!(
-            totp_gate(&r, true, false, &reprompt_hash("b-totp"), t),
+            no_prompt_gate(&r, true, false, &reprompt_hash("b-totp"), t),
             Ok(())
         );
         assert_eq!(
-            totp_gate(&r, true, false, &protected, t),
+            no_prompt_gate(&r, true, false, &protected, t),
             Err("master password required")
         );
         r.granted(&protected, t);
         assert_eq!(
-            totp_gate(
+            no_prompt_gate(
                 &r,
                 true,
                 false,
@@ -1530,7 +1540,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            totp_gate(
+            no_prompt_gate(
                 &r,
                 true,
                 false,
@@ -1541,10 +1551,10 @@ mod tests {
         );
         // set not filled yet: only the fallback prompt lets it through
         assert_eq!(
-            totp_gate(&r, false, false, &protected, t),
+            no_prompt_gate(&r, false, false, &protected, t),
             Err("master password required")
         );
-        assert_eq!(totp_gate(&r, false, true, &protected, t), Ok(()));
+        assert_eq!(no_prompt_gate(&r, false, true, &protected, t), Ok(()));
     }
 
     #[test]
@@ -1556,7 +1566,7 @@ mod tests {
         // the no-prompt path only reads the grace (`&Reprompt`, and
         // `decrypt_with_keys` takes `&State`), so it can't restart it
         assert_eq!(
-            totp_gate(
+            no_prompt_gate(
                 &r,
                 true,
                 false,

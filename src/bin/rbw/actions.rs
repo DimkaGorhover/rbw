@@ -114,14 +114,17 @@ pub fn decrypt(
 }
 
 // one round trip; an item the agent can't decrypt is an `Err` of its own
+// prompt: false never prompts: an item that needs the master password is
+// an `Err` of "master password required"
 pub fn decrypt_many(
     items: Vec<rbw::protocol::DecryptItem>,
+    prompt: bool,
 ) -> anyhow::Result<Vec<Result<String, String>>> {
     let len = items.len();
     let mut sock = connect()?;
     sock.send(&rbw::protocol::Request::new(
         get_environment(),
-        rbw::protocol::Action::DecryptMany { items },
+        rbw::protocol::Action::DecryptMany { items, prompt },
     ))?;
 
     decrypt_many_response(sock.recv()?, len)
@@ -191,8 +194,9 @@ pub fn clipboard_store(text: &str) -> anyhow::Result<()> {
 #[allow(dead_code)] // used by Task 10
 pub fn copy_decrypted(
     item: rbw::protocol::DecryptItem,
+    prompt: bool,
 ) -> anyhow::Result<()> {
-    simple_action(rbw::protocol::Action::CopyDecrypted { item })
+    simple_action(rbw::protocol::Action::CopyDecrypted { item, prompt })
 }
 
 // the code and how many seconds it stays valid. prompt: false never prompts
@@ -220,8 +224,11 @@ pub fn totp(
     }
 }
 
-pub fn copy_totp(item: rbw::protocol::DecryptItem) -> anyhow::Result<()> {
-    simple_action(rbw::protocol::Action::CopyTotp { item })
+pub fn copy_totp(
+    item: rbw::protocol::DecryptItem,
+    prompt: bool,
+) -> anyhow::Result<()> {
+    simple_action(rbw::protocol::Action::CopyTotp { item, prompt })
 }
 
 pub fn version() -> anyhow::Result<u32> {

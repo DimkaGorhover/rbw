@@ -193,8 +193,11 @@ pub enum Action {
         org_id: Option<String>,
     },
     // many cipherstrings in one round trip; each item fails on its own
+    // prompt: false never opens pinentry: an item that needs the master
+    // password fails with "master password required"
     DecryptMany {
         items: Vec<DecryptItem>,
+        prompt: bool,
     },
     Encrypt {
         plaintext: String,
@@ -207,6 +210,7 @@ pub enum Action {
     // the agent copies the plaintext itself, so it never reaches the client
     CopyDecrypted {
         item: DecryptItem,
+        prompt: bool,
     },
     // prompt: false never prompts and doesn't reset the lock timer (for a
     // live refresh); it fails unless no prompt is needed
@@ -216,6 +220,7 @@ pub enum Action {
     },
     CopyTotp {
         item: DecryptItem,
+        prompt: bool,
     },
     Quit,
     Version,
@@ -281,9 +286,10 @@ mod tests {
                 entry_key: Some("key".to_string()),
                 org_id: None,
             }],
+            prompt: false,
         };
         let json = serde_json::to_string(&action).unwrap();
-        let Action::DecryptMany { items } =
+        let Action::DecryptMany { items, prompt } =
             serde_json::from_str(&json).unwrap()
         else {
             panic!("wrong action: {json}");
@@ -291,6 +297,7 @@ mod tests {
         assert_eq!(items[0].cipherstring, "2.a|b|c");
         assert_eq!(items[0].entry_key.as_deref(), Some("key"));
         assert_eq!(items[0].org_id, None);
+        assert!(!prompt);
 
         let res = Response::DecryptMany {
             plaintexts: vec![Ok("plain".to_string()), Err("bad".to_string())],
@@ -317,16 +324,19 @@ mod tests {
 
     #[test]
     fn test_copy_and_totp_roundtrip() {
-        let json =
-            serde_json::to_string(&Action::CopyDecrypted { item: item() })
-                .unwrap();
-        let Action::CopyDecrypted { item: got } =
+        let json = serde_json::to_string(&Action::CopyDecrypted {
+            item: item(),
+            prompt: true,
+        })
+        .unwrap();
+        let Action::CopyDecrypted { item: got, prompt } =
             serde_json::from_str(&json).unwrap()
         else {
             panic!("wrong action: {json}");
         };
         assert_eq!(got.cipherstring, "2.a|b|c");
         assert_eq!(got.org_id.as_deref(), Some("org"));
+        assert!(prompt);
 
         let json = serde_json::to_string(&Action::Totp {
             item: item(),
@@ -341,14 +351,18 @@ mod tests {
         assert_eq!(got.cipherstring, "2.a|b|c");
         assert!(!prompt);
 
-        let json = serde_json::to_string(&Action::CopyTotp { item: item() })
-            .unwrap();
-        let Action::CopyTotp { item: got } =
+        let json = serde_json::to_string(&Action::CopyTotp {
+            item: item(),
+            prompt: false,
+        })
+        .unwrap();
+        let Action::CopyTotp { item: got, prompt } =
             serde_json::from_str(&json).unwrap()
         else {
             panic!("wrong action: {json}");
         };
         assert_eq!(got.cipherstring, "2.a|b|c");
+        assert!(!prompt);
 
         let json = serde_json::to_string(&Response::Totp {
             code: "123456".to_string(),

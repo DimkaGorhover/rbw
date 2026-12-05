@@ -238,12 +238,13 @@ async fn handle_request(
             .await?;
             true
         }
-        rbw::protocol::Action::DecryptMany { items } => {
+        rbw::protocol::Action::DecryptMany { items, prompt } => {
             crate::actions::decrypt_many(
                 sock,
                 state.clone(),
                 &environment,
                 items,
+                *prompt,
             )
             .await?;
             true
@@ -268,12 +269,13 @@ async fn handle_request(
                 .await?;
             true
         }
-        rbw::protocol::Action::CopyDecrypted { item } => {
+        rbw::protocol::Action::CopyDecrypted { item, prompt } => {
             crate::actions::copy_decrypted(
                 sock,
                 state.clone(),
                 &environment,
                 item,
+                *prompt,
             )
             .await?;
             true
@@ -290,12 +292,13 @@ async fn handle_request(
             .await?;
             *prompt
         }
-        rbw::protocol::Action::CopyTotp { item } => {
+        rbw::protocol::Action::CopyTotp { item, prompt } => {
             crate::actions::copy_totp(
                 sock,
                 state.clone(),
                 &environment,
                 item,
+                *prompt,
             )
             .await?;
             true
