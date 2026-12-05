@@ -612,15 +612,22 @@ enum RepromptDecision {
     Reprompt,
     // no set yet: try a sync to fill it
     Sync,
+    // no set yet, but the master password was typed since the last unlock
+    NoPrompt,
 }
 
 fn reprompt_decision(
     initialized: bool,
+    fallback_ok: bool,
     failed_at: Option<std::time::Instant>,
     now: std::time::Instant,
 ) -> RepromptDecision {
     if initialized {
         RepromptDecision::UseSet
+    } else if fallback_ok {
+        // still stronger than trusting the disk copy: the master password
+        // must be typed at least once per unlock
+        RepromptDecision::NoPrompt
     } else if failed_at.is_some_and(|t| {
         now.saturating_duration_since(t) < std::time::Duration::from_secs(60)
     }) {
@@ -644,17 +651,23 @@ async fn decrypt_cipher(
         let state = state.lock().await;
         reprompt_decision(
             state.master_password_reprompt_initialized(),
+            state.reprompt_fallback_ok,
             state.reprompt_sync_failed_at,
             std::time::Instant::now(),
         )
     };
-    let needs_reprompt = match decision {
-        RepromptDecision::UseSet => state
-            .lock()
-            .await
-            .master_password_reprompt
-            .contains(&master_password_reprompt),
-        RepromptDecision::Reprompt => true,
+    // (needs a prompt, the prompt is the fail-closed fallback)
+    let (needs_reprompt, fallback) = match decision {
+        RepromptDecision::UseSet => (
+            state
+                .lock()
+                .await
+                .master_password_reprompt
+                .contains(&master_password_reprompt),
+            false,
+        ),
+        RepromptDecision::NoPrompt => (false, false),
+        RepromptDecision::Reprompt => (true, true),
         RepromptDecision::Sync => {
             // the state guard is dropped above: sync locks state itself.
             // concurrent decrypts after a restart may each start a sync;
@@ -670,9 +683,12 @@ async fn decrypt_cipher(
             // checked again: the set may be filled even if this wait timed
             // out (e.g. slow notification subscribe, or a concurrent sync)
             if state.master_password_reprompt_initialized() {
-                state
-                    .master_password_reprompt
-                    .contains(&master_password_reprompt)
+                (
+                    state
+                        .master_password_reprompt
+                        .contains(&master_password_reprompt),
+                    false,
+                )
             } else {
                 state.reprompt_sync_failed_at =
                     Some(std::time::Instant::now());
@@ -683,12 +699,15 @@ async fn decrypt_cipher(
                     Ok(Err(e)) => log::warn!(
                         "couldn't sync the master password reprompt list, asking for the master password: {e}"
                     ),
-                    _ => log::warn!(
+                    Ok(Ok(Ok(()))) => log::warn!(
+                        "sync finished without filling the master password reprompt list, asking for the master password"
+                    ),
+                    Err(_) => log::warn!(
                         "couldn't sync the master password reprompt list in time, asking for the master password"
                     ),
                 }
                 // fail closed: never trust the on-disk copy of the list
-                true
+                (true, true)
             }
         }
     };
@@ -701,6 +720,15 @@ async fn decrypt_cipher(
             environment,
         )
         .await?;
+        if fallback {
+            // one fallback prompt covers the rest of this unlock; ignored
+            // once a sync fills the set. not if the agent locked meanwhile,
+            // or the flag would outlive that unlock.
+            let mut state = state.lock().await;
+            if !state.needs_unlock() {
+                state.reprompt_fallback_ok = true;
+            }
+        }
     }
 
     let state = state.lock().await;
@@ -1105,12 +1133,34 @@ mod tests {
     fn reprompt_decision_uses_the_synced_set() {
         let now = Instant::now();
         assert_eq!(
-            reprompt_decision(true, None, now),
+            reprompt_decision(true, false, None, now),
             RepromptDecision::UseSet
         );
         assert_eq!(
-            reprompt_decision(true, Some(now), now),
+            reprompt_decision(true, false, Some(now), now),
             RepromptDecision::UseSet
+        );
+    }
+
+    #[test]
+    fn reprompt_decision_ignores_fallback_once_initialized() {
+        let now = Instant::now();
+        assert_eq!(
+            reprompt_decision(true, true, None, now),
+            RepromptDecision::UseSet
+        );
+    }
+
+    #[test]
+    fn reprompt_decision_skips_prompt_after_fallback_prompt() {
+        let now = Instant::now();
+        assert_eq!(
+            reprompt_decision(false, true, None, now),
+            RepromptDecision::NoPrompt
+        );
+        assert_eq!(
+            reprompt_decision(false, true, Some(now), now),
+            RepromptDecision::NoPrompt
         );
     }
 
@@ -1119,7 +1169,7 @@ mod tests {
         let failed = Instant::now();
         let now = failed + Duration::from_secs(59);
         assert_eq!(
-            reprompt_decision(false, Some(failed), now),
+            reprompt_decision(false, false, Some(failed), now),
             RepromptDecision::Reprompt
         );
     }
@@ -1128,11 +1178,12 @@ mod tests {
     fn reprompt_decision_syncs_otherwise() {
         let failed = Instant::now();
         assert_eq!(
-            reprompt_decision(false, None, failed),
+            reprompt_decision(false, false, None, failed),
             RepromptDecision::Sync
         );
         assert_eq!(
             reprompt_decision(
+                false,
                 false,
                 Some(failed),
                 failed + Duration::from_secs(60)

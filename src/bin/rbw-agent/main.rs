@@ -42,6 +42,7 @@ async fn tokio_main(
             master_password_reprompt: std::collections::HashSet::new(),
             master_password_reprompt_initialized: false,
             reprompt_sync_failed_at: None,
+            reprompt_fallback_ok: false,
             // the agent is started by the client, so until a client
             // connects, its own environment is the best guess for where
             // pinentry should go (e.g. for ssh agent requests)

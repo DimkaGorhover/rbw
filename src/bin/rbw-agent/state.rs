@@ -14,6 +14,9 @@ pub struct State {
     // when a sync to fill the reprompt set last failed, so decrypts back off
     // instead of each waiting on an unreachable server
     pub reprompt_sync_failed_at: Option<std::time::Instant>,
+    // the master password was typed on the fail-closed path since the last
+    // unlock; only consulted while the reprompt set is unfilled
+    pub reprompt_fallback_ok: bool,
 
     // this is stored here specifically for the use of the ssh agent, because
     // requests made to the ssh agent don't include an environment, and so we
@@ -49,6 +52,7 @@ impl State {
     pub fn clear(&mut self) {
         self.priv_key = None;
         self.org_keys = None;
+        self.reprompt_fallback_ok = false;
         self.timeout.clear();
     }
 
@@ -77,8 +81,8 @@ impl State {
     // cipherstrings that we know correspond to entries with master password
     // reprompt enabled. this set is only ever filled from a sync the agent
     // itself does, never from the on-disk db, so it can't be bypassed by
-    // editing that file. until a sync succeeds, every decrypt asks for the
-    // master password (fail closed).
+    // editing that file. until a sync succeeds, the first decrypt after each
+    // unlock asks for the master password (fail closed).
     // if the agent gets a request for any of those cipherstrings that it saw
     // marked as master password reprompt during the most recent sync, it
     // forces a reprompt.

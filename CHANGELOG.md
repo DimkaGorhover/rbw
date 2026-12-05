@@ -33,8 +33,8 @@
   only comes from a sync with the server. Before, a restarted agent read it
   from the database file on disk, so a local program that edited that file
   could turn reprompt off. While rbw can't sync (offline, or the login has
-  expired), every value it decrypts now asks for the master password, until a
-  sync succeeds or you run `rbw login`.
+  expired), the first value it decrypts after unlocking asks for the master
+  password once, until a sync succeeds or you run `rbw login`.
 
 ## 🐛 Fixed
 
