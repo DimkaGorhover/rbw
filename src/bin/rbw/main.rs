@@ -6,6 +6,7 @@ use clap::{CommandFactory as _, Parser as _};
 mod actions;
 mod commands;
 mod sock;
+mod tui;
 
 #[derive(Debug, clap::Args)]
 struct FindArgs {
