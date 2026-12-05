@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-05
+
+After upgrading, run `rbw stop-agent`: a new `rbw` cannot talk to an older
+running agent.
+
 ## 🐛 Fixed
 
 * 🔐 Pressing Ctrl+C at a password prompt (unlock, login, 2FA code, master
