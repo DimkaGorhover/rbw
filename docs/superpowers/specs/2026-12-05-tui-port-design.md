@@ -178,7 +178,8 @@ rylos has a full manager, and it is maintained (last commit 2026-12-01).
   on a protected entry asks once on selection and keeps updating while the
   grace holds, then masks again until the next reveal or copy.
   `DecryptMany` asks at most once per protected entry in the batch (a
-  prompt-on-first-hit, no request flag). `rbw search` skips the notes and
+  prompt-on-first-hit; a `prompt: false` flag, added in stage 1, makes it
+  fail instead of prompting). `rbw search` skips the notes and
   field values of protected entries (it matches them on name, username and
   URIs only) instead of prompting. This lands in stage 1 together with the
   set extension.

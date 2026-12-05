@@ -13,10 +13,11 @@ running agent.
   favorites, types and folders, a details pane with masked secrets, copy of
   password, username, TOTP code or any field, a live TOTP code, open the web
   address, sync, lock and help ([ADR 0007](docs/adr/0007-tui-port.md)).
+  Revealed secrets are hidden again when the agent locks.
 * ⭐ Favorites are synced. A database from an older version syncs once to
   fill them in.
-* 📈 Entries are ranked by recent use, in `rbw tui` and the lists. The ranking
-  is kept in `usage.json` next to the database (ids and scores only, mode
+* 📈 `rbw tui` ranks entries by recent use (`rbw list` and `rbw search`
+  still sort by name). The ranking is kept in `usage.json` next to the database (ids and scores only, mode
   0600); `rbw get`, `rbw code` and copies in the TUI record it.
 * 🧪 `mise run e2e` runs the CLI against a throwaway Vaultwarden in docker.
   Set `E2E_CLIPBOARD=1` to include the clipboard check.
@@ -26,15 +27,18 @@ running agent.
 * 🔐 Notes, every custom field value (not only hidden ones) and the password
   history of an entry that needs the master password again now need it too.
   `rbw history` on such an entry now prompts.
-* 📋 `rbw code --clipboard` copies inside the agent: the code never returns
-  to the client.
+* 📋 `rbw code --clipboard` generates and copies the code inside the agent:
+  the code never returns to the client (the client still decrypts the entry
+  to find it).
 * 🔎 `rbw search` no longer matches the notes and fields of protected entries
-  (it still matches name, user, URIs and folder) and never prompts.
+  (it still matches name, user, URIs and folder) and does not prompt for
+  protected entries.
 
 ## 🔄 Changed
 
 * 🔑 The master password reprompt asks once per entry, then trusts that entry
-  for 60 seconds (restarted on use, cleared on lock and sync). `rbw get` on a
+  for 60 seconds (restarted on each use from the CLI, cleared on lock and
+  sync). `rbw get` on a
   protected entry prompts once instead of once per value.
 * 🚀 `rbw list`, `rbw search` and `rbw get` decrypt the vault in one agent
   round trip. A locked agent now makes them fail with an error instead of

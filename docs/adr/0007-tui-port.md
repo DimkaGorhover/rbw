@@ -60,8 +60,16 @@ protected cipherstring to its entry. Effects, on purpose also on the CLI:
   history of protected entries need the master password. `rbw history` on a
   protected entry prompts.
 - `rbw search` does not match notes or fields of protected entries (it still
-  matches name, user, URIs, folder) and never prompts.
+  matches name, user, URIs, folder) and does not prompt for protected
+  entries.
 - `DecryptMany` asks at most once per protected entry in the batch.
+- No-prompt mode: `DecryptMany`, `CopyDecrypted`, `Totp` and `CopyTotp`
+  take `prompt: bool`. With `prompt: false` the agent never opens pinentry:
+  an item that needs the master password fails with
+  `MASTER_PASSWORD_REQUIRED` (`rbw::protocol`), and the TUI retries with
+  `prompt: true` after leaving the alternate screen. A `prompt: false` read
+  only checks the grace and does not restart it, so uses inside the TUI
+  restart the grace only when they prompt. This is the stricter side.
 - A cancelled prompt's error starts with `master password prompt cancelled: `.
 - The agent still decides from the server's list of protected entries, never
   the db on disk (1.18.0).
@@ -76,7 +84,7 @@ rebuilding.
 
 | Source | Ours | What |
 | -- | -- | -- |
-| rylos 010d736, neumannt cfe3a59, 4f4a9b0 | 2ecc1d0, 81a9825 | `DecryptMany`, one reprompt per entry in a batch (reworked: grace window, no request flag) |
+| rylos 010d736, neumannt cfe3a59, 4f4a9b0 | 2ecc1d0, 81a9825 | `DecryptMany`, one reprompt per entry in a batch (reworked: grace window; `prompt` flag for the TUI) |
 | rylos `usage.rs` | 42533ba, fa13bf2 | Usage ranking, favorites in sync |
 | rylos ae376ca (part) | 3888dc0, 2a2c28e, c2279c9, a1156b3 | Data feed, search, sidebar views, app state |
 | rylos affb318 (part) | 14a9337, 73f2472, 021904c | Drawing, `rbw tui` entry point |

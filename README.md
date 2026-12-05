@@ -136,26 +136,29 @@ Archived items are hidden.
 | Key | Action |
 | -- | -- |
 | type, Backspace | filter the list |
-| Up, Down, PgUp, PgDn | move |
-| Tab, Shift+Tab | next, previous pane (search, sidebar, list, details) |
+| Up, Down, Home, End | move |
+| PgUp, PgDn | move a page; in the details, scroll a long field |
+| Tab, Shift+Tab | next, previous pane (search, list, details, sidebar) |
 | Enter | copy the field (the password in the list) |
 | Ctrl+P, Ctrl+U, Ctrl+T | copy password, username, TOTP code |
 | Ctrl+R | show or hide secrets |
 | Ctrl+O | open the entry's web address |
 | Ctrl+S | sync |
 | Ctrl+L | lock and quit |
-| F1 | help |
-| Esc, Ctrl+C | clear the filter, then quit |
+| F1 | help (other keys do nothing while it is open) |
+| Esc | close help, clear the filter, then quit |
+| Ctrl+C | quit |
 
 Secrets are decrypted only when you reveal or copy them. For an entry that
 asks for the master password again (reprompt), you are asked once and that
-entry then stays open for 60 seconds, restarted each time you use it and
-cleared on lock and sync. The same rule applies to `rbw get`, `rbw code` and
+entry then stays open for 60 seconds, restarted each time you use it from the
+CLI or answer the prompt, and cleared on lock and sync. Revealed secrets are
+hidden again when the agent locks. The same rule applies to `rbw get`, `rbw code` and
 `rbw history`.
 
 Copying works through the agent: the value never reaches the TUI process, and
-the clipboard is cleared after 45 seconds if it has not changed. On macOS the
-TUI steps aside while pinentry asks for the master password. The copy keys
+the clipboard is cleared after 45 seconds if it has not changed. The TUI steps
+aside while pinentry asks for the master password. The copy keys
 need the `clipboard` build feature (on by default).
 
 *Note to users of the official Bitwarden server (at bitwarden.com)*: The
