@@ -91,7 +91,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         keys,
     );
     if let Some(s) = &app.status {
-        f.render_widget(Paragraph::new(s.as_str()), status);
+        let s =
+            crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ");
+        f.render_widget(Paragraph::new(s), status);
     }
     if app.help {
         draw_help(f, f.area(), app.clipboard);
@@ -308,24 +310,54 @@ mod tests {
             .collect()
     }
 
+    fn rows(app: &App) -> Vec<String> {
+        let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let buf = t.backend().buffer();
+        buf.content()
+            .chunks(100)
+            .map(|r| r.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect()
+    }
+
     #[test]
     fn test_draw_masks_secrets() {
         let mut app = app_with(vec![login("a", "github")]);
-        let secrets = app
+        let first = app
             .details
             .iter()
-            .filter(|f| matches!(f.value, FieldValue::Secret(_)))
-            .count();
-        assert!(secrets > 0);
+            .position(|f| matches!(f.value, FieldValue::Secret(_)))
+            .unwrap();
+        assert!(app.details[..first]
+            .iter()
+            .any(|f| matches!(f.value, FieldValue::Plain(_))));
         let shown = render(&app, 100, 30);
         assert!(!shown.contains("a-password"));
         assert!(shown.contains(MASK));
+        let labels: Vec<_> = app
+            .details
+            .iter()
+            .filter(|f| matches!(f.value, FieldValue::Secret(_)))
+            .map(|f| f.label.clone())
+            .collect();
         app.revealed = Some(
-            (0..secrets)
-                .map(|_| Zeroizing::new("a-password".into()))
+            (0..labels.len())
+                .map(|n| Zeroizing::new(format!("distinct-value-{n}")))
                 .collect(),
         );
-        assert!(render(&app, 100, 30).contains("a-password"));
+        let rows = rows(&app);
+        for (n, label) in labels.iter().enumerate() {
+            let want = format!("{label}: distinct-value-{n}");
+            assert!(rows.iter().any(|r| r.contains(&want)), "{want}");
+        }
+    }
+
+    #[test]
+    fn test_draw_status_is_neutralised() {
+        let mut app = app_with(vec![login("a", "github")]);
+        app.status = Some("bad\x1b[2Jline\nnext".into());
+        let shown = render(&app, 100, 30);
+        assert!(!shown.contains('\x1b') && shown.contains("line next"));
     }
 
     #[test]
