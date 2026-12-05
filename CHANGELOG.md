@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.17.2] - 2026-12-05
+
 ## 🔒 Security
 
 * 🔐 A pinentry reply that rbw can't parse no longer ends up in the error
