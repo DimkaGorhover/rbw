@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 🔒 Security
+
+* 🔏 Pinentry prompts no longer let a newline in an entry name or error text
+  add extra pinentry commands. Before, a name with a line break could change
+  the dialog that asks for your master password.
+
 ## [1.17.2] - 2026-12-05
 
 ## 🔒 Security

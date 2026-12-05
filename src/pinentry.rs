@@ -54,18 +54,22 @@ pub async fn getpin(
         .map_err(|source| Error::WriteStdin { source })?;
     ncommands += 1;
     stdin
-        .write_all(format!("SETPROMPT {prompt}\n").as_bytes())
+        .write_all(
+            format!("SETPROMPT {}\n", assuan_escape(prompt)).as_bytes(),
+        )
         .await
         .map_err(|source| Error::WriteStdin { source })?;
     ncommands += 1;
     stdin
-        .write_all(format!("SETDESC {desc}\n").as_bytes())
+        .write_all(format!("SETDESC {}\n", assuan_escape(desc)).as_bytes())
         .await
         .map_err(|source| Error::WriteStdin { source })?;
     ncommands += 1;
     if let Some(err) = err {
         stdin
-            .write_all(format!("SETERROR {err}\n").as_bytes())
+            .write_all(
+                format!("SETERROR {}\n", assuan_escape(err)).as_bytes(),
+            )
             .await
             .map_err(|source| Error::WriteStdin { source })?;
         ncommands += 1;
@@ -95,6 +99,13 @@ pub async fn getpin(
         .map_err(|source| Error::PinentryWait { source })?;
 
     Ok(crate::locked::Password::new(buf))
+}
+
+// Assuan percent-escapes; a raw newline would start a new command.
+fn assuan_escape(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
 }
 
 async fn read_password<R>(
@@ -260,5 +271,16 @@ fn test_read_password() {
             let len = read_password(4, &mut buf, &input[..]).await.unwrap();
             assert_eq!(&buf[0..len], &output[..]);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_assuan_escape() {
+        assert_eq!(assuan_escape("a%b\r\nc"), "a%25b%0D%0Ac");
+        assert_eq!(assuan_escape("API key client__id"), "API key client__id");
     }
 }
