@@ -576,20 +576,20 @@ impl DecryptedCipher {
             } => {
                 let mut displayed = self.display_short(desc, clipboard);
                 displayed |=
-                    display_field("Username", username.as_deref(), clipboard);
+                    display_field("Username", username.as_deref(), false);
                 displayed |=
-                    display_field("TOTP Secret", totp.as_deref(), clipboard);
+                    display_field("TOTP Secret", totp.as_deref(), false);
 
                 if let Some(uris) = uris {
                     for uri in uris {
                         displayed |=
-                            display_field("URI", Some(&uri.uri), clipboard);
+                            display_field("URI", Some(&uri.uri), false);
                         let match_type =
                             uri.match_type.map(|ty| format!("{ty}"));
                         displayed |= display_field(
                             "Match type",
                             match_type.as_deref(),
-                            clipboard,
+                            false,
                         );
                     }
                 }
@@ -598,7 +598,7 @@ impl DecryptedCipher {
                     displayed |= display_field(
                         field.name.as_deref().unwrap_or("(null)"),
                         Some(field.value.as_deref().unwrap_or("")),
-                        clipboard,
+                        false,
                     );
                 }
 
@@ -629,14 +629,10 @@ impl DecryptedCipher {
                     );
                     displayed = true;
                 }
-                displayed |= display_field("CVV", code.as_deref(), clipboard);
-                displayed |= display_field(
-                    "Name",
-                    cardholder_name.as_deref(),
-                    clipboard,
-                );
+                displayed |= display_field("CVV", code.as_deref(), false);
                 displayed |=
-                    display_field("Brand", brand.as_deref(), clipboard);
+                    display_field("Name", cardholder_name.as_deref(), false);
+                displayed |= display_field("Brand", brand.as_deref(), false);
 
                 if let Some(notes) = &self.notes {
                     if displayed {
@@ -664,39 +660,32 @@ impl DecryptedCipher {
                 let mut displayed = self.display_short(desc, clipboard);
 
                 displayed |=
-                    display_field("Address", address1.as_deref(), clipboard);
+                    display_field("Address", address1.as_deref(), false);
                 displayed |=
-                    display_field("Address", address2.as_deref(), clipboard);
+                    display_field("Address", address2.as_deref(), false);
                 displayed |=
-                    display_field("Address", address3.as_deref(), clipboard);
+                    display_field("Address", address3.as_deref(), false);
+                displayed |= display_field("City", city.as_deref(), false);
+                displayed |= display_field("State", state.as_deref(), false);
                 displayed |=
-                    display_field("City", city.as_deref(), clipboard);
+                    display_field("Postcode", postal_code.as_deref(), false);
                 displayed |=
-                    display_field("State", state.as_deref(), clipboard);
-                displayed |= display_field(
-                    "Postcode",
-                    postal_code.as_deref(),
-                    clipboard,
-                );
-                displayed |=
-                    display_field("Country", country.as_deref(), clipboard);
-                displayed |=
-                    display_field("Phone", phone.as_deref(), clipboard);
-                displayed |=
-                    display_field("Email", email.as_deref(), clipboard);
-                displayed |= display_field("SSN", ssn.as_deref(), clipboard);
+                    display_field("Country", country.as_deref(), false);
+                displayed |= display_field("Phone", phone.as_deref(), false);
+                displayed |= display_field("Email", email.as_deref(), false);
+                displayed |= display_field("SSN", ssn.as_deref(), false);
                 displayed |= display_field(
                     "License",
                     license_number.as_deref(),
-                    clipboard,
+                    false,
                 );
                 displayed |= display_field(
                     "Passport",
                     passport_number.as_deref(),
-                    clipboard,
+                    false,
                 );
                 displayed |=
-                    display_field("Username", username.as_deref(), clipboard);
+                    display_field("Username", username.as_deref(), false);
 
                 if let Some(notes) = &self.notes {
                     if displayed {
@@ -713,14 +702,14 @@ impl DecryptedCipher {
                 displayed |= display_field(
                     "Fingerprint",
                     fingerprint.as_deref(),
-                    clipboard,
+                    false,
                 );
 
                 for field in &self.fields {
                     displayed |= display_field(
                         field.name.as_deref().unwrap_or("(null)"),
                         Some(field.value.as_deref().unwrap_or("")),
-                        clipboard,
+                        false,
                     );
                 }
 

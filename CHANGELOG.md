@@ -18,6 +18,10 @@
 * 🚦 `rbw get` and `rbw code` now exit with an error when nothing was shown or
   copied. Before, a bad TOTP secret, a failed clipboard copy or an entry with
   no password still exited with success, so scripts carried on with no value.
+* 📋 `rbw get --full -c` now copies only the main value, such as the password.
+  Before, every other field the entry showed (username, TOTP secret, URIs and
+  so on) was copied too, so the clipboard could end up holding one of those
+  instead of the password.
 
 ## [1.17.2] - 2026-12-05
 
