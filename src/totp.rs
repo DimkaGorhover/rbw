@@ -1,3 +1,5 @@
+// The default number of seconds the generated TOTP
+// code lasts for before a new one must be generated
 const TOTP_DEFAULT_STEP: u64 = 30;
 
 struct TotpParams {
@@ -213,7 +215,10 @@ mod test {
         )
         .unwrap();
         assert_eq!(code.len(), 8);
-        assert!(left <= 60);
+        assert_eq!(left, 1);
+        let (_, left) =
+            generate_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 30).unwrap();
+        assert_eq!(left, 30);
     }
 
     #[test]

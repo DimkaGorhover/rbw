@@ -2,9 +2,6 @@ use std::{fmt::Write as _, io::Write as _, os::unix::ffi::OsStrExt as _};
 
 use anyhow::Context as _;
 
-// The default number of seconds the generated TOTP
-// code lasts for before a new one must be generated
-
 const MISSING_CONFIG_HELP: &str =
     "Before using rbw, you must configure the email address you would like to \
     use to log in to the server by running:\n\n    \
