@@ -1446,7 +1446,9 @@ pub fn code(
                     ..
                 } = &entry.data
                 else {
-                    unreachable!("decrypted a totp the entry doesn't have");
+                    return Err(anyhow::anyhow!(
+                        "entry does not contain a totp secret"
+                    ));
                 };
                 if let Err(e) =
                     crate::actions::copy_totp(entry_item(&entry, encrypted))

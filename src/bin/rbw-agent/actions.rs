@@ -902,10 +902,7 @@ pub async fn copy_decrypted(
     environment: &rbw::protocol::Environment,
     item: &rbw::protocol::DecryptItem,
 ) -> anyhow::Result<()> {
-    // no prompt just to learn there is no clipboard
-    if cfg!(not(feature = "clipboard")) {
-        return clipboard_store(sock, state, "").await;
-    }
+    check_clipboard(&state).await?;
     let plaintext = decrypt_item(state.clone(), environment, item).await?;
     clipboard_store(sock, state, &plaintext).await
 }
@@ -954,12 +951,28 @@ pub async fn copy_totp(
     environment: &rbw::protocol::Environment,
     item: &rbw::protocol::DecryptItem,
 ) -> anyhow::Result<()> {
-    if cfg!(not(feature = "clipboard")) {
-        return clipboard_store(sock, state, "").await;
-    }
+    check_clipboard(&state).await?;
     let secret = decrypt_item(state.clone(), environment, item).await?;
     let code = zeroize::Zeroizing::new(totp_now(&secret)?.0);
     clipboard_store(sock, state, &code).await
+}
+
+// copy actions fail here, before a decrypt could prompt
+#[cfg(feature = "clipboard")]
+async fn check_clipboard(
+    state: &std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) -> anyhow::Result<()> {
+    if state.lock().await.clipboard.is_none() {
+        return Err(anyhow::anyhow!("no clipboard available"));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "clipboard"))]
+async fn check_clipboard(
+    _state: &std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) -> anyhow::Result<()> {
+    Err(anyhow::anyhow!("clipboard not supported"))
 }
 
 async fn decrypt_item(
