@@ -3,6 +3,9 @@ pub enum Error {
     #[error("email address not set")]
     ConfigMissingEmail,
 
+    #[error("accounts without a master password are not supported")]
+    NoMasterPassword,
+
     #[error("failed to create block mode decryptor")]
     CreateBlockMode { source: aes::cipher::InvalidLength },
 

@@ -311,6 +311,79 @@ enum ConnectTokenAuth {
     Password(ConnectTokenPassword),
     AuthCode(ConnectTokenAuthCode),
     ClientCredentials(ConnectTokenClientCredentials),
+    Webauthn(ConnectTokenWebauthn),
+}
+
+#[derive(serde::Serialize, Debug)]
+struct ConnectTokenWebauthn {
+    token: Redacted<String>,
+    #[serde(rename = "deviceResponse")]
+    device_response: Redacted<String>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct AssertionOptionsRes {
+    #[serde(rename = "options", alias = "Options")]
+    options: Redacted<serde_json::Value>,
+    #[serde(rename = "token", alias = "Token")]
+    token: Redacted<String>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct WebauthnTokenRes {
+    access_token: String,
+    refresh_token: String,
+    #[serde(rename = "Key", alias = "key", default)]
+    key: Option<String>,
+    #[serde(
+        rename = "UserDecryptionOptions",
+        alias = "userDecryptionOptions",
+        default
+    )]
+    user_decryption_options: Option<WebauthnUserDecryptionOptions>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct WebauthnUserDecryptionOptions {
+    #[serde(
+        rename = "WebAuthnPrfOption",
+        alias = "webAuthnPrfOption",
+        default
+    )]
+    web_authn_prf_option: Option<crate::db::PrfOption>,
+}
+
+/// The result of a passkey login. Keeps the tokens out of `Debug`.
+pub struct WebauthnLogin {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub protected_key: String,
+    pub prf_option: Option<crate::db::PrfOption>,
+}
+
+impl std::fmt::Debug for WebauthnLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebauthnLogin")
+            .field("prf_option", &self.prf_option)
+            .finish_non_exhaustive()
+    }
+}
+
+fn assertion_options_from_res(
+    res: AssertionOptionsRes,
+) -> (Redacted<serde_json::Value>, Redacted<String>) {
+    (res.options, res.token)
+}
+
+fn webauthn_login_from_res(res: WebauthnTokenRes) -> Result<WebauthnLogin> {
+    Ok(WebauthnLogin {
+        access_token: res.access_token,
+        refresh_token: res.refresh_token,
+        protected_key: res.key.ok_or(Error::NoMasterPassword)?,
+        prf_option: res
+            .user_decryption_options
+            .and_then(|o| o.web_authn_prf_option),
+    })
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -341,7 +414,7 @@ struct ConnectTokenRes {
 }
 
 /// Holds a secret-ish value (the WebAuthn challenge) and keeps it out of logs.
-#[derive(serde::Deserialize, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(transparent)]
 pub struct Redacted<T>(pub T);
 
@@ -440,7 +513,32 @@ struct SyncResUserDecryption {
         alias = "webAuthnPrfOptions",
         default
     )]
+    #[serde(deserialize_with = "lenient_prf_options")]
     web_authn_prf_options: Option<Vec<crate::db::PrfOption>>,
+}
+
+// one malformed option must not fail the whole sync
+fn lenient_prf_options<'de, D>(
+    d: D,
+) -> std::result::Result<Option<Vec<crate::db::PrfOption>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<Vec<serde_json::Value>> =
+        serde::Deserialize::deserialize(d)?;
+    Ok(raw.map(|raw| {
+        raw.into_iter()
+            .filter_map(|v| match serde_json::from_value(v) {
+                Ok(o) => Some(o),
+                Err(e) => {
+                    log::warn!(
+                        "skipping malformed passkey unlock option: {e}"
+                    );
+                    None
+                }
+            })
+            .collect()
+    }))
 }
 
 /// What a sync brings back: the keys, the entries and the passkey unlock
@@ -1044,6 +1142,59 @@ impl Client {
             prelogin_res.kdf_memory,
             prelogin_res.kdf_parallelism,
         ))
+    }
+
+    pub async fn webauthn_assertion_options(
+        &self,
+    ) -> Result<(Redacted<serde_json::Value>, Redacted<String>)> {
+        let client = self.reqwest_client()?;
+        let res = client
+            .get(self.identity_url("/accounts/webauthn/assertion-options"))
+            .send()
+            .await
+            .map_err(|source| Error::Reqwest { source })?;
+        if res.status() != reqwest::StatusCode::OK {
+            return Err(Error::RequestFailed {
+                status: res.status().as_u16(),
+            });
+        }
+        let body: AssertionOptionsRes = res.json_with_path().await?;
+        Ok(assertion_options_from_res(body))
+    }
+
+    pub async fn login_webauthn(
+        &self,
+        device_id: &str,
+        token: &str,
+        device_response: &str,
+    ) -> Result<WebauthnLogin> {
+        let connect_req =
+            webauthn_token_req(device_id, token, device_response);
+        let client = self.reqwest_client()?;
+        let res = client
+            .post(self.identity_url("/connect/token"))
+            .form(&connect_req)
+            .send()
+            .await
+            .map_err(|source| Error::Reqwest { source })?;
+        if res.status() == reqwest::StatusCode::OK {
+            webauthn_login_from_res(res.json_with_path().await?)
+        } else {
+            let code = res.status().as_u16();
+            match res.text().await {
+                Ok(body) => match body.clone().json_with_path() {
+                    Ok(json) => Err(classify_login_error(&json, code)),
+                    Err(e) => {
+                        log::warn!("{e}: {body}");
+                        Err(Error::RequestFailed { status: code })
+                    }
+                },
+                Err(e) => {
+                    log::warn!("failed to read response body: {e}");
+                    Err(Error::RequestFailed { status: code })
+                }
+            }
+        }
     }
 
     pub async fn register(
@@ -1701,10 +1852,40 @@ fn request_failed(res: reqwest::blocking::Response) -> Error {
 // they were encrypted with the right user's keys. the token is only decoded
 // here, not verified, since it is only used to fill in this field.
 fn access_token_user_id(access_token: &str) -> Option<String> {
+    access_token_claim(access_token, "sub")
+}
+
+pub fn access_token_email(access_token: &str) -> Option<String> {
+    access_token_claim(access_token, "email")
+}
+
+fn access_token_claim(access_token: &str, name: &str) -> Option<String> {
     let payload = access_token.split('.').nth(1)?;
     let payload = crate::base64::decode_url_safe_no_pad(payload).ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
-    claims.get("sub")?.as_str().map(str::to_string)
+    claims.get(name)?.as_str().map(str::to_string)
+}
+
+fn webauthn_token_req(
+    device_id: &str,
+    token: &str,
+    device_response: &str,
+) -> ConnectTokenReq {
+    ConnectTokenReq {
+        auth: ConnectTokenAuth::Webauthn(ConnectTokenWebauthn {
+            token: Redacted(token.to_string()),
+            device_response: Redacted(device_response.to_string()),
+        }),
+        grant_type: "webauthn".to_string(),
+        scope: "api offline_access".to_string(),
+        client_id: "cli".to_string(),
+        device_type: u32::from(DEVICE_TYPE),
+        device_identifier: device_id.to_string(),
+        device_name: "rbw".to_string(),
+        device_push_token: String::new(),
+        two_factor_token: None,
+        two_factor_provider: None,
+    }
 }
 
 // unlike during login, invalid_grant is unambiguous here: no password or
@@ -2094,6 +2275,118 @@ mod test {
             sync_res_prf(r#","UserDecryption":{"WebAuthnPrfOptions":[]}"#),
             none
         );
+    }
+
+    #[test]
+    fn sync_prf_options_skips_malformed() {
+        let got = sync_res_prf(
+            r#","UserDecryption":{"WebAuthnPrfOptions":[{"CredentialId":"AQID","EncryptedPrivateKey":"2.a|b|c","EncryptedUserKey":"4.d"},{"CredentialId":"x","EncryptedPrivateKey":"y"}]}"#,
+        );
+        assert_eq!(got, expected_prf());
+    }
+
+    #[test]
+    fn webauthn_token_request_form() {
+        let req = webauthn_token_req("dev", "tok", r#"{"a":1}"#);
+        let built = reqwest::Client::new()
+            .post("http://localhost/")
+            .form(&req)
+            .build()
+            .unwrap();
+        let form = String::from_utf8(
+            built.body().unwrap().as_bytes().unwrap().to_vec(),
+        )
+        .unwrap();
+        for want in [
+            "grant_type=webauthn",
+            "token=tok",
+            "deviceResponse=%7B%22a%22%3A1%7D",
+            "scope=api+offline_access",
+            "client_id=cli",
+            "deviceIdentifier=dev",
+            "deviceName=rbw",
+            "deviceType=",
+        ] {
+            assert!(form.contains(want), "{want} missing in {form}");
+        }
+        for bad in ["twoFactor", "username", "password"] {
+            assert!(!form.contains(bad), "{bad} in {form}");
+        }
+    }
+
+    #[test]
+    fn webauthn_token_request_debug_hides_secrets() {
+        let req = webauthn_token_req("dev", "sekrettok", "sekretresp");
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("sekrettok") && !dbg.contains("sekretresp"));
+    }
+
+    #[test]
+    fn assertion_options_both_casings() {
+        let a: AssertionOptionsRes = serde_json::from_str(
+            r#"{"options":{"challenge":"c"},"token":"t"}"#,
+        )
+        .unwrap();
+        let b: AssertionOptionsRes = serde_json::from_str(
+            r#"{"Options":{"challenge":"c"},"Token":"t"}"#,
+        )
+        .unwrap();
+        let (ao, at) = assertion_options_from_res(a);
+        let (bo, bt) = assertion_options_from_res(b);
+        assert_eq!(ao.0, bo.0);
+        assert_eq!(ao.0["challenge"], "c");
+        assert_eq!((at.0.as_str(), bt.0.as_str()), ("t", "t"));
+    }
+
+    fn webauthn_res(json: &str) -> Result<WebauthnLogin> {
+        webauthn_login_from_res(serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn webauthn_login_response_with_prf() {
+        let pascal = webauthn_res(
+            r#"{"access_token":"a","refresh_token":"r","Key":"2.k","UserDecryptionOptions":{"WebAuthnPrfOption":{"EncryptedPrivateKey":"2.a|b|c","EncryptedUserKey":"4.d","CredentialId":"AQID"}}}"#,
+        )
+        .unwrap();
+        let camel = webauthn_res(
+            r#"{"access_token":"a","refresh_token":"r","key":"2.k","userDecryptionOptions":{"webAuthnPrfOption":{"encryptedPrivateKey":"2.a|b|c","encryptedUserKey":"4.d","credentialId":"AQID"}}}"#,
+        )
+        .unwrap();
+        for l in [pascal, camel] {
+            assert_eq!(l.access_token, "a");
+            assert_eq!(l.refresh_token, "r");
+            assert_eq!(l.protected_key, "2.k");
+            assert_eq!(l.prf_option, expected_prf().pop());
+        }
+    }
+
+    #[test]
+    fn webauthn_login_response_without_prf() {
+        let l = webauthn_res(
+            r#"{"access_token":"a","refresh_token":"r","Key":"2.k"}"#,
+        )
+        .unwrap();
+        assert_eq!(l.prf_option, None);
+    }
+
+    #[test]
+    fn webauthn_login_response_without_key() {
+        let r = webauthn_res(r#"{"access_token":"a","refresh_token":"r"}"#);
+        assert!(matches!(r, Err(Error::NoMasterPassword)));
+    }
+
+    #[test]
+    fn access_token_email_claim() {
+        let enc = |s: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+        };
+        let token = |c: &str| format!("h.{}.s", enc(c));
+        assert_eq!(
+            access_token_email(&token(r#"{"email":"a@b.c"}"#)).as_deref(),
+            Some("a@b.c")
+        );
+        assert_eq!(access_token_email(&token(r#"{"sub":"x"}"#)), None);
+        assert_eq!(access_token_email("not.a.jwt"), None);
     }
 
     #[test]

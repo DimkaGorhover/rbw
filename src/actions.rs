@@ -13,6 +13,35 @@ pub async fn register(
     Ok(())
 }
 
+pub async fn prelogin(
+    email: &str,
+) -> Result<(crate::api::KdfType, u32, Option<u32>, Option<u32>)> {
+    let (client, _) = api_client()?;
+    client.prelogin(email).await
+}
+
+pub async fn webauthn_assertion_options() -> Result<(
+    crate::api::Redacted<serde_json::Value>,
+    crate::api::Redacted<String>,
+)> {
+    let (client, _) = api_client()?;
+    client.webauthn_assertion_options().await
+}
+
+pub async fn login_webauthn(
+    token: &str,
+    device_response: &str,
+) -> Result<crate::api::WebauthnLogin> {
+    let (client, config) = api_client()?;
+    client
+        .login_webauthn(
+            &crate::config::device_id(&config).await?,
+            token,
+            device_response,
+        )
+        .await
+}
+
 pub async fn login(
     email: &str,
     password: crate::locked::Password,
