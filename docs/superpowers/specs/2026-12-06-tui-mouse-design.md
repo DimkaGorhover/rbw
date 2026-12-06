@@ -1,6 +1,6 @@
 # TUI mouse support
 
-Status: proposed. The mouse part of stage 5 ("Comfort") of
+Status: approved 2026-12-06. The mouse part of stage 5 ("Comfort") of
 `docs/superpowers/specs/2026-12-05-tui-port-design.md`, pulled ahead of
 stages 2 to 4.
 
@@ -20,7 +20,7 @@ key presses.
 1. Mouse capture is always on. No config key, no toggle. The help popup and
    the README say that Shift+drag still selects text.
 1. A click while the help popup is open closes it.
-1. *Pending user confirmation at the spec gate:* a double or right click
+1. A double or right click
    runs Enter only when it lands on a row, view or field. On the search box,
    empty space, the details name or TOTP line, or a border it only focuses,
    so it never copies a secret the user did not point at. This is what
