@@ -83,6 +83,17 @@ A is the only one that keeps tests deterministic without new machinery.
   `rbw config set tui_icons <bad>` errors and leaves the file unchanged; it
   accepts the three values in lowercase only. The key is always written to
   the file, so `rbw config show` lists it. *My call; confirm at the gate.*
+  Lenient means a `deserialize_with` like `lenient_generator`, not a plain
+  `#[serde(default)]` (which fails on `3` / `null`). On fallback `load_from`
+  logs a warning, as it does for `lock_timeout == 0`; the next save of any
+  key rewrites the bad value as `emoji` (accepted). Like `password_generator`
+  (ADR 0007), older builds ignore the key, and their `rbw config set` drops
+  it (accepted; one line in the README entry).
+- Value parsing (`FromStr` on `TuiIcons`, lowercase only) and the unset
+  default (`Default`) are pure, next to the stop-agent predicate; tests
+  target those and `load_from` / `save_to` on a tempdir (as
+  `test_save_generator_rereads_config` does). No test calls `config_set` /
+  `config_unset`: they touch the real config file.
 - `config_set` / `config_unset` in `src/bin/rbw/commands.rs` handle the key
   (unset resets to `emoji`) and return after `config.save()` without calling
   `stop_agent()` for this key: a running agent stays unlocked. The choice is
@@ -161,8 +172,11 @@ Each must be one codepoint.
   the order favorite, reprompt, TOTP, only those that apply; the username or
   host dimmed. The old `★ ` mark is replaced by the favorite badge (`* ` in
   none mode; reprompt and TOTP badges have no none-mode text). Truncation
-  keeps working on the whole row's width. Drop order: the username/host goes
-  first, then the name is truncated; the icon and badges stay. On the selected row the dim span takes the highlight
+  keeps working on the whole row's width. Drop order: the username/host
+  (with its two-space separator) is truncated with `…` first, and dropped
+  whole when fewer than 2 cells of it would show; then the name is truncated
+  with `…`; the icon and badges stay. In the sidebar the label and count keep
+  at least one space between them. On the selected row the dim span takes the highlight
   style, so it never vanishes on the cyan background.
 - **Details:** each label is `icon label: ` in bold accent colour, the value
   plain. The TOTP line does the same. Labels come from `feed.rs`: fixed
@@ -172,7 +186,9 @@ Each must be one codepoint.
   "Length" must not get the generator's icon): it always gets the custom
   field icon. `feed::Field` today has only `label: String`, so it gains a
   marker telling a fixed label from a vault-named one (builder's choice of
-  shape).
+  shape). `Name` and `Folder`, built outside `Label` in `feed::details`, are
+  marked fixed (🔖, 📁). The pane's first line (the entry name in bold) stays
+  as is.
 - **Key bar:** a `Line` of spans, each key bold accent, its description plain
   (decision 5). Same entries as today. The whole bar is no longer dimmed.
 - **Status line:** `App::status` carries a kind: ok, warn or err. ok draws the
@@ -197,8 +213,15 @@ Each must be one codepoint.
     "at least one character set is
     required", "vault locked: new item discarded: {e}", "save failed; {name}
     was not created …", "save failed and sync failed: …".
+  - "no TOTP", "no web address" and the copy missing-value messages are err:
+    the action the user asked for did not happen.
   - Any message the builder finds that is not listed: a failed action is
     err, a prompt or partial success is warn, a confirmation is ok.
+
+"Dim" everywhere in this spec means `fg(DIM)` (DarkGray), as today's key bar
+and footers. The "takes the row style" rule for dim spans on a selected row
+covers both selected variants: focused (black on cyan) and unfocused
+(`REVERSED`, where a DarkGray fg would become a DarkGray background).
 
 ### Truncation
 
@@ -236,8 +259,15 @@ like any text, never panicking; at 1x1 and 30x8
 ## Tests
 
 - Config: `tui_icons` round-trips, defaults to emoji, an unknown value in the
-  file loads as emoji, `config set tui_icons bad` errors, `config unset tui_icons` resets to emoji.
-- Icon map: every name returns `""` in none mode; the fallback width is 3 /
+  file loads as emoji, and so do `3` and `null`, with `email` surviving the
+  load (as `test_bad_generator_key_loads`); a default `Config` serializes with
+  `tui_icons` present; `"bad".parse::<TuiIcons>()` errors and `"Nerd"` too;
+  `TuiIcons::default()` is emoji; the stop-agent predicate is false for
+  `tui_icons` and true for every other key. The `tui::run` fallback to emoji
+  on a missing config is checked where the mode is loaded (a helper taking
+  `Result<Config>`).
+- Icon map: the names live in one `const` table that both the lookup and the
+  test iterate; every name returns `""` in none mode; the fallback width is 3 /
   2 / 0 cells per mode; no emoji contains U+FE0F; every nerd glyph is one char.
 - Draw (TestBackend), asserting on buffer cell columns as
   `test_form_note_indent_and_rules` does, not on the joined `rows()` string
@@ -253,8 +283,8 @@ like any text, never panicking; at 1x1 and 30x8
   - `Items` title carries the view icon; `Details` the kind icon, plain when
     nothing is selected; a folder named `Login` gets the folder icon;
   - key bar keys are bold accent, descriptions not dim;
-  - on the selected sidebar and list row the count and the user/host take
-    the row style;
+  - on the selected sidebar and list row, focused and unfocused, the count and
+    the user/host take the row style;
   - chooser rows in emoji and none mode;
   - one nerd-mode draw (a list row);
   - truncation at 80x24 and 30x8 with a wide-char (CJK/emoji) folder name
@@ -269,6 +299,8 @@ like any text, never panicking; at 1x1 and 30x8
 - README: `tui_icons` under *Configuration* (values, default, that Nerd Font
   mode needs a Nerd Font, that it does not lock the vault); a sentence in
   *Terminal UI*.
+- ADR 0007: one line in its record noting the icon modes and the
+  `tui_icons` key (no new ADR, decision 6).
 - CHANGELOG: unreleased section, through the `devkit:changelog-generator`
   skill (AGENTS.local.md).
 
