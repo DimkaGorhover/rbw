@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## ✨ Added
+
+* 🎨 `rbw tui` is easier to scan: icons for each view, item type and field,
+  badges on list rows for favorites, master-password re-prompt and TOTP,
+  bold item names with the username or host dimmed, bold keys in the key
+  bar, and sidebar counts dimmed and right-aligned
+  ([ADR 0007](docs/adr/0007-tui-port.md)).
+* 🎨 `rbw config set tui_icons emoji|nerd|none` picks the icon set: emoji
+  (default), [Nerd Font](https://www.nerdfonts.com/) glyphs for terminals
+  with a Nerd Font, or plain text (`*` marks favorites). Changing it does not
+  lock the vault. A bad value in `config.json` falls back to emoji with a
+  warning.
+* 🚦 Status messages say what happened: ✅ done, ⚠ needs attention (yellow,
+  for example "discard? Esc again"), ❌ failed (red). With `tui_icons none`
+  they start with `warning: ` or `error: `.
+
+## 🐛 Fixed
+
+* 🎨 Names with wide characters (CJK, emoji) no longer overflow their row in
+  `rbw tui` by one cell, which could hide the last character.
+* 🎨 A login with an empty username shows its website in the `rbw tui` list.
+
 ## [1.22.0] - 2026-12-06
 
 After upgrading, run `rbw stop-agent`: a new `rbw` cannot talk to an older
