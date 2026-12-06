@@ -47,8 +47,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | audit 2026-12-04 | Audit fixes: completion injection, git-credential lookalike hosts, exact `rm` to trash, editor `#` lines, sync_interval 0 loop, client cert on writes, pinentry/KDF/key-length/mlock hardening, atomic config, refresh-token keep, agent lock/accept/timeouts, TOTP, `--field`, skip undecryptable entries, 5 deps dropped, dead/duplicate code | P0 | taken | 12208e4..a1c0bd2 | [audit](superpowers/specs/2026-12-04-repo-audit.md) |
 | own | audit 2026-12-05 | Audit 2 fixes: pinentry escaping, git-credential plain get, `--full` with `-c` clipboard, ssh unlock timer, ssh accept retry, skip bad ssh/org keys, stderr escape stripping, get/code exit codes, single unlock prompt, oversized ciphertext, argon2/hmac zeroize, clipboard error and 45 s auto-clear, no request text in parse errors, vim undo/backup off, coalesced background sync, `--full` custom fields, identity sub-fields, helper scripts, reprompt list from server, shared add flow | P0 | taken | c828624..68858d4 | [audit](superpowers/specs/2026-12-05-repo-audit-2.md) |
 | rylos | tui (ae376ca, affb318, b9aefd6) | Terminal vault manager `rbw tui` | P2 | in progress | 2a2c28e, 3888dc0, c2279c9, 14a9337, 021904c (stage 1, 1.19.0) | [ADR 0007](adr/0007-tui-port.md); stages 2 to 5 pending |
-| rylos | 4a96f28 | TUI mouse: click, double/right click, wheel | P2 | ported | 08285fd, bbda6ce, 731121e | [ADR 0007](adr/0007-tui-port.md); shipped ahead of stage 5; e2e tmux checks not taken |
-| rylos | 3cb031a | TUI mouse: drag-to-copy in notes | P3 | pending | — | Stage 5 of [ADR 0007](adr/0007-tui-port.md) |
+| rylos | 4a96f28 | TUI mouse: click, double/right click, wheel | P2 | ported | 08285fd, bbda6ce, 731121e, 8830a2f | [ADR 0007](adr/0007-tui-port.md); shipped ahead of stage 5; e2e tmux checks not taken |
 | rylos 010d736, neumannt | cfe3a59, 4f4a9b0 | `DecryptMany` batch decrypt; one reprompt per entry | P2 | ported | 2ecc1d0, 81a9825 | [ADR 0007](adr/0007-tui-port.md); reprompt reworked into a 60 s per-entry grace |
 
 ## Pending
@@ -93,6 +92,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | review 2026-12-05 | A panicking background sync can leave the `AGAIN` follow-up flag set until the next notification | P3 | pending | — | Final review of audit 2 |
 | own | review 2026-12-05 | No test that a SecureNote's notes print once under `rbw get --full` | P3 | pending | — | Final review of audit 2 |
 | own | review 2026-12-05 | Clipboard `get_text`/`set_text` run under the state lock; an X11 clipboard hang stalls the agent | P3 | pending | — | Final review of audit 2 |
+| rylos | 3cb031a | TUI mouse: drag-to-copy in notes | P3 | pending | — | Stage 5 of [ADR 0007](adr/0007-tui-port.md) |
 
 ## Skipped
 

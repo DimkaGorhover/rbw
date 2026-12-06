@@ -400,6 +400,7 @@ mod tests {
             Some(Event::Key(ctrl_p)),
             Some(mouse(MouseEventKind::Up(MouseButton::Left), 0, 0)),
             Some(mouse(MouseEventKind::Moved, 0, 0)),
+            Some(mouse(MouseEventKind::Down(MouseButton::Middle), 0, 0)),
         ];
         run_with(&mut term, &mut app, &b, events.into_iter(), || {}).unwrap();
         assert!(app.status.as_deref().unwrap().starts_with("copied"));

@@ -1779,8 +1779,10 @@ mod tests {
         right(&mut app, &b, x, y);
         assert!(!app.help);
         app.help = true;
+        let before = (app.focus, app.selected);
         wheel(&mut app, &b, false, x, y);
         assert!(app.help);
+        assert_eq!((app.focus, app.selected), before);
     }
 
     #[test]
