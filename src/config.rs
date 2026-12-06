@@ -19,6 +19,12 @@ pub struct Config {
     #[serde(default = "default_pinentry")]
     pub pinentry: String,
     pub client_cert_path: Option<std::path::PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_generator"
+    )]
+    pub password_generator: Option<crate::pwgen::Options>,
     // backcompat, no longer generated in new configs
     #[serde(skip_serializing)]
     pub device_id: Option<String>,
@@ -37,9 +43,23 @@ impl Default for Config {
             sync_interval: default_sync_interval(),
             pinentry: default_pinentry(),
             client_cert_path: None,
+            password_generator: None,
             device_id: None,
         }
     }
+}
+
+// a bad hand-edited value must not stop the config from loading
+fn lenient_generator<'de, D>(
+    d: D,
+) -> std::result::Result<Option<crate::pwgen::Options>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value::<crate::pwgen::Options>(v)
+        .ok()
+        .map(crate::pwgen::Options::normalized))
 }
 
 pub fn default_lock_timeout() -> u64 {
@@ -208,5 +228,50 @@ pub async fn device_id(config: &Config) -> Result<String> {
             }
         })?;
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pwgen::Options;
+
+    #[test]
+    fn test_generator_key_absent() {
+        let cfg: Config = serde_json::from_str(r#"{"email":"a@b"}"#).unwrap();
+        assert_eq!(cfg.password_generator, None);
+        let v = serde_json::to_value(&cfg).unwrap();
+        assert!(v.get("password_generator").is_none());
+    }
+
+    #[test]
+    fn test_generator_key_partial() {
+        let cfg: Config = serde_json::from_str(
+            r#"{"email":"a@b","password_generator":{"length":30}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.password_generator,
+            Some(Options {
+                length: 30,
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn test_bad_generator_key_loads() {
+        for bad in [r#""junk""#, r#"{"mode":"nope"}"#, r#"{"length":"x"}"#] {
+            let json =
+                format!(r#"{{"email":"a@b","password_generator":{bad}}}"#);
+            let cfg: Config = serde_json::from_str(&json).unwrap();
+            assert_eq!(cfg.password_generator, None, "{bad}");
+            assert_eq!(cfg.email.as_deref(), Some("a@b"));
+        }
+        let cfg: Config = serde_json::from_str(
+            r#"{"email":"a@b","password_generator":{"length":2}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.password_generator.unwrap().length, 5);
     }
 }
