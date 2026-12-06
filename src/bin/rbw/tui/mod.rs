@@ -154,9 +154,9 @@ fn mouse_off(w: &mut impl std::io::Write) -> std::io::Result<()> {
 }
 
 /// reporting off, then the kernel's queued input discarded, so a pending
-/// report lands neither in the shell nor in a tty pinentry. The flush error
-/// is ignored (ENOTTY when stdin is not a tty); `tcflush` runs even when the
-/// write fails, and the write's result is returned.
+/// report lands neither in the shell nor in a tty pinentry. The `tcflush`
+/// error is ignored (ENOTTY when stdin is not a tty); `tcflush` runs even
+/// when the write fails, and the write's result is returned.
 fn mouse_off_and_flush() -> std::io::Result<()> {
     let res = mouse_off(&mut std::io::stdout());
     // no crossterm poll/read drain: after a SIGHUP its read loop can spin

@@ -349,6 +349,8 @@ impl App {
         if !counted(event) {
             return Ok(Outcome::Continue);
         }
+        // the press's time: the reload and `on_select` may wait for pinentry
+        let now = std::time::Instant::now();
         let reloaded = self.begin_input(b);
         let last = self.last_click.take();
         let pos = Position::new(event.column, event.row);
@@ -371,7 +373,8 @@ impl App {
         // acts on what the first click selected: the pane may have moved
         if left
             && last.is_some_and(|(at, cx, cy)| {
-                (cx, cy) == (pos.x, pos.y) && at.elapsed() < DOUBLE_CLICK
+                (cx, cy) == (pos.x, pos.y)
+                    && now.saturating_duration_since(at) < DOUBLE_CLICK
             })
         {
             self.enter(b)?;
@@ -442,8 +445,7 @@ impl App {
         // never on a border, blank space or the search box: Enter copies
         if hit {
             if left {
-                self.last_click =
-                    Some((std::time::Instant::now(), pos.x, pos.y));
+                self.last_click = Some((now, pos.x, pos.y));
             } else {
                 self.enter(b)?;
             }
@@ -1571,6 +1573,23 @@ mod tests {
         assert_eq!(app.focus, Focus::Details);
         assert_eq!(app.field_cursor, f.2);
         assert_eq!(app.details_scroll.get(), 0);
+    }
+
+    #[test]
+    fn test_right_click_field_copies_it() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (d, f) = {
+            let h = app.hits.borrow();
+            (h.details, h.fields[2])
+        };
+        assert_ne!(f.2, app.field_cursor);
+        right(&mut app, &b, d.x, f.0);
+        assert_eq!(app.field_cursor, f.2);
+        assert_eq!(copies(&b).len(), 1);
+        let label = app.details[f.2].label.to_lowercase();
+        assert_eq!(app.status, Some(format!("copied {label}")));
     }
 
     #[test]
