@@ -16,8 +16,6 @@ pub enum FormAction {
     OpenGenerator,
 }
 
-// drawn from Task 8
-#[allow(dead_code)]
 pub struct FormLine {
     pub label: String,
     pub value: Zeroizing<String>,
@@ -335,14 +333,10 @@ impl Form {
         self.dirty
     }
 
-    // drawn from Task 8
-    #[allow(dead_code)]
     pub fn kind(&self) -> DraftKind {
         self.kind
     }
 
-    // drawn from Task 8
-    #[allow(dead_code)]
     pub fn lines(&self) -> Vec<FormLine> {
         let masked = |s: &str| {
             if self.reveal || s.is_empty() {
@@ -414,8 +408,6 @@ impl Form {
     }
 
     /// index into `lines()`
-    // drawn from Task 8
-    #[allow(dead_code)]
     pub fn focused_line(&self) -> usize {
         self.focus
     }

@@ -134,8 +134,6 @@ impl Generator {
     }
 
     /// option rows only: the preview is drawn from `preview`
-    // drawn from Task 8
-    #[allow(dead_code)]
     pub fn rows(&self) -> Vec<(String, String, bool)> {
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
         self.row_list()

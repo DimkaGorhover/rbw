@@ -6,7 +6,7 @@ use ratatui::widgets::{
     Wrap,
 };
 
-use super::app::{App, Focus, Hits};
+use super::app::{App, Focus, Hits, Popup};
 use super::feed::{FieldValue, Kind, ListEntry};
 use super::sidebar;
 
@@ -98,6 +98,18 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         let s =
             crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ");
         f.render_widget(Paragraph::new(s), status);
+    }
+    match &app.popup {
+        Some(Popup::Chooser { selected, .. }) => {
+            draw_chooser(f, f.area(), *selected);
+        }
+        Some(Popup::Form { form, generator }) => {
+            draw_form(f, f.area(), form);
+            if let Some(g) = generator {
+                draw_generator(f, f.area(), g);
+            }
+        }
+        None => {}
     }
     if app.help {
         draw_help(f, f.area(), app.clipboard);
@@ -323,12 +335,147 @@ fn key_bar(clipboard: bool) -> String {
     keys.extend([
         "^R reveal",
         "^O open",
+        "^N new",
         "^S sync",
         "^L lock",
         "F1 help",
         "Esc quit",
     ]);
     keys.join("  ")
+}
+
+// a centred, cleared, bordered popup clipped to the frame (the status row
+// stays visible); returns the area inside the border above a one-row
+// footer, and the footer
+fn popup(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    (w, h): (u16, u16),
+    title: &str,
+) -> [Rect; 2] {
+    let area = Rect {
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    let (w, h) = (w.min(area.width), h.min(area.height));
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let block = pane(true, title);
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner)
+}
+
+fn footer(f: &mut ratatui::Frame, area: Rect, keys: &str) {
+    f.render_widget(Paragraph::new(keys).style(Style::new().fg(DIM)), area);
+}
+
+fn draw_chooser(f: &mut ratatui::Frame, area: Rect, selected: usize) {
+    let [body, keys] = popup(f, area, (36, 6), "New item");
+    let items = ["Login", "Secure note"].map(ListItem::new);
+    let mut state = ListState::default().with_selected(Some(selected));
+    f.render_stateful_widget(
+        List::new(items).highlight_style(row_style(true, true)),
+        body,
+        &mut state,
+    );
+    footer(f, keys, "↑↓ move  Enter select  Esc close");
+}
+
+// the first row to show so that the end of line `focus` is visible
+fn scroll_to(lines: &[Line], focus: usize, body: Rect) -> u16 {
+    let end = Paragraph::new(lines[..=focus.min(lines.len() - 1)].to_vec())
+        .wrap(Wrap { trim: false })
+        .line_count(body.width);
+    u16::try_from(end.saturating_sub(usize::from(body.height)))
+        .unwrap_or(u16::MAX)
+}
+
+fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
+    let title = match form.kind() {
+        crate::draft::DraftKind::Login => "New login",
+        crate::draft::DraftKind::SecureNote => "New secure note",
+    };
+    let [body, keys] = popup(f, area, (72, 26), title);
+    let form_lines = form.lines();
+    let mut lines = Vec::new();
+    for line in &form_lines {
+        let style = row_style(line.focused, true);
+        let mut value = line.value.split('\n');
+        // borrowed: drawing makes no copy of a revealed secret
+        lines.push(Line::from(vec![
+            Span::raw(if line.focused { "▶ " } else { "  " }),
+            Span::styled(
+                format!("{}: ", line.label),
+                Style::new().fg(ACCENT),
+            ),
+            Span::styled(value.next().unwrap_or(""), style),
+        ]));
+        for rest in value {
+            lines.push(Line::from(Span::styled(rest, style)));
+        }
+    }
+    // `focused_line` indexes `lines()`; a note spans several rows
+    let focus = form_lines
+        .iter()
+        .take(form.focused_line() + 1)
+        .map(|l| l.value.matches('\n').count() + 1)
+        .sum::<usize>()
+        .saturating_sub(1);
+    let top = scroll_to(&lines, focus, body);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((top, 0)),
+        body,
+    );
+    footer(
+        f,
+        keys,
+        "Tab next  ^S save  ^G generate  ^R reveal  ^D remove  Esc close",
+    );
+}
+
+fn draw_generator(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    g: &super::generator::Generator,
+) {
+    let [body, keys] = popup(f, area, (48, 14), "Generate password");
+    let rows = g.rows();
+    let mut lines: Vec<Line> = rows
+        .iter()
+        .map(|(label, value, focused)| {
+            Line::from(vec![
+                Span::raw(if *focused { "▶ " } else { "  " }),
+                Span::styled(format!("{label}: "), Style::new().fg(ACCENT)),
+                Span::styled(value.as_str(), row_style(*focused, true)),
+            ])
+        })
+        .collect();
+    let focus = rows.iter().position(|r| r.2).unwrap_or(0);
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled("Preview: ", Style::new().fg(ACCENT)),
+        Span::raw(if g.reveal { g.preview.as_str() } else { MASK }),
+    ]));
+    let top = scroll_to(&lines, focus, body);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((top, 0)),
+        body,
+    );
+    footer(
+        f,
+        keys,
+        "←→ change  ^G again  ^R reveal  Enter use  Esc back",
+    );
 }
 
 fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
@@ -356,11 +503,12 @@ fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
     rows.extend([
         ("^R", "show or hide secrets"),
         ("^O", "open the web address"),
+        ("^N", "new item"),
         ("^S", "sync"),
         ("^L", "lock and quit"),
         ("F1", "close this help"),
         ("Esc", "clear the filter, then quit"),
-        ("^C", "quit"),
+        ("^C", "quit; asks first only for an unsaved new item"),
     ]);
     let lines: Vec<Line> = rows
         .iter()
@@ -579,5 +727,128 @@ mod tests {
                 assert!(shown.contains("^C  quit"), "{w}x{h} {clipboard}");
             }
         }
+    }
+
+    use super::super::app::Popup;
+    use super::super::form::Form;
+    use super::super::generator::Generator;
+    use crate::draft::DraftKind;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(app: &mut App, code: KeyCode) {
+        let Some(Popup::Form { form, .. }) = &mut app.popup else {
+            panic!("no form");
+        };
+        form.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn type_str(app: &mut App, s: &str) {
+        for c in s.chars() {
+            key(app, KeyCode::Char(c));
+        }
+    }
+
+    fn open_form(app: &mut App) {
+        app.popup = Some(Popup::Form {
+            form: Box::new(Form::new(DraftKind::Login, vec![])),
+            generator: None,
+        });
+    }
+
+    #[test]
+    fn test_chooser_draws_choices() {
+        let mut app = app_with(vec![]);
+        app.popup = Some(Popup::Chooser {
+            selected: 0,
+            folders: vec![],
+        });
+        let shown = render(&app, 80, 20);
+        assert!(shown.contains("Login") && shown.contains("Secure note"));
+        render(&app, 10, 4);
+    }
+
+    #[test]
+    fn test_form_draws_masked_password() {
+        let mut app = app_with(vec![]);
+        open_form(&mut app);
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Tab);
+        type_str(&mut app, "hunter2");
+        let shown = render(&app, 80, 24);
+        assert!(shown.contains("Password") && shown.contains(MASK));
+        assert!(!shown.contains("hunter2"));
+    }
+
+    #[test]
+    fn test_form_draws_control_chars_neutralised() {
+        let mut app = app_with(vec![]);
+        open_form(&mut app);
+        type_str(&mut app, "a\x1b[31mb\u{202e}c");
+        let shown = render(&app, 80, 24);
+        assert!(!shown.contains('\x1b') && !shown.contains('\u{202e}'));
+        let Some(Popup::Form { form, .. }) = &app.popup else {
+            panic!()
+        };
+        assert_eq!(*form.draft().name, "a\x1b[31mb\u{202e}c");
+    }
+
+    #[test]
+    fn test_form_small_terminal_shows_focus() {
+        let mut app = app_with(vec![]);
+        open_form(&mut app);
+        let to_add = |app: &mut App| loop {
+            key(app, KeyCode::Tab);
+            let Some(Popup::Form { form, .. }) = &app.popup else {
+                panic!()
+            };
+            if form.lines()[form.focused_line()].label == "add field" {
+                break;
+            }
+        };
+        for _ in 0..6 {
+            to_add(&mut app);
+            key(&mut app, KeyCode::Enter);
+        }
+        to_add(&mut app);
+        key(&mut app, KeyCode::BackTab);
+        type_str(&mut app, "LASTVALUE");
+        assert!(render(&app, 30, 10).contains("LASTVALUE"));
+        render(&app, 10, 4);
+        render(&app, 1, 1);
+    }
+
+    #[test]
+    fn test_generator_draws_rows_and_masked_preview() {
+        let mut app = app_with(vec![]);
+        let g = Generator::new(rbw::pwgen::Options::default());
+        let preview = g.preview.to_string();
+        app.popup = Some(Popup::Form {
+            form: Box::new(Form::new(DraftKind::Login, vec![])),
+            generator: Some(g),
+        });
+        let shown = render(&app, 100, 30);
+        assert!(shown.contains("Length") && shown.contains("Symbols"));
+        assert!(shown.contains(MASK) && !shown.contains(&preview));
+        let Some(Popup::Form {
+            generator: Some(g), ..
+        }) = &mut app.popup
+        else {
+            panic!()
+        };
+        g.reveal = true;
+        assert!(render(&app, 100, 30).contains(&preview));
+        render(&app, 12, 5);
+    }
+
+    #[test]
+    fn test_help_lists_ctrl_n() {
+        let mut app = app_with(vec![]);
+        app.help = true;
+        let shown = render(&app, 100, 30);
+        assert!(shown.contains("^N") && shown.contains("new item"));
+        assert!(shown.contains("unsaved"));
+        // the taller help covers the key bar
+        app.help = false;
+        assert!(render(&app, 160, 20).contains("^N new"));
     }
 }
