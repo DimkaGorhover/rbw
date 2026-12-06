@@ -135,14 +135,21 @@ changed to an in-TUI form. Stage order is otherwise unchanged.
   which drops `IOl01|`) or Passphrase (3 to 20 EFF words). Enter saves the
   settings to the `password_generator` key of `config.json`. `rbw generate`
   and `rbw config set` do not use it.
+- The mouse (built ahead of this on `main`) works in the popups: they take
+  every mouse event, so nothing reaches the panes behind them. A click focuses
+  a row; a click on the focused row opens the chosen type, changes a choice
+  (folder, match, field type, boolean) or flips a generator switch. "add URI"
+  and "add field" act on one click. The wheel moves the focus.
 - This breaks the port spec's CLI-parity goal on purpose: the owner chose the
   TUI only. CLI flags for notes, TOTP and custom fields are a follow-up.
 
 Accepted:
 
-- `folders()` runs when the chooser opens and blocks the TUI for up to the
-  client's timeouts on a dead network. It falls back to the folders of the
-  listed entries.
+- The folder list is fetched in a background thread when the TUI starts and
+  after each sync, so Ctrl+N opens at once. If Ctrl+N comes before that fetch
+  ends it waits for it, and on a dead network for up to the client's
+  timeouts. A failed fetch is retried on the next Ctrl+N; the form then falls
+  back to the folders of the listed entries.
 - Older builds ignore `password_generator`, but their `rbw config set` drops
   it.
 - A token refresh that fails with a 5xx or timeout cannot be told apart from
@@ -161,13 +168,15 @@ Map (ours):
 
 | Ours | What |
 | -- | -- |
-| 5c9cd0f | `pwgen` generator |
-| 648cf8f | `password_generator` config key |
-| 95db2a8 | API add: fields, secure note, returned id |
-| 0a41ee2 | `Draft`, `commands::create`, debug-only create command |
-| c491815 | Backend methods: create, folders, generator settings |
-| 07f75a6 | Form and generator state |
-| ac26113 | App wiring |
-| 6265d03 | Drawing |
-| 93d5069 | e2e: a login and a secure note |
-| ff83801 | Final review: input flush after create, "created; reload failed" status, tests |
+| 7173637 | `pwgen` generator |
+| d060deb | `password_generator` config key |
+| 59583a6 | API add: fields, secure note, returned id |
+| a95a753 | `Draft`, `commands::create`, debug-only create command |
+| 9c7505f | Backend methods: create, folders, generator settings |
+| 790b308 | Form and generator state |
+| fd7fdd8 | App wiring |
+| 9758837 | Drawing |
+| 706da64 | e2e: a login and a secure note |
+| cf6053b | Final review: input flush after create, "created; reload failed" status, tests |
+| 1fcccdd | Form look: stars per character, emoji labels, group rules, note indent, no background on focus; folders prefetched |
+| cc2c6ef | Mouse in the chooser, form and generator |

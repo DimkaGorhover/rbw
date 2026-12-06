@@ -159,8 +159,11 @@ set` drop it.
 The mouse works too. A click picks the pane, entry, view or field under it. A
 double click or a right click on an entry, view or field does what Enter does,
 and the wheel moves the cursor in the pane under the pointer. A click closes
-the help. The terminal's own text selection needs Shift+drag (Option+drag in
-iTerm2).
+the help. In the new-item popups a click focuses a row, a second click on it
+changes a choice (folder, match, field type, boolean, a generator switch) or
+opens the chosen item type, a click on "add URI" or "add field" adds one, and
+the wheel moves the focus. The terminal's own text selection needs Shift+drag
+(Option+drag in iTerm2).
 
 Secrets are decrypted only when you reveal or copy them. For an entry that
 asks for the master password again (reprompt), you are asked once and that
