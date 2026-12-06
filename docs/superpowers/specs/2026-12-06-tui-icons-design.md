@@ -17,7 +17,7 @@ one, and bold where it helps the eye find things.
 - Icons on the sidebar, the list rows, the details labels, the pane titles,
   the search bar and the status line.
 - Bold and dim to separate what you look for from what explains it.
-- Status messages say whether they report success or failure.
+- Status messages say whether they report success, a warning or a failure.
 
 ## Non-goals
 
@@ -45,12 +45,17 @@ one, and bold where it helps the eye find things.
 1. Icons in the sidebar (All, Favorites, each kind, folders), on list rows (a
    kind icon plus favorite, reprompt and TOTP badges), on Details labels, in
    pane titles and on the search bar.
-1. Status messages get an ok/err kind: ✅, or a red ❌ for errors.
+1. Status messages get a kind: ok ✅, warn ⚠ (yellow) for prompts, notices
+   and partial success, err ❌ (red). (Widened from ok/err in spec review.)
 1. Bold: item names in the list (the username/host after them dimmed),
    Details labels in bold accent colour, keys in the key bar and help popup in
    bold accent colour with plain descriptions, sidebar counts dimmed and
    right-aligned.
 1. README and CHANGELOG updated; no ADR, nothing is backported.
+1. `none` mode keeps plain-text markers: `*` for favorite, `> ` as the search
+   prompt, `error: ` / `warning: ` prefixes on status. (Spec review.)
+1. Setting or unsetting `tui_icons` does not stop the agent (does not lock
+   the vault). (Spec review.)
 
 ## Approaches
 
@@ -74,21 +79,27 @@ A is the only one that keeps tests deterministic without new machinery.
   `Nerd`, `None`, serialized lowercase, `#[serde(default)]`.
   *My call:* deserialization is lenient like `password_generator`: an unknown
   value in the file falls back to `emoji` instead of failing the whole load
-  (anti-goal above). `rbw config set tui_icons <bad>` still errors.
-- `config_set` / `config_unset` in `src/bin/rbw/commands.rs` handle the key.
-  *My call:* changing `tui_icons` does not stop the agent (the comment there
-  is about keys changing with email or URL; icons never touch keys). If that
-  makes the code branchier than one early return, stopping the agent is
-  acceptable.
+  (anti-goal above). `rbw config set tui_icons <bad>` errors and leaves the
+  file unchanged.
+- `config_set` / `config_unset` in `src/bin/rbw/commands.rs` handle the key
+  (unset resets to `emoji`) and return after `config.save()` without calling
+  `stop_agent()` for this key: a running agent stays unlocked.
 - `tui::run` loads the mode once at start; a missing or unreadable config
   means `emoji`.
 
 ### Icon map
 
 `icon(name, mode) -> &'static str` replaces today's `icon(label)`. The
-returned string includes its trailing separator space, so `none` returns
-`""` and callers never add spacing of their own. Names cover the existing form
-and generator labels plus:
+returned string includes its trailing separator space; callers add none.
+
+- Unknown names (fallback): blank, as wide as an icon plus its separator in
+  that mode, so form values stay aligned: three spaces in emoji mode (emoji
+  are two cells), two in nerd mode (PUA glyphs are one cell), `""` in none.
+- The none-mode text markers of decision 7 are not icons: the callers that
+  need them (search prompt, favorite badge, status) supply the text when the
+  mode is `none`. `icon()` itself returns `""` for every name in none mode.
+
+Names cover the existing form and generator labels plus:
 
 | name | emoji | nerd (suggested, nf-fa) |
 | -- | -- | -- |
@@ -105,73 +116,127 @@ and generator labels plus:
 | TOTP badge / label | 🕑 | U+F017 clock_o |
 | search | 🔍 | U+F002 search |
 | ok status | ✅ | U+F00C check |
+| warn status | ⚡ | U+F071 warning |
 | error status | ❌ | U+F00D times |
+| Email | 📧 | U+F0E0 envelope |
+| Phone | 📞 | U+F095 phone |
+| Address / City / State / Postal code / Country | 🏠 | U+F015 home |
+| Number / Security code / Brand / Expiry month / Expiry year / Cardholder name | 💳 | U+F09D credit_card |
+| Public key / Private key / Fingerprint | 💻 | U+F120 terminal |
+| Notes | 📝 | (same as form `Note`) |
+| other fixed detail label (generic) | 🔹 | U+F111 circle |
+| custom field (any vault-named field) | 🧩 | (same as form `Field type`) |
+
+`⚡` (U+26A1) stands in for ⚠: U+26A0 needs VS16 to render as emoji, which
+the anti-goals forbid.
 
 Existing form labels keep their emoji; the builder picks nf-fa glyphs for
 them. Nerd glyphs come from the Font Awesome range (U+F000–U+F2E0), which kept
 its codepoints between Nerd Fonts v2 and v3 (the Material Design range moved).
-Each must be one codepoint. Unknown names keep today's two-space fallback in
-emoji and nerd mode, so form values stay aligned, and `""` in none mode.
+Each must be one codepoint.
 
 ### Main screen
 
-- **Search bar:** the `> ` prompt becomes the search icon (in none mode it
-  stays `> `).
+- **Search bar:** the `> ` prompt becomes the search icon; `> ` in none mode.
 - **Pane titles:** `Items (n)` gets the icon of the current sidebar view;
-  `Details` gets the selected entry's kind icon. `Views` stays plain.
+  `Details` gets the selected entry's kind icon, and stays plain when nothing
+  is selected. The `rbw` search pane, `Views` and the popup titles stay plain:
+  decision 3's "pane titles" is read as the panes whose content changes
+  (Items, Details).
 - **Sidebar:** each row is `icon label … count`, the count right-aligned and
   dimmed; the label is truncated first when the pane is narrow. Folders use
-  the folder icon, `No folder` its own.
+  the folder icon, `No folder` its own. The selected row is styled today with
+  `ListItem::style(row_style(..))` (draw.rs ~196); the dim count span must not
+  override the selected row's black-on-cyan foreground: on the selected row
+  the count takes the row's style.
 - **List rows:** `kind-icon Name badges  user-or-host`. Name bold; badges in
   the order favorite, reprompt, TOTP, only those that apply; the username or
-  host dimmed. The old `★ ` mark goes. Truncation keeps working on the whole
-  row's width; the name is cut before the badges if it has to be. The
-  selected row's highlight style still wins over the per-span styles enough
-  to stay readable (the dim span must not vanish on the cyan background).
+  host dimmed. The old `★ ` mark is replaced by the favorite badge (`* ` in
+  none mode; reprompt and TOTP badges have no none-mode text). Truncation
+  keeps working on the whole row's width; the name is cut before the badges
+  if it has to be. On the selected row the dim span takes the highlight
+  style, so it never vanishes on the cyan background.
 - **Details:** each label is `icon label: ` in bold accent colour, the value
-  plain. The TOTP line does the same.
-- **Key bar:** a `Line` of spans, each key bold accent, its description dim.
-  Same entries as today.
-- **Status line:** `App::status` carries a kind, ok or err. Errors draw the
-  error icon and red text; the rest draw the ok icon and plain text. The text
-  still goes through `strip_unprintable`. Every current assignment picks its
-  kind: an error is anything from a failed operation (`{e:#}`, "name is
-  required", "no TOTP", "no web address", missing clipboard); confirmations
-  ("synced", "copied …", "opened …") are ok. Builder sorts each of the ~25
-  sites by that rule.
+  plain. The TOTP line does the same. Labels come from `feed.rs`: fixed
+  labels (`Label::Fixed`) look up the table above, with the generic icon for
+  any fixed label not listed. A custom field's label is decrypted vault text
+  (`Label::Encrypted`) and never goes through the name lookup (a field named
+  "Length" must not get the generator's icon): it always gets the custom
+  field icon. `feed::Field` today has only `label: String`, so it gains a
+  marker telling a fixed label from a vault-named one (builder's choice of
+  shape).
+- **Key bar:** a `Line` of spans, each key bold accent, its description plain
+  (decision 5). Same entries as today. The whole bar is no longer dimmed.
+- **Status line:** `App::status` carries a kind: ok, warn or err. ok draws the
+  ok icon and plain text; warn the warn icon and yellow text; err the error
+  icon and red text. In none mode warn and err are prefixed `warning: ` and
+  `error: `. The text still goes through `strip_unprintable`.
+  `FormAction::Status` (form.rs:12) and `GenAction::Status` (generator.rs:9)
+  carry the kind too; app.rs passes it through. Classification of every
+  current message:
+  - ok: "synced", "copied …", "copied TOTP code", "opened …", "created".
+  - warn: "discard? Esc again", "quit and discard? Ctrl+C again", "vault
+    locked: new item discarded", "vault locked: secrets hidden", "folders:
+    offline list", "created; sync failed: …", "created; reload failed: …",
+    "created; <warning>", any status with a `created.warning` appended,
+    "save failed, but {name} was created: …".
+  - err: every `{e:#}` failure (`fail()`), "name is required", "no TOTP", "no
+    web address", the missing-value messages of copy, `NO_CLIPBOARD`,
+    "generator settings not saved/loaded: …", "at least one character set is
+    required", "vault locked: new item discarded: {e}", "save failed; {name}
+    was not created …", "save failed and sync failed: …".
+  - Any message the builder finds that is not listed: a failed action is
+    err, a prompt or partial success is warn, a confirmation is ok.
 
 ### Popups
 
 - Form and generator: use `icon(name, mode)`; nothing else changes.
 - Chooser: `Login` and `Secure note` rows take the kind icons from the map.
-- Help popup: keys bold accent, descriptions plain.
+- Help popup: unchanged; keys are already bold accent with plain
+  descriptions (draw.rs ~651). Only the mode-dependent icons, if any, apply.
+- Popup footers (`footer()`, chooser/form/generator key hints) stay dim:
+  they are secondary to the popup's rows. *My call.*
 
 ## Constraints
 
 - ratatui 0.30, no new dependencies.
 - Draw code stays free of secret copies (existing "borrowed" comments).
-- Existing `TestBackend` tests in `draw.rs` and `app.rs` that match on text
-  (e.g. `★`, `Login (2)`, `> `) are updated, not deleted.
+- Existing tests that break are updated, not deleted. Known: the ~35
+  `app.status` / `app.status.as_deref()` assertions in app.rs tests and the
+  `GenAction::Status` assertion in generator.rs tests (they gain the kind),
+  and draw.rs tests whose rendered rows gain icons.
 - MSRV 1.89.0.
 
 ## Tests
 
 - Config: `tui_icons` round-trips, defaults to emoji, an unknown value in the
-  file loads as emoji, `config set tui_icons bad` errors.
-- Icon map: every name returns `""` in none mode; no emoji contains U+FE0F;
-  every nerd glyph is one char.
-- Draw (TestBackend): a list row in emoji mode shows kind icon, name and
-  badges; in none mode no icon appears; an error status renders red with ❌;
-  sidebar counts end at the pane's right edge.
+  file loads as emoji, `config set tui_icons bad` errors, `config unset tui_icons` resets to emoji.
+- Icon map: every name returns `""` in none mode; the fallback width is 3 /
+  2 / 0 cells per mode; no emoji contains U+FE0F; every nerd glyph is one char.
+- Draw (TestBackend), asserting on buffer cell columns as
+  `test_form_note_indent_and_rules` does, not on the joined `rows()` string
+  (two-cell emoji break it):
+  - a list row in emoji mode shows kind icon, bold name, badges, dim user;
+  - in none mode a favorite row shows `* ` and no icon;
+  - an err status renders red with ❌; a warn status yellow; none mode
+    prefixes `error: `;
+  - sidebar counts end at the pane's right edge;
+  - Details: a fixed label shows its icon, a custom field named "Length"
+    shows the custom field icon.
+- Status classification: the app.rs tests that assert a status also assert
+  its kind.
 
 ## Docs
 
-- README: `tui_icons` under *Configuration*; a sentence in *Terminal UI*.
+- README: `tui_icons` under *Configuration* (values, default, that Nerd Font
+  mode needs a Nerd Font, that it does not lock the vault); a sentence in
+  *Terminal UI*.
 - CHANGELOG: unreleased section.
 
 ## Left to the builder
 
 - The exact nerd glyphs for the form labels, and verifying the suggested ones
-  render in a Nerd Font.
-- The shape of the status kind (enum or bool) and how call sites spell it.
+  are in the Font Awesome range.
+- The shape of the status kind and how call sites spell it.
+- The shape of the fixed/vault-named marker on `feed::Field`.
 - Where `TuiIcons` lives in `App` and how draw functions receive it.
