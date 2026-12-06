@@ -1,6 +1,6 @@
 # FIDO2 / WebAuthn 2FA at login (release A)
 
-Date: 2026-12-06. Status: draft.
+Date: 2026-12-06. Status: approved 2026-12-06.
 
 ## Intent
 
@@ -213,14 +213,16 @@ Within approach 1, how the agent tells the user to touch the key:
     PIN prompt never sends an Email 2FA mail). This is needed because the
     `getpin` wrapper returns `PinentryCancelled` for both a user cancel and
     a hangup.
-  - **Fall-through.** Otherwise, if the WebAuthn step fails before a token
-    is sent (Cancel in the plug-in dialog, PIN cancelled, timeout, key
-    error, and also the pre-device failures: provider 7 listed with no
-    challenge, or a `prepare` rejection such as an rpId mismatch), the
-    agent sends a `Progress` line with the full error text (so the
-    `rbw config set ui_url` hint is not lost) and moves on to the next
-    supported provider in the list. With none left, the error is returned
-    (Cancel with none left: "no security key").
+  - **Fall-through** (owner's decision: only the user's own choices move
+    on). Cancel in the plug-in dialog and Cancel at the key's PIN prompt
+    (a user cancel, not a client hangup) move on to the next supported
+    provider in the list, after a `Progress` line saying so. With none
+    left, the login ends with "no security key". Every other failure
+    before a token is sent (key error, touch timeout, `NoKey`, provider 7
+    listed with no challenge, a `prepare` rejection such as an rpId
+    mismatch) ends the login with its full error text (so the
+    `rbw config set ui_url` hint stays visible) and sends nothing else,
+    so no Email 2FA mail is triggered by a failure.
   - The next-step decision is a small pure function over (error kind,
     client gone, remaining providers), unit-tested.
   - A token the server rejects is fatal, with a message to run
@@ -249,7 +251,8 @@ shape: `ui_url` `https://vault.bitwarden.com`, rpId `vault.bitwarden.com`,
 AppID `https://vault.bitwarden.com/app-id.json`; a case where the rpId
 mismatch error names both hosts; a feature-off test of the "built
 without `fido2`" message; and the next-step function: next provider
-chosen, none left returns the device error, client gone gives no
+chosen on dialog Cancel and on PIN cancel, a key error or timeout ends
+the login without trying another provider, client gone gives no
 fall-through, Cancel with none left gives "no security key". The plug-in
 dialog loop is driven by a fake status source in a test (no key for 3 s →
 confirm called; OK → wait again; Cancel → `KeyCancelled`; key answers →
