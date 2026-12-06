@@ -8,7 +8,9 @@ use ratatui::widgets::{
 
 use super::app::{App, Focus, Hits, Popup};
 use super::feed::{FieldValue, Kind, ListEntry};
+use super::icons;
 use super::sidebar;
+use rbw::config::TuiIcons;
 
 const ACCENT: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
@@ -22,9 +24,13 @@ fn truncate(s: &str, width: usize) -> String {
     if unicode_width(s) <= width {
         return s.to_string();
     }
+    if width == 0 {
+        return String::new();
+    }
     let mut out = String::new();
     for c in s.chars() {
-        if unicode_width(&out) + 2 > width {
+        // measure the candidate: VS16 and ZWJ sequences change the width
+        if unicode_width(&format!("{out}{c}")) + 1 > width {
             break;
         }
         out.push(c);
@@ -67,35 +73,6 @@ fn marker(focused: bool) -> Span<'static> {
         Span::styled("▶ ", Style::new().fg(ACCENT).bold())
     } else {
         Span::raw("  ")
-    }
-}
-
-// single-codepoint emoji only: a variation selector (VS16) makes terminals
-// disagree on the width
-fn icon(label: &str) -> &'static str {
-    match label {
-        "Name" => "🔖",
-        "Username" => "👤",
-        "Password" => "🔑",
-        "TOTP" => "🕑",
-        "URI" => "🌐",
-        "Match" => "🎯",
-        "add URI" | "add field" => "➕",
-        "Folder" => "📁",
-        "Note" => "📝",
-        "Field type" => "🧩",
-        "Field name" => "🔤",
-        "Field value" => "💬",
-        "Mode" => "🎲",
-        "Length" => "📏",
-        "A-Z" => "🔠",
-        "a-z" => "🔡",
-        "0-9" => "🔢",
-        "Symbols" => "🔣",
-        "Avoid ambiguous" => "👀",
-        "Words" => "📚",
-        "Preview" => "🔍",
-        _ => "  ",
     }
 }
 
@@ -159,20 +136,19 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         f.render_widget(Paragraph::new(s), status);
     }
     // the topmost popup's rows take the clicks
-    let rows = match &app.popup {
-        Some(Popup::Chooser { selected, .. }) => {
-            Some(draw_chooser(f, f.area(), *selected))
-        }
-        Some(Popup::Form { form, generator }) => {
-            let rows = draw_form(f, f.area(), form);
-            Some(
-                generator
-                    .as_ref()
-                    .map_or(rows, |g| draw_generator(f, f.area(), g)),
-            )
-        }
-        None => None,
-    };
+    let rows =
+        match &app.popup {
+            Some(Popup::Chooser { selected, .. }) => {
+                Some(draw_chooser(f, f.area(), *selected, app.icons))
+            }
+            Some(Popup::Form { form, generator }) => {
+                let rows = draw_form(f, f.area(), form, app.icons);
+                Some(generator.as_ref().map_or(rows, |g| {
+                    draw_generator(f, f.area(), g, app.icons)
+                }))
+            }
+            None => None,
+        };
     if let Some((area, rows)) = rows {
         let mut h = app.hits.borrow_mut();
         h.popup_area = area;
@@ -460,9 +436,12 @@ fn draw_chooser(
     f: &mut ratatui::Frame,
     area: Rect,
     selected: usize,
+    mode: TuiIcons,
 ) -> PopupRows {
     let [body, keys] = popup(f, area, (36, 6), 1, "New item");
-    let items = ["🔐 Login", "📄 Secure note"].map(ListItem::new);
+    let items = [(Kind::Login, "Login"), (Kind::Note, "Secure note")].map(
+        |(k, l)| ListItem::new(format!("{}{l}", icons::kind_icon(k, mode))),
+    );
     let mut state = ListState::default().with_selected(Some(selected));
     f.render_stateful_widget(
         List::new(items)
@@ -493,6 +472,7 @@ fn draw_form(
     f: &mut ratatui::Frame,
     area: Rect,
     form: &super::form::Form,
+    mode: TuiIcons,
 ) -> PopupRows {
     let title = match form.kind() {
         crate::draft::DraftKind::Login => "New login",
@@ -524,7 +504,7 @@ fn draw_form(
         let head = Line::from(vec![
             marker(line.focused),
             Span::styled(
-                format!("{} {label}: ", icon(label)),
+                format!("{}{label}: ", icons::icon(label, mode)),
                 Style::new().fg(ACCENT),
             ),
             Span::styled(value.next().unwrap_or(""), style),
@@ -564,6 +544,7 @@ fn draw_generator(
     f: &mut ratatui::Frame,
     area: Rect,
     g: &super::generator::Generator,
+    mode: TuiIcons,
 ) -> PopupRows {
     let [body, keys] = popup(f, area, (48, 14), 2, "Generate password");
     let rows = g.rows();
@@ -573,7 +554,7 @@ fn draw_generator(
             Line::from(vec![
                 marker(*focused),
                 Span::styled(
-                    format!("{} {label}: ", icon(label)),
+                    format!("{}{label}: ", icons::icon(label, mode)),
                     Style::new().fg(ACCENT),
                 ),
                 Span::styled(value.as_str(), focus_style(*focused)),
@@ -591,7 +572,7 @@ fn draw_generator(
     lines.push(Line::from(vec![
         Span::raw("  "),
         Span::styled(
-            format!("{} Preview: ", icon("Preview")),
+            format!("{}Preview: ", icons::icon("Preview", mode)),
             Style::new().fg(ACCENT),
         ),
         Span::raw(stars),
@@ -899,7 +880,38 @@ mod tests {
         });
         let shown = render(&app, 80, 20);
         assert!(shown.contains("Login") && shown.contains("Secure note"));
+        let mut t = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        t.draw(|f| draw(f, &app)).unwrap();
+        let has = |t: &Terminal<TestBackend>, s: &str| {
+            t.backend()
+                .buffer()
+                .content()
+                .iter()
+                .any(|c| c.symbol() == s)
+        };
+        assert!(has(&t, "🔐") && has(&t, "📄"));
+        app.icons = TuiIcons::None;
+        t.draw(|f| draw(f, &app)).unwrap();
+        assert!(!has(&t, "🔐") && !has(&t, "📄"));
+        let shown = render(&app, 80, 20);
+        assert!(shown.contains("Login") && shown.contains("Secure note"));
         render(&app, 10, 4);
+    }
+
+    #[test]
+    fn test_truncate_wide_chars() {
+        assert_eq!(truncate("abc", 0), "");
+        for w in 0..12 {
+            for s in [
+                "日本語のフォルダ名",
+                "📁📁📁📁📁📁",
+                "abc日本",
+                "❤\u{FE0F}❤\u{FE0F}❤\u{FE0F}",
+                "👩\u{200D}💻👩\u{200D}💻",
+            ] {
+                assert!(unicode_width(&truncate(s, w)) <= w, "{s} {w}");
+            }
+        }
     }
 
     #[test]

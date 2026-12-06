@@ -161,6 +161,7 @@ pub struct App {
     pub status: Option<String>,
     pub help: bool,
     pub clipboard: bool,
+    pub icons: rbw::config::TuiIcons,
     pub hits: std::cell::RefCell<Hits>,
     /// the list's first visible row, kept across frames
     pub list_offset: std::cell::Cell<usize>,
@@ -262,6 +263,7 @@ impl App {
             status: None,
             help: false,
             clipboard: cfg!(feature = "clipboard"),
+            icons: rbw::config::TuiIcons::default(),
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
             popup: None,
@@ -1412,6 +1414,7 @@ pub mod test_support {
             status: None,
             help: false,
             clipboard: true,
+            icons: rbw::config::TuiIcons::default(),
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
             popup: None,

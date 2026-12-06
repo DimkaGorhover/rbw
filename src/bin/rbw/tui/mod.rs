@@ -3,6 +3,7 @@ mod draw;
 mod feed;
 mod form;
 mod generator;
+mod icons;
 mod query;
 mod sidebar;
 
@@ -27,6 +28,13 @@ extern "C" fn on_signal(_: libc::c_int) {
     SIGNALLED.store(true, Ordering::Relaxed);
 }
 
+// a bad or missing config is not worth failing the tui over
+fn icons_mode<E>(
+    cfg: Result<rbw::config::Config, E>,
+) -> rbw::config::TuiIcons {
+    cfg.map_or_else(|_| rbw::config::TuiIcons::default(), |c| c.tui_icons)
+}
+
 pub fn run() -> anyhow::Result<()> {
     crate::commands::unlock()?;
     let mut db = crate::commands::load_db()?;
@@ -40,6 +48,8 @@ pub fn run() -> anyhow::Result<()> {
     };
     // feed decryption may prompt: it runs on the normal screen
     let mut app = App::new(db, rbw::usage::Usage::load(), &real)?;
+    // before the alternate screen: a config warning shows on the normal one
+    app.icons = icons_mode(rbw::config::Config::load());
     // fetched now so that ^N opens at once
     real.prefetch_folders();
 
@@ -384,6 +394,17 @@ mod tests {
         MouseEventKind,
     };
     use std::cell::Cell;
+
+    #[test]
+    fn test_icons_mode() {
+        use rbw::config::{Config, TuiIcons};
+        assert_eq!(icons_mode(Err(anyhow::anyhow!("x"))), TuiIcons::Emoji);
+        let cfg = Config {
+            tui_icons: TuiIcons::Nerd,
+            ..Config::default()
+        };
+        assert_eq!(icons_mode(Ok::<_, anyhow::Error>(cfg)), TuiIcons::Nerd);
+    }
 
     fn run_events(
         b: &FakeBackend,
