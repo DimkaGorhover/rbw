@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## ✨ Added
+
+* 🖱️ `rbw tui` works with the mouse. A click picks a pane, an entry, a view
+  or a field. A double or right click on one does what Enter does: it copies
+  the field, or the password in the list. The wheel moves the cursor in the
+  pane under the pointer, and a click closes the help. Shift+drag (Option+drag
+  in iTerm2) still selects text. Ported from rylos
+  ([ADR 0007](docs/adr/0007-tui-port.md)).
+
+## 🔄 Changed
+
+* 🖱️ The `rbw tui` entry list keeps its scroll position. Moving up inside a
+  page now moves the highlight, instead of scrolling so the selected entry
+  sits on the bottom row.
+
 ## [1.19.1] - 2026-12-05
 
 After upgrading, run `rbw stop-agent`: a new `rbw` cannot talk to an older
