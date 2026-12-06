@@ -146,65 +146,149 @@ pub async fn login(
                 }
                 Err(rbw::error::Error::TwoFactorRequired {
                     providers,
+                    #[cfg(feature = "fido2")]
+                    webauthn,
                     sso_email_2fa_session_token,
                     ..
                 }) => {
-                    let supported_types = vec![
+                    let supported_types: Vec<_> = [
+                        #[cfg(feature = "fido2")]
+                        rbw::api::TwoFactorProviderType::WebAuthn,
                         rbw::api::TwoFactorProviderType::Authenticator,
                         rbw::api::TwoFactorProviderType::Yubikey,
                         rbw::api::TwoFactorProviderType::Email,
-                    ];
+                    ]
+                    .into_iter()
+                    .filter(|provider| providers.contains(provider))
+                    .collect();
 
-                    for provider in supported_types {
-                        if providers.contains(&provider) {
-                            if provider
-                                == rbw::api::TwoFactorProviderType::Email
-                            {
-                                if let Some(sso_email_2fa_session_token) =
-                                    sso_email_2fa_session_token
+                    #[cfg_attr(
+                        not(feature = "fido2"),
+                        expect(
+                            clippy::never_loop,
+                            reason = "only a WebAuthn cancel loops"
+                        )
+                    )]
+                    for &provider in &supported_types {
+                        let (
+                            access_token,
+                            refresh_token,
+                            kdf,
+                            iterations,
+                            memory,
+                            parallelism,
+                            protected_key,
+                        ) = match provider {
+                            #[cfg(feature = "fido2")]
+                            rbw::api::TwoFactorProviderType::WebAuthn => {
+                                let challenge = webauthn.as_ref().context(
+                                    "server did not provide a WebAuthn challenge",
+                                )?;
+                                let ui_url =
+                                    rbw::config::Config::load()?.ui_url();
+                                match crate::webauthn::authenticate(
+                                    sock,
+                                    environment,
+                                    &ui_url,
+                                    challenge.0.clone(),
+                                )
+                                .await
                                 {
-                                    rbw::actions::send_two_factor_email(
+                                    Ok(token) => rbw::actions::login(
                                         &email,
-                                        &sso_email_2fa_session_token,
+                                        password.clone(),
+                                        Some(&token),
+                                        Some(provider),
                                     )
-                                    .await?;
+                                    .await
+                                    .context(
+                                        "security key rejected; run `rbw login` again for a new challenge",
+                                    )?,
+                                    Err(failure) => {
+                                        // read after the failure: a failed
+                                        // progress send flips it just before
+                                        let client_gone = CLIENT_GONE
+                                            .try_with(|g| *g.borrow())
+                                            .unwrap_or(false);
+                                        let next = supported_types
+                                            .iter()
+                                            .skip_while(|&&p| p != provider)
+                                            .nth(1);
+                                        match after_key_failure(
+                                            KeyFailureKind::from(&failure),
+                                            client_gone,
+                                            next.is_some(),
+                                        ) {
+                                            KeyNext::FallThrough => {
+                                                if let Some(next) = next {
+                                                    crate::webauthn::progress(
+                                                        sock,
+                                                        &format!(
+                                                            "No security key used; trying {}.",
+                                                            next.header()
+                                                        ),
+                                                    )
+                                                    .await?;
+                                                }
+                                                continue;
+                                            }
+                                            KeyNext::NoSecurityKey => {
+                                                anyhow::bail!("no security key")
+                                            }
+                                            KeyNext::Stop => {
+                                                return Err(match failure {
+                                                    crate::webauthn::KeyFailure::Other(e)
+                                                        if !client_gone =>
+                                                    {
+                                                        e
+                                                    }
+                                                    _ => rbw::error::Error::PinentryCancelled.into(),
+                                                });
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            let (
-                                access_token,
-                                refresh_token,
-                                kdf,
-                                iterations,
-                                memory,
-                                parallelism,
-                                protected_key,
-                            ) = two_factor(
-                                environment,
-                                &email,
-                                password.clone(),
-                                provider,
-                            )
-                            .await?;
-                            login_success(
-                                state.clone(),
-                                access_token,
-                                refresh_token,
-                                kdf,
-                                iterations,
-                                memory,
-                                parallelism,
-                                protected_key,
-                                password,
-                                db,
-                                email,
-                            )
-                            .await?;
-                            break 'attempts;
-                        }
+                            _ => {
+                                if provider
+                                    == rbw::api::TwoFactorProviderType::Email
+                                {
+                                    if let Some(sso_email_2fa_session_token) =
+                                        sso_email_2fa_session_token
+                                    {
+                                        rbw::actions::send_two_factor_email(
+                                            &email,
+                                            &sso_email_2fa_session_token,
+                                        )
+                                        .await?;
+                                    }
+                                }
+                                two_factor(
+                                    environment,
+                                    &email,
+                                    password.clone(),
+                                    provider,
+                                )
+                                .await?
+                            }
+                        };
+                        login_success(
+                            state.clone(),
+                            access_token,
+                            refresh_token,
+                            kdf,
+                            iterations,
+                            memory,
+                            parallelism,
+                            protected_key,
+                            password,
+                            db,
+                            email,
+                        )
+                        .await?;
+                        break 'attempts;
                     }
-                    return Err(anyhow::anyhow!(
-                        "unsupported two factor methods: {providers:?}"
-                    ));
+                    return Err(unsupported_two_factor(&providers));
                 }
                 Err(rbw::error::Error::IncorrectPassword { message }) => {
                     if i == 3 {
@@ -226,6 +310,71 @@ pub async fn login(
     respond_ack(sock).await?;
 
     Ok(())
+}
+
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyFailureKind {
+    ClientGone,
+    KeyCancelled,
+    PinCancelled,
+    Other,
+}
+
+#[cfg(feature = "fido2")]
+impl From<&crate::webauthn::KeyFailure> for KeyFailureKind {
+    fn from(failure: &crate::webauthn::KeyFailure) -> Self {
+        match failure {
+            crate::webauthn::KeyFailure::ClientGone => Self::ClientGone,
+            crate::webauthn::KeyFailure::KeyCancelled => Self::KeyCancelled,
+            crate::webauthn::KeyFailure::PinCancelled => Self::PinCancelled,
+            crate::webauthn::KeyFailure::Other(_) => Self::Other,
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum KeyNext {
+    FallThrough,
+    NoSecurityKey,
+    Stop,
+}
+
+// Only the user's own cancel moves on, and never once the client is gone
+// (a hangup also reads as a PIN cancel; falling through could mail a code).
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+fn after_key_failure(
+    kind: KeyFailureKind,
+    client_gone: bool,
+    has_next: bool,
+) -> KeyNext {
+    match kind {
+        _ if client_gone => KeyNext::Stop,
+        KeyFailureKind::KeyCancelled | KeyFailureKind::PinCancelled
+            if has_next =>
+        {
+            KeyNext::FallThrough
+        }
+        KeyFailureKind::KeyCancelled | KeyFailureKind::PinCancelled => {
+            KeyNext::NoSecurityKey
+        }
+        KeyFailureKind::ClientGone | KeyFailureKind::Other => KeyNext::Stop,
+    }
+}
+
+fn unsupported_two_factor(
+    providers: &[rbw::api::TwoFactorProviderType],
+) -> anyhow::Error {
+    if !cfg!(feature = "fido2")
+        && providers.contains(&rbw::api::TwoFactorProviderType::WebAuthn)
+    {
+        anyhow::anyhow!(
+            "this account uses a security key, but rbw was built without the `fido2` feature"
+        )
+    } else {
+        anyhow::anyhow!("unsupported two factor methods: {providers:?}")
+    }
 }
 
 async fn two_factor(
@@ -1647,5 +1796,69 @@ mod tests {
             Ok(())
         );
         assert!(!r.live(&protected, t + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn next_step_cancel_falls_through() {
+        use super::{after_key_failure, KeyFailureKind, KeyNext};
+        for kind in
+            [KeyFailureKind::KeyCancelled, KeyFailureKind::PinCancelled]
+        {
+            assert_eq!(
+                after_key_failure(kind, false, true),
+                KeyNext::FallThrough
+            );
+        }
+    }
+
+    #[test]
+    fn next_step_cancel_none_left() {
+        use super::{after_key_failure, KeyFailureKind, KeyNext};
+        assert_eq!(
+            after_key_failure(KeyFailureKind::KeyCancelled, false, false),
+            KeyNext::NoSecurityKey
+        );
+    }
+
+    #[test]
+    fn next_step_failure_stops() {
+        use super::{after_key_failure, KeyFailureKind, KeyNext};
+        assert_eq!(
+            after_key_failure(KeyFailureKind::Other, false, true),
+            KeyNext::Stop
+        );
+    }
+
+    #[test]
+    fn next_step_client_gone_wins() {
+        use super::{after_key_failure, KeyFailureKind, KeyNext};
+        assert_eq!(
+            after_key_failure(KeyFailureKind::PinCancelled, true, true),
+            KeyNext::Stop
+        );
+        assert_eq!(
+            after_key_failure(KeyFailureKind::ClientGone, false, true),
+            KeyNext::Stop
+        );
+    }
+
+    #[cfg(not(feature = "fido2"))]
+    #[test]
+    fn unsupported_message_names_fido2_feature() {
+        let err = super::unsupported_two_factor(&[
+            rbw::api::TwoFactorProviderType::WebAuthn,
+        ]);
+        assert!(err.to_string().contains("fido2"), "{err}");
+    }
+
+    #[test]
+    fn unsupported_message_generic() {
+        let err = super::unsupported_two_factor(&[
+            rbw::api::TwoFactorProviderType::Duo,
+        ]);
+        assert!(
+            err.to_string().contains("unsupported two factor methods"),
+            "{err}"
+        );
     }
 }

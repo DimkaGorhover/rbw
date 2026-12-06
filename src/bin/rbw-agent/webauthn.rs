@@ -12,7 +12,6 @@ use authenticator::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
 use sha2::Digest as _;
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Request {
@@ -25,7 +24,6 @@ struct Request {
     extensions: Extensions,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 #[derive(serde::Deserialize)]
 struct Credential {
     id: String,
@@ -33,20 +31,17 @@ struct Credential {
     kind: String,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 #[derive(Default, serde::Deserialize)]
 struct Extensions {
     appid: Option<String>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 struct Authentication {
     args: SignArgs,
     client_data: Vec<u8>,
     timeout: std::time::Duration,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 fn decode(value: &str) -> anyhow::Result<Vec<u8>> {
     use base64::engine::{
         DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig,
@@ -60,7 +55,6 @@ fn decode(value: &str) -> anyhow::Result<Vec<u8>> {
     .context("invalid base64url in WebAuthn challenge")
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 fn prepare(
     ui_url: &str,
     challenge: serde_json::Value,
@@ -151,7 +145,6 @@ fn prepare(
     })
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 fn assertion_token(
     result: authenticator::SignResult,
     authentication: &Authentication,
@@ -195,7 +188,6 @@ fn assertion_token(
 const PLUG_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const PLUG_IN_ROUNDS: usize = 5;
 
-#[expect(dead_code, reason = "used from Task 7")]
 #[derive(Debug)]
 pub enum KeyFailure {
     ClientGone,
@@ -210,7 +202,6 @@ impl From<anyhow::Error> for KeyFailure {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 enum PlugIn<T> {
     Answered(T),
     Cancelled,
@@ -221,7 +212,6 @@ enum PlugIn<T> {
 // Waits `wait` for the key, then asks the user to plug it in, up to
 // PLUG_IN_ROUNDS times. `key` is pinned once, so an answer is never lost;
 // answering while the dialog is open drops (closes) the dialog.
-#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
 async fn plug_in_loop<T, A, C, F>(
     key: A,
     mut confirm: C,
@@ -265,7 +255,6 @@ impl Drop for Service {
     }
 }
 
-#[expect(dead_code, reason = "used from Task 7")]
 pub async fn progress(
     sock: &mut crate::sock::Sock,
     message: &str,
@@ -276,7 +265,6 @@ pub async fn progress(
     .await
 }
 
-#[expect(dead_code, reason = "used from Task 7")]
 pub async fn authenticate(
     sock: &mut crate::sock::Sock,
     environment: &rbw::protocol::Environment,
