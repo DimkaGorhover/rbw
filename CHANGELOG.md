@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+After upgrading, run `rbw stop-agent`: a new `rbw` cannot talk to an older
+running agent.
+
+## ✨ Added
+
+* 🔑 `rbw login` supports WebAuthn / FIDO2 security keys (such as a YubiKey)
+  as the second login step. Touch the key when asked; its PIN, if set, is
+  asked for through pinentry. If no key answers within about 3 seconds, a
+  "Plug in your security key" dialog appears: OK waits again, Cancel moves
+  on to your other 2FA method. Ctrl+C ends the login without sending a 2FA
+  email (pschmitt@fd8248fc, doy#383, [ADR 0008](docs/adr/0008-fido2-2fa.md)).
+* 🔑 A `base_url` of `https://api.bitwarden.com` now uses
+  `https://vault.bitwarden.com` as the web vault, as the EU URL already did.
+
+## 🔄 Changed
+
+* 🔑 Accounts with WebAuthn plus another 2FA method that log in without the
+  key (for example over SSH) now see the plug-in dialog after 3 seconds and
+  press Cancel to reach the other method.
+* 🔑 `rbw-pinentry-keyring` passes OK/Cancel dialogs through to the real
+  pinentry.
+* 📦 A default build on Linux now needs libudev and pkg-config
+  (`libudev-dev`, `pkg-config`); the Debian package depends on `libudev1`.
+  For musl, build with `--no-default-features --features clipboard`.
+
 ## [1.21.0] - 2026-12-06
 
 ## ✨ Added
