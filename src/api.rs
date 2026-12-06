@@ -757,6 +757,13 @@ struct SyncResPasswordHistory {
     password: Option<String>,
 }
 
+// serialise-only: `CipherSecureNote` above is what sync deserialises
+#[derive(serde::Serialize, Debug)]
+struct SecureNotePost {
+    #[serde(rename = "type")]
+    ty: u8,
+}
+
 #[derive(serde::Serialize, Debug)]
 struct CiphersPostReq {
     #[serde(rename = "type")]
@@ -766,11 +773,89 @@ struct CiphersPostReq {
     name: String,
     notes: Option<String>,
     login: Option<CipherLogin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fields: Option<Vec<CipherField>>,
+    #[serde(rename = "secureNote", skip_serializing_if = "Option::is_none")]
+    secure_note: Option<SecureNotePost>,
     #[serde(
         rename = "encryptedFor",
         skip_serializing_if = "Option::is_none"
     )]
     encrypted_for: Option<String>,
+}
+
+fn add_request(
+    name: &str,
+    data: &crate::db::EntryData,
+    fields: &[crate::db::Field],
+    notes: Option<&str>,
+    folder_id: Option<&str>,
+    encrypted_for: Option<String>,
+) -> Result<CiphersPostReq> {
+    let (ty, login, secure_note) = match data {
+        crate::db::EntryData::Login {
+            username,
+            password,
+            totp,
+            uris,
+        } => {
+            let uris = if uris.is_empty() {
+                None
+            } else {
+                Some(
+                    uris.iter()
+                        .map(|s| CipherLoginUri {
+                            uri: Some(s.uri.clone()),
+                            match_type: s.match_type,
+                        })
+                        .collect(),
+                )
+            };
+            (
+                1,
+                Some(CipherLogin {
+                    username: username.clone(),
+                    password: password.clone(),
+                    totp: totp.clone(),
+                    uris,
+                }),
+                None,
+            )
+        }
+        crate::db::EntryData::SecureNote => {
+            (2, None, Some(SecureNotePost { ty: 0 }))
+        }
+        _ => return Err(Error::UnsupportedEntryType),
+    };
+    let fields = (!fields.is_empty()).then(|| {
+        fields
+            .iter()
+            .map(|f| CipherField {
+                ty: f.ty,
+                name: f.name.clone(),
+                value: f.value.clone(),
+                linked_id: None,
+            })
+            .collect()
+    });
+    Ok(CiphersPostReq {
+        ty,
+        folder_id: folder_id.map(std::string::ToString::to_string),
+        name: name.to_string(),
+        notes: notes.map(std::string::ToString::to_string),
+        login,
+        fields,
+        secure_note,
+        encrypted_for,
+    })
+}
+
+fn added_id(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v.get("id")
+        .or_else(|| v.get("Id"))?
+        .as_str()
+        .map(std::string::ToString::to_string)
 }
 
 #[derive(serde::Deserialize, Debug)]
@@ -1198,43 +1283,18 @@ impl Client {
         access_token: &str,
         name: &str,
         data: &crate::db::EntryData,
+        fields: &[crate::db::Field],
         notes: Option<&str>,
         folder_id: Option<&str>,
-    ) -> Result<()> {
-        let crate::db::EntryData::Login {
-            username,
-            password,
-            totp,
-            uris,
-        } = data
-        else {
-            return Err(Error::UnsupportedEntryType);
-        };
-        let uris = if uris.is_empty() {
-            None
-        } else {
-            Some(
-                uris.iter()
-                    .map(|s| CipherLoginUri {
-                        uri: Some(s.uri.clone()),
-                        match_type: s.match_type,
-                    })
-                    .collect(),
-            )
-        };
-        let req = CiphersPostReq {
-            ty: 1,
-            folder_id: folder_id.map(std::string::ToString::to_string),
-            name: name.to_string(),
-            notes: notes.map(std::string::ToString::to_string),
-            login: Some(CipherLogin {
-                username: username.clone(),
-                password: password.clone(),
-                totp: totp.clone(),
-                uris,
-            }),
-            encrypted_for: access_token_user_id(access_token),
-        };
+    ) -> Result<Option<String>> {
+        let req = add_request(
+            name,
+            data,
+            fields,
+            notes,
+            folder_id,
+            access_token_user_id(access_token),
+        )?;
         let client = self.blocking_client()?;
         let res = client
             .post(self.api_url("/ciphers"))
@@ -1243,7 +1303,10 @@ impl Client {
             .send()
             .map_err(|source| Error::Reqwest { source })?;
         match res.status() {
-            reqwest::StatusCode::OK => Ok(()),
+            // the item exists either way, so an unreadable body is not an error
+            reqwest::StatusCode::OK => {
+                Ok(res.text().ok().and_then(|b| added_id(&b)))
+            }
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
             }
@@ -1679,6 +1742,116 @@ mod test {
 
     // rustls panics here, not at compile time, if no crypto provider (or
     // more than one, without a default) is linked in
+    fn login_data() -> crate::db::EntryData {
+        crate::db::EntryData::Login {
+            username: Some("u".into()),
+            password: Some("p".into()),
+            totp: None,
+            uris: vec![],
+        }
+    }
+
+    #[test]
+    fn test_add_request_login_with_fields() {
+        let fields = [
+            crate::db::Field {
+                ty: Some(FieldType::Text),
+                name: Some("n1".into()),
+                value: Some("v1".into()),
+                linked_id: None,
+            },
+            crate::db::Field {
+                ty: Some(FieldType::Boolean),
+                name: Some("n2".into()),
+                value: Some("true".into()),
+                linked_id: None,
+            },
+        ];
+        let req = add_request("nm", &login_data(), &fields, None, None, None)
+            .unwrap();
+        let v = serde_json::to_value(req).unwrap();
+        assert_eq!(v["type"], 1);
+        assert!(v["login"].is_object());
+        assert_eq!(
+            v["fields"],
+            serde_json::json!([
+                {"Type":0,"Name":"n1","Value":"v1","LinkedId":null},
+                {"Type":2,"Name":"n2","Value":"true","LinkedId":null},
+            ])
+        );
+        assert!(v.get("secureNote").is_none());
+    }
+
+    #[test]
+    fn test_add_request_secure_note() {
+        let req = add_request(
+            "nm",
+            &crate::db::EntryData::SecureNote,
+            &[],
+            Some("body"),
+            None,
+            None,
+        )
+        .unwrap();
+        let v = serde_json::to_value(req).unwrap();
+        assert_eq!(v["type"], 2);
+        assert_eq!(v["secureNote"], serde_json::json!({"type": 0}));
+        assert!(v.get("fields").is_none());
+        assert!(v["login"].is_null());
+    }
+
+    #[test]
+    fn test_add_request_unsupported() {
+        for data in [
+            crate::db::EntryData::Card {
+                cardholder_name: None,
+                number: None,
+                brand: None,
+                exp_month: None,
+                exp_year: None,
+                code: None,
+            },
+            crate::db::EntryData::Identity {
+                title: None,
+                first_name: None,
+                middle_name: None,
+                last_name: None,
+                address1: None,
+                address2: None,
+                address3: None,
+                city: None,
+                state: None,
+                postal_code: None,
+                country: None,
+                phone: None,
+                email: None,
+                ssn: None,
+                license_number: None,
+                passport_number: None,
+                username: None,
+            },
+            crate::db::EntryData::SshKey {
+                private_key: None,
+                public_key: None,
+                fingerprint: None,
+            },
+        ] {
+            assert!(matches!(
+                add_request("n", &data, &[], None, None, None),
+                Err(Error::UnsupportedEntryType)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_added_id() {
+        assert_eq!(added_id(r#"{"id":"x"}"#).as_deref(), Some("x"));
+        assert_eq!(added_id(r#"{"Id":"y"}"#).as_deref(), Some("y"));
+        for body in ["{}", "", "not json", "[1]"] {
+            assert_eq!(added_id(body), None);
+        }
+    }
+
     #[test]
     fn test_tls_clients_build() {
         reqwest::Client::builder().build().unwrap();

@@ -174,11 +174,12 @@ pub fn add(
     refresh_token: &str,
     name: &str,
     data: &crate::db::EntryData,
+    fields: &[crate::db::Field],
     notes: Option<&str>,
     folder_id: Option<&str>,
-) -> (Option<RefreshedTokens>, Result<()>) {
+) -> (Option<RefreshedTokens>, Result<Option<String>>) {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        add_once(access_token, name, data, notes, folder_id)
+        add_once(access_token, name, data, fields, notes, folder_id)
     })
 }
 
@@ -186,12 +187,12 @@ fn add_once(
     access_token: &str,
     name: &str,
     data: &crate::db::EntryData,
+    fields: &[crate::db::Field],
     notes: Option<&str>,
     folder_id: Option<&str>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let (client, _) = api_client()?;
-    client.add(access_token, name, data, notes, folder_id)?;
-    Ok(())
+    client.add(access_token, name, data, fields, notes, folder_id)
 }
 
 pub fn get_cipher(

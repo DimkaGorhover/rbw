@@ -1565,6 +1565,7 @@ fn add_login(
             uris,
             totp: None,
         },
+        &[],
         notes.as_deref(),
         folder_id.as_deref(),
     );
