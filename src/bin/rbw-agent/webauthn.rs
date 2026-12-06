@@ -2,21 +2,26 @@ use anyhow::{ensure, Context as _};
 use authenticator::{
     authenticatorservice::{AuthenticatorService, SignArgs},
     ctap2::server::{
-        AuthenticationExtensionsClientInputs, PublicKeyCredentialDescriptor,
+        AuthenticationExtensionsClientInputs,
+        AuthenticationExtensionsPRFInputs, AuthenticationExtensionsPRFValues,
+        PublicKeyCredentialDescriptor, PublicKeyCredentialUserEntity,
         UserVerificationRequirement,
     },
     errors::{AuthenticatorError, U2FTokenError},
     statecallback::StateCallback,
-    StatusPinUv, StatusUpdate,
+    SignResult, StatusPinUv, StatusUpdate,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
 use sha2::Digest as _;
+use zeroize::Zeroize as _;
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Request {
     challenge: String,
     rp_id: Option<String>,
+    #[serde(default)]
     allow_credentials: Vec<Credential>,
     timeout: Option<u64>,
     user_verification: Option<String>,
@@ -40,6 +45,8 @@ struct Authentication {
     args: SignArgs,
     client_data: Vec<u8>,
     timeout: std::time::Duration,
+    // passkey login: discoverable, `clientDataJSON`, user handle required
+    login: bool,
 }
 
 fn decode(value: &str) -> anyhow::Result<Vec<u8>> {
@@ -61,6 +68,82 @@ fn prepare(
 ) -> anyhow::Result<Authentication> {
     let request: Request = serde_json::from_value(challenge)
         .context("invalid WebAuthn request from server")?;
+    ensure!(
+        !request.allow_credentials.is_empty(),
+        "WebAuthn 2FA requires registered credential IDs"
+    );
+    prepare_request(ui_url, request)
+}
+
+// Passkey login: discoverable credentials allowed, UV and PRF forced.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
+fn prepare_login(
+    ui_url: &str,
+    options: serde_json::Value,
+) -> anyhow::Result<Authentication> {
+    let request: Request = serde_json::from_value(options)
+        .context("invalid WebAuthn request from server")?;
+    let mut authentication = with_prf(prepare_request(ui_url, request)?);
+    authentication.login = true;
+    Ok(authentication)
+}
+
+// PRF unlock against stored credential ids, with a local challenge.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
+fn prepare_unlock(
+    ui_url: &str,
+    credential_ids: &[String],
+) -> anyhow::Result<Authentication> {
+    let allow_credentials: Vec<_> = credential_ids
+        .iter()
+        .filter(|id| match decode(id) {
+            Ok(bytes) if !bytes.is_empty() => true,
+            _ => {
+                log::warn!("skipping unusable passkey credential id {id}");
+                false
+            }
+        })
+        .map(|id| Credential {
+            id: id.clone(),
+            kind: "public-key".to_owned(),
+        })
+        .collect();
+    ensure!(
+        !allow_credentials.is_empty(),
+        "no usable passkey credential ids"
+    );
+    let mut challenge = [0u8; 32];
+    rand::fill(&mut challenge[..]);
+    let request = Request {
+        challenge: URL_SAFE_NO_PAD.encode(challenge),
+        rp_id: None,
+        allow_credentials,
+        timeout: Some(60_000),
+        user_verification: Some("required".to_owned()),
+        extensions: Extensions::default(),
+    };
+    Ok(with_prf(prepare_request(ui_url, request)?))
+}
+
+fn with_prf(mut authentication: Authentication) -> Authentication {
+    authentication.args.user_verification_req =
+        UserVerificationRequirement::Required;
+    // The crate applies the "WebAuthn PRF" salt hash itself.
+    authentication.args.extensions.prf =
+        Some(AuthenticationExtensionsPRFInputs {
+            eval: Some(AuthenticationExtensionsPRFValues {
+                first: sha2::Sha256::digest(b"passwordless-login").to_vec(),
+                second: None,
+            }),
+            eval_by_credential: None,
+        });
+    authentication
+}
+
+fn prepare_request(
+    ui_url: &str,
+    request: Request,
+) -> anyhow::Result<Authentication> {
     let url = url::Url::parse(ui_url).context("invalid web vault URL")?;
     let host = url.domain().context("WebAuthn requires a domain name")?;
     ensure!(
@@ -95,10 +178,6 @@ fn prepare(
         "origin": origin,
         "crossOrigin": false,
     }))?;
-    ensure!(
-        !request.allow_credentials.is_empty(),
-        "WebAuthn 2FA requires registered credential IDs"
-    );
     let allow_list = request
         .allow_credentials
         .into_iter()
@@ -142,6 +221,7 @@ fn prepare(
         timeout: std::time::Duration::from_millis(
             request.timeout.unwrap_or(60_000).clamp(1_000, 120_000),
         ),
+        login: false,
     })
 }
 
@@ -154,18 +234,36 @@ fn assertion_token(
         .credentials
         .as_ref()
         .or_else(|| {
-            (authentication.args.allow_list.len() == 1)
+            (!authentication.login
+                && authentication.args.allow_list.len() == 1)
                 .then(|| &authentication.args.allow_list[0])
         })
         .context("security key did not identify the credential")?;
+    // A discoverable login may return any credential for this rpId.
     ensure!(
-        authentication
-            .args
-            .allow_list
-            .iter()
-            .any(|allowed| allowed.id == credential.id),
+        authentication.login
+            || authentication
+                .args
+                .allow_list
+                .iter()
+                .any(|allowed| allowed.id == credential.id),
         "security key returned an unrequested credential"
     );
+    let user_handle = assertion
+        .user
+        .map(|user| user.id)
+        .filter(|id| !id.is_empty())
+        .map(|id| URL_SAFE_NO_PAD.encode(id));
+    ensure!(
+        !authentication.login || user_handle.is_some(),
+        "security key returned no user handle"
+    );
+    // Bitwarden's login endpoint wants `clientDataJSON`; 2FA keeps release A's.
+    let client_data_key = if authentication.login {
+        "clientDataJSON"
+    } else {
+        "clientDataJson"
+    };
     let id = URL_SAFE_NO_PAD.encode(&credential.id);
     let mut extensions = serde_json::Map::new();
     if let Some(appid) = result.extensions.app_id {
@@ -177,12 +275,81 @@ fn assertion_token(
         "type": "public-key",
         "response": {
             "authenticatorData": URL_SAFE_NO_PAD.encode(assertion.auth_data.to_vec()),
-            "clientDataJson": URL_SAFE_NO_PAD.encode(&authentication.client_data),
+            client_data_key: URL_SAFE_NO_PAD.encode(&authentication.client_data),
             "signature": URL_SAFE_NO_PAD.encode(assertion.signature),
-            "userHandle": assertion.user.map(|user| URL_SAFE_NO_PAD.encode(user.id)),
+            "userHandle": user_handle,
         },
         "extensions": extensions,
     }).to_string())
+}
+
+fn select_by_email(
+    entities: &[PublicKeyCredentialUserEntity],
+    email: &str,
+) -> Option<usize> {
+    let email = email.to_lowercase();
+    entities.iter().position(|entity| {
+        entity
+            .name
+            .as_ref()
+            .is_some_and(|name| name.to_lowercase() == email)
+    })
+}
+
+// Copies the PRF output into locked memory and wipes the crate's copy.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
+fn prf_output(result: &mut SignResult) -> anyhow::Result<rbw::locked::Vec> {
+    let values = result
+        .extensions
+        .prf
+        .as_mut()
+        .and_then(|prf| prf.results.as_mut())
+        .context("security key returned no PRF output")?;
+    let mut prf = rbw::locked::Vec::new();
+    prf.extend(values.first.iter().copied());
+    values.first.zeroize();
+    if let Some(second) = &mut values.second {
+        second.zeroize();
+    }
+    Ok(prf)
+}
+
+// Index of the returned credential in `ids`; None if the key named none
+// and several were allowed.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
+fn credential_index(
+    result: &SignResult,
+    ids: &[String],
+) -> anyhow::Result<Option<usize>> {
+    let Some(credential) = &result.assertion.credentials else {
+        return Ok((ids.len() == 1).then_some(0));
+    };
+    let index = ids
+        .iter()
+        .position(|id| decode(id).is_ok_and(|id| id == credential.id))
+        .context("security key returned an unrequested credential")?;
+    Ok(Some(index))
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
+fn check_login_user(result: &SignResult, email: &str) -> anyhow::Result<()> {
+    ensure!(
+        result.assertion.credentials.is_some(),
+        "security key did not identify the credential"
+    );
+    let user = result
+        .assertion
+        .user
+        .as_ref()
+        .filter(|user| !user.id.is_empty())
+        .context("security key returned no user handle")?;
+    if let Some(name) = &user.name {
+        ensure!(
+            name.to_lowercase() == email.to_lowercase(),
+            "the passkey on this key belongs to {name}, not {email}"
+        );
+    }
+    Ok(())
 }
 
 const PLUG_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -273,6 +440,79 @@ pub async fn authenticate(
     challenge: serde_json::Value,
 ) -> Result<String, KeyFailure> {
     let authentication = prepare(ui_url, challenge)?;
+    let result =
+        run(Some(sock), environment, &authentication, &Select::First).await?;
+    Ok(assertion_token(result, &authentication)?)
+}
+
+#[expect(dead_code, reason = "wired in Task 5/6")]
+pub struct PasskeyAssertion {
+    pub device_response: String,
+    pub prf: Option<rbw::locked::Vec>,
+}
+
+#[expect(dead_code, reason = "wired in Task 5/6")]
+pub async fn passkey_login(
+    sock: &mut crate::sock::Sock,
+    environment: &rbw::protocol::Environment,
+    ui_url: &str,
+    options: serde_json::Value,
+    email: &str,
+) -> Result<PasskeyAssertion, KeyFailure> {
+    let authentication = prepare_login(ui_url, options)?;
+    let mut result = run(
+        Some(sock),
+        environment,
+        &authentication,
+        &Select::Email(email.to_owned()),
+    )
+    .await?;
+    // Taken first so the crate's copy is wiped even if the checks fail.
+    let prf = prf_output(&mut result).ok();
+    // Never send an assertion for another account.
+    check_login_user(&result, email)?;
+    Ok(PasskeyAssertion {
+        device_response: assertion_token(result, &authentication)?,
+        prf,
+    })
+}
+
+#[expect(dead_code, reason = "wired in Task 5/6")]
+pub struct PrfAssertion {
+    pub index: Option<usize>,
+    pub prf: rbw::locked::Vec,
+}
+
+#[expect(dead_code, reason = "wired in Task 5/6")]
+pub async fn prf_assertion(
+    sock: Option<&mut crate::sock::Sock>,
+    environment: &rbw::protocol::Environment,
+    ui_url: &str,
+    credential_ids: &[String],
+) -> Result<PrfAssertion, KeyFailure> {
+    let authentication = prepare_unlock(ui_url, credential_ids)?;
+    let mut result =
+        run(sock, environment, &authentication, &Select::First).await?;
+    let prf = prf_output(&mut result)?;
+    Ok(PrfAssertion {
+        index: credential_index(&result, credential_ids)?,
+        prf,
+    })
+}
+
+enum Select {
+    // all allowed credentials belong to this account
+    First,
+    #[expect(dead_code, reason = "wired in Task 5/6")]
+    Email(String),
+}
+
+async fn run(
+    mut sock: Option<&mut crate::sock::Sock>,
+    environment: &rbw::protocol::Environment,
+    authentication: &Authentication,
+    select: &Select,
+) -> Result<SignResult, KeyFailure> {
     let pinentry = crate::actions::config_pinentry()?;
     // ssh agent requests have no client; a live sender that never fires
     let (_keep, never) = tokio::sync::watch::channel(false);
@@ -365,17 +605,33 @@ pub async fn authenticate(
         PlugIn::ClientGone => return Err(KeyFailure::ClientGone),
     };
 
+    let mut unmatched = false;
     let status_loop = async {
         loop {
             if let Some(status) = status.take() {
-                handle_status(status, sock, environment, &pinentry).await?;
+                handle_status(
+                    status,
+                    sock.as_deref_mut(),
+                    environment,
+                    &pinentry,
+                    select,
+                    &mut unmatched,
+                )
+                .await?;
             }
             tokio::select! {
                 result = &mut result_rx => {
+                    let result = result
+                        .context("FIDO operation ended without a result")?;
+                    if let (true, Select::Email(email), Err(AuthenticatorError::CancelledByUser)) =
+                        (unmatched, select, &result)
+                    {
+                        return Err(KeyFailure::Other(anyhow::anyhow!(
+                            "no passkey for {email} on this key"
+                        )));
+                    }
                     return Ok::<_, KeyFailure>(
-                        result
-                            .context("FIDO operation ended without a result")?
-                            .context("security key authentication failed")?,
+                        result.context("security key authentication failed")?,
                     );
                 }
                 Some(next) = updates_rx.recv() => status = Some(next),
@@ -393,18 +649,22 @@ pub async fn authenticate(
             )));
         }
     };
-    Ok(assertion_token(result, &authentication)?)
+    Ok(result)
 }
 
 async fn handle_status(
     status: StatusUpdate,
-    sock: &mut crate::sock::Sock,
+    sock: Option<&mut crate::sock::Sock>,
     environment: &rbw::protocol::Environment,
     pinentry: &str,
+    select: &Select,
+    unmatched: &mut bool,
 ) -> Result<(), KeyFailure> {
     match status {
         StatusUpdate::PresenceRequired | StatusUpdate::SelectDeviceNotice => {
-            progress(sock, "Touch your security key.").await?;
+            if let Some(sock) = sock {
+                progress(sock, "Touch your security key.").await?;
+            }
         }
         StatusUpdate::PinUvError(status) => {
             let (sender, error) = match status {
@@ -422,12 +682,14 @@ async fn handle_status(
                     (sender, Some(error))
                 }
                 StatusPinUv::InvalidUv(_) => {
-                    progress(
-                        sock,
-                        "Security key verification failed; try again on \
-                         the key.",
-                    )
-                    .await?;
+                    if let Some(sock) = sock {
+                        progress(
+                            sock,
+                            "Security key verification failed; try again \
+                             on the key.",
+                        )
+                        .await?;
+                    }
                     return Ok(());
                 }
                 status => {
@@ -436,10 +698,16 @@ async fn handle_status(
                     )))
                 }
             };
+            // Without a client there is no progress line saying to touch.
+            let description = if sock.is_some() {
+                "Enter the PIN for your FIDO security key."
+            } else {
+                "Enter the PIN for your FIDO security key, then touch the key."
+            };
             let pin = match crate::actions::getpin(
                 pinentry,
                 "Security Key PIN",
-                "Enter the PIN for your FIDO security key.",
+                description,
                 error.as_deref(),
                 environment,
                 true,
@@ -463,10 +731,15 @@ async fn handle_status(
                 .send(authenticator::Pin::new(pin))
                 .context("security key stopped waiting for a PIN")?;
         }
-        StatusUpdate::SelectResultNotice(sender, _) => {
-            // All allowed credentials belong to this login account.
+        StatusUpdate::SelectResultNotice(sender, entities) => {
+            let choice = match select {
+                Select::First => Some(0),
+                Select::Email(email) => select_by_email(&entities, email),
+            };
+            // None makes the crate cancel; run reports it as no passkey.
+            *unmatched = choice.is_none();
             sender
-                .send(Some(0))
+                .send(choice)
                 .context("failed to select security key credential")?;
         }
         StatusUpdate::InteractiveManagement(_) => {
@@ -703,6 +976,204 @@ mod tests {
         assert!(text.contains("evil.example"), "{text}");
         assert!(text.contains("vault.bitwarden.com"), "{text}");
         assert!(text.contains("rbw config set ui_url"), "{text}");
+    }
+
+    fn login_options() -> serde_json::Value {
+        json!({
+            "challenge": "AQID", "rpId": "vault.bitwarden.com",
+            "allowCredentials": [], "userVerification": "required",
+            "timeout": 60000,
+        })
+    }
+
+    fn assert_prf(authentication: &Authentication) {
+        let ext = &authentication.args.extensions;
+        assert_eq!(
+            ext.prf.as_ref().unwrap().eval.as_ref().unwrap().first,
+            sha2::Sha256::digest(b"passwordless-login").to_vec()
+        );
+        assert!(ext.hmac_get_secret.is_none());
+        assert_eq!(
+            authentication.args.user_verification_req,
+            UserVerificationRequirement::Required
+        );
+    }
+
+    fn user(
+        id: &[u8],
+        name: Option<&str>,
+    ) -> authenticator::ctap2::server::PublicKeyCredentialUserEntity {
+        authenticator::ctap2::server::PublicKeyCredentialUserEntity {
+            id: id.to_vec(),
+            name: name.map(str::to_owned),
+            display_name: None,
+        }
+    }
+
+    fn login_result() -> authenticator::SignResult {
+        let mut result = result();
+        result.assertion.credentials = Some(PublicKeyCredentialDescriptor {
+            id: vec![4, 5, 6],
+            transports: vec![],
+        });
+        result.assertion.user =
+            Some(user(&[7, 8, 9], Some("me@example.com")));
+        result
+    }
+
+    #[test]
+    fn prepare_login_discoverable_with_prf() {
+        let authentication =
+            prepare_login("https://vault.bitwarden.com", login_options())
+                .unwrap();
+        assert_eq!(authentication.args.allow_list, []);
+        assert_prf(&authentication);
+        let data: serde_json::Value =
+            serde_json::from_slice(&authentication.client_data).unwrap();
+        assert_eq!(data["challenge"], "AQID");
+    }
+
+    #[test]
+    fn prepare_login_keeps_origin_checks() {
+        let mut options = login_options();
+        options["rpId"] = "evil.com".into();
+        let Err(err) = prepare_login("https://vault.bitwarden.com", options)
+        else {
+            panic!("expected error");
+        };
+        let text = err.to_string();
+        assert!(text.contains("evil.com"), "{text}");
+        assert!(text.contains("vault.bitwarden.com"), "{text}");
+        assert!(prepare_login("http://vault.bitwarden.com", login_options())
+            .is_err());
+    }
+
+    #[test]
+    fn prepare_unlock_uses_ids_and_random_challenge() {
+        let ids = ["AQID".to_owned(), "BAUG".to_owned()];
+        let first =
+            prepare_unlock("https://vault.example.com", &ids).unwrap();
+        let ids_out: Vec<_> =
+            first.args.allow_list.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(ids_out, [vec![1, 2, 3], vec![4, 5, 6]]);
+        assert_eq!(first.args.relying_party_id, "vault.example.com");
+        assert_eq!(first.timeout.as_secs(), 60);
+        assert_prf(&first);
+        let second =
+            prepare_unlock("https://vault.example.com", &ids).unwrap();
+        let challenge = |a: &Authentication| {
+            let data: serde_json::Value =
+                serde_json::from_slice(&a.client_data).unwrap();
+            decode(data["challenge"].as_str().unwrap()).unwrap()
+        };
+        assert_eq!(challenge(&first).len(), 32);
+        assert_eq!(challenge(&second).len(), 32);
+        assert_ne!(challenge(&first), challenge(&second));
+        assert!(prepare_unlock("https://vault.example.com", &[]).is_err());
+        assert!(prepare_unlock(
+            "https://vault.example.com",
+            &["!bad!".to_owned()]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn unlock_matches_credential_by_bytes() {
+        let ids = ["AQID".to_owned(), "BAUG".to_owned()];
+        let mut result = login_result();
+        assert_eq!(credential_index(&result, &ids).unwrap(), Some(1));
+        let padded = ["!bad!".to_owned(), "AQI=".to_owned()];
+        result.assertion.credentials.as_mut().unwrap().id = vec![1, 2];
+        assert_eq!(credential_index(&result, &padded).unwrap(), Some(1));
+        result.assertion.credentials.as_mut().unwrap().id = vec![99];
+        assert!(credential_index(&result, &ids).is_err());
+        result.assertion.credentials = None;
+        assert_eq!(credential_index(&result, &ids[..1]).unwrap(), Some(0));
+        assert_eq!(credential_index(&result, &ids).unwrap(), None);
+    }
+
+    #[test]
+    fn login_assertion_wire_format() {
+        let authentication =
+            prepare_login("https://vault.bitwarden.com", login_options())
+                .unwrap();
+        let token: serde_json::Value = serde_json::from_str(
+            &assertion_token(login_result(), &authentication).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(token["id"], "BAUG");
+        assert!(token["response"].get("clientDataJson").is_none());
+        assert_eq!(
+            decode(token["response"]["clientDataJSON"].as_str().unwrap())
+                .unwrap(),
+            authentication.client_data
+        );
+        assert_eq!(token["response"]["userHandle"], "BwgJ");
+    }
+
+    #[test]
+    fn login_assertion_requires_credential_and_user() {
+        let authentication =
+            prepare_login("https://vault.bitwarden.com", login_options())
+                .unwrap();
+        assert!(assertion_token(login_result(), &authentication).is_ok());
+        let mut no_credential = login_result();
+        no_credential.assertion.credentials = None;
+        assert!(assertion_token(no_credential, &authentication).is_err());
+        let mut no_user = login_result();
+        no_user.assertion.user = None;
+        assert!(assertion_token(no_user, &authentication).is_err());
+        let mut empty_id = login_result();
+        empty_id.assertion.user = Some(user(&[], Some("me@example.com")));
+        assert!(assertion_token(empty_id, &authentication).is_err());
+    }
+
+    #[test]
+    fn prf_output_missing_is_failure() {
+        use authenticator::ctap2::server::{
+            AuthenticationExtensionsPRFOutputs,
+            AuthenticationExtensionsPRFValues,
+        };
+        let mut result = result();
+        assert!(prf_output(&mut result).is_err());
+        result.extensions.prf = Some(AuthenticationExtensionsPRFOutputs {
+            enabled: None,
+            results: None,
+        });
+        assert!(prf_output(&mut result).is_err());
+        result.extensions.prf.as_mut().unwrap().results =
+            Some(AuthenticationExtensionsPRFValues {
+                first: vec![3; 32],
+                second: None,
+            });
+        assert_eq!(prf_output(&mut result).unwrap().data(), [3; 32]);
+        let left = result.extensions.prf.unwrap().results.unwrap().first;
+        assert!(left.iter().all(|&b| b == 0), "crate copy not zeroized");
+    }
+
+    #[test]
+    fn login_rejects_other_account_name() {
+        let mut result = login_result();
+        assert!(check_login_user(&result, "ME@example.com").is_ok());
+        assert!(check_login_user(&result, "other@example.com").is_err());
+        result.assertion.user = Some(user(&[7], None));
+        assert!(check_login_user(&result, "other@example.com").is_ok());
+        result.assertion.user = Some(user(&[], None));
+        assert!(check_login_user(&result, "me@example.com").is_err());
+        result.assertion.credentials = None;
+        result.assertion.user = Some(user(&[7], None));
+        assert!(check_login_user(&result, "me@example.com").is_err());
+    }
+
+    #[test]
+    fn select_by_email_picks_case_insensitively() {
+        let entities = [
+            user(&[1], None),
+            user(&[2], Some("x@y.z")),
+            user(&[3], Some("Me@Example.com")),
+        ];
+        assert_eq!(select_by_email(&entities, "me@example.com"), Some(2));
+        assert_eq!(select_by_email(&entities, "no@example.com"), None);
     }
 
     const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
