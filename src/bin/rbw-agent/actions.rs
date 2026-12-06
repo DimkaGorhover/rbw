@@ -768,44 +768,41 @@ pub async fn sync(
         tokens.clone().store(&mut current);
         save_db(&current).await?;
     }
-    let (protected_key, protected_private_key, protected_org_keys, entries) =
-        match res {
-            Ok(res) => res,
-            // the server will never accept this refresh token again, so
-            // retrying on every sync interval would just repeat the same
-            // rejection. remember that instead, so that syncing fails without
-            // contacting the server until the next `rbw login`.
-            Err(rbw::error::Error::RefreshTokenInvalid) => {
-                log::warn!(
+    let data = match res {
+        Ok(res) => res,
+        // the server will never accept this refresh token again, so
+        // retrying on every sync interval would just repeat the same
+        // rejection. remember that instead, so that syncing fails without
+        // contacting the server until the next `rbw login`.
+        Err(rbw::error::Error::RefreshTokenInvalid) => {
+            log::warn!(
                 "refresh token rejected: archive changes in Bitwarden are not seen until 'rbw login'"
             );
-                // a concurrent sync may have rotated the token while this
-                // request was in flight, in which case the stored one is still
-                // valid, so only mark it if it is still the one we sent
-                let mut current = load_db()?;
-                if current.refresh_token.as_deref()
-                    == Some(refresh_token.as_str())
-                {
-                    current.refresh_token_rejected = true;
-                    save_db(&current).await?;
-                }
-                return Err(rbw::error::Error::RefreshTokenInvalid)
-                    .context("failed to sync database from server");
+            // a concurrent sync may have rotated the token while this
+            // request was in flight, in which case the stored one is still
+            // valid, so only mark it if it is still the one we sent
+            let mut current = load_db()?;
+            if current.refresh_token.as_deref()
+                == Some(refresh_token.as_str())
+            {
+                current.refresh_token_rejected = true;
+                save_db(&current).await?;
             }
-            Err(e) => {
-                return Err(e).context("failed to sync database from server");
-            }
-        };
-    state.lock().await.set_master_password_reprompt(&entries);
+            return Err(rbw::error::Error::RefreshTokenInvalid)
+                .context("failed to sync database from server");
+        }
+        Err(e) => {
+            return Err(e).context("failed to sync database from server");
+        }
+    };
+    state
+        .lock()
+        .await
+        .set_master_password_reprompt(&data.entries);
     if let Some(tokens) = tokens {
         tokens.store(&mut db);
     }
-    db.protected_key = Some(protected_key);
-    db.protected_private_key = Some(protected_private_key);
-    db.protected_org_keys = protected_org_keys;
-    db.entries = entries;
-    db.archive_aware = true;
-    db.favorites_synced = true;
+    apply_sync(&mut db, data);
     save_db(&db).await?;
 
     if let Err(e) = subscribe_to_notifications(state.clone()).await {
@@ -817,6 +814,16 @@ pub async fn sync(
     }
 
     Ok(())
+}
+
+fn apply_sync(db: &mut rbw::db::Db, data: rbw::api::SyncData) {
+    db.protected_key = Some(data.protected_key);
+    db.protected_private_key = Some(data.protected_private_key);
+    db.protected_org_keys = data.protected_org_keys;
+    db.entries = data.entries;
+    db.prf_options = data.prf_options;
+    db.archive_aware = true;
+    db.favorites_synced = true;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1583,6 +1590,7 @@ pub async fn find_ssh_private_key(
 
 #[cfg(test)]
 mod tests {
+    use super::apply_sync;
     use super::{
         getpin, is_pinentry_failure, no_prompt_gate, reprompt_decision,
         reprompt_hash, unlock_guard, PromptCancelled, RepromptDecision,
@@ -1590,6 +1598,30 @@ mod tests {
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn sync_replaces_prf_options() {
+        let opt = |id: &str| rbw::db::PrfOption {
+            credential_id: id.to_string(),
+            encrypted_private_key: String::new(),
+            encrypted_user_key: String::new(),
+        };
+        let mut db = rbw::db::Db {
+            prf_options: vec![opt("old1"), opt("old2")],
+            ..rbw::db::Db::default()
+        };
+        apply_sync(
+            &mut db,
+            rbw::api::SyncData {
+                protected_key: "k".to_string(),
+                protected_private_key: "p".to_string(),
+                protected_org_keys: std::collections::HashMap::new(),
+                entries: vec![],
+                prf_options: vec![opt("new")],
+            },
+        );
+        assert_eq!(db.prf_options, vec![opt("new")]);
+    }
 
     #[test]
     fn test_only_pinentry_failure_is_cancel() {

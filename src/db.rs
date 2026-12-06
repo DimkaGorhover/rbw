@@ -182,6 +182,19 @@ pub struct HistoryEntry {
     pub password: String,
 }
 
+// a passkey the user can unlock with: the server's webauthn PRF options
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq,
+)]
+pub struct PrfOption {
+    #[serde(rename = "CredentialId", alias = "credentialId")]
+    pub credential_id: String,
+    #[serde(rename = "EncryptedPrivateKey", alias = "encryptedPrivateKey")]
+    pub encrypted_private_key: String,
+    #[serde(rename = "EncryptedUserKey", alias = "encryptedUserKey")]
+    pub encrypted_user_key: String,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Default, Debug)]
 pub struct Db {
     pub access_token: Option<String>,
@@ -210,6 +223,9 @@ pub struct Db {
     pub protected_org_keys: std::collections::HashMap<String, String>,
 
     pub entries: Vec<Entry>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prf_options: Vec<PrfOption>,
 }
 
 impl Db {
@@ -373,6 +389,30 @@ mod test {
     fn test_old_db_is_not_favorites_synced() {
         let db: Db = serde_json::from_str(OLD_DB_JSON).unwrap();
         assert!(!db.favorites_synced);
+    }
+
+    #[test]
+    fn test_old_db_has_no_prf_options() {
+        let db: Db = serde_json::from_str(OLD_DB_JSON).unwrap();
+        assert_eq!(db.prf_options, vec![]);
+        let json = serde_json::to_string(&db).unwrap();
+        assert!(!json.contains("prf_options"));
+    }
+
+    #[test]
+    fn test_prf_options_roundtrip() {
+        let db = Db {
+            prf_options: vec![PrfOption {
+                credential_id: "AQID".to_string(),
+                encrypted_private_key: "2.a|b|c".to_string(),
+                encrypted_user_key: "4.d".to_string(),
+            }],
+            ..Db::default()
+        };
+        let back: Db =
+            serde_json::from_str(&serde_json::to_string(&db).unwrap())
+                .unwrap();
+        assert_eq!(back.prf_options, db.prf_options);
     }
 
     #[test]

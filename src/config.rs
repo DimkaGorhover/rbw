@@ -25,6 +25,8 @@ pub struct Config {
         deserialize_with = "lenient_generator"
     )]
     pub password_generator: Option<crate::pwgen::Options>,
+    #[serde(default)]
+    pub fido2_unlock: bool,
     // backcompat, no longer generated in new configs
     #[serde(skip_serializing)]
     pub device_id: Option<String>,
@@ -44,6 +46,7 @@ impl Default for Config {
             pinentry: default_pinentry(),
             client_cert_path: None,
             password_generator: None,
+            fido2_unlock: false,
             device_id: None,
         }
     }
@@ -345,5 +348,11 @@ mod tests {
             };
             assert_eq!(config.ui_url(), vault);
         }
+    }
+
+    #[test]
+    fn fido2_unlock_defaults_off() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert!(!config.fido2_unlock);
     }
 }

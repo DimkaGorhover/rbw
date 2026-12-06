@@ -429,6 +429,29 @@ struct SyncRes {
     profile: SyncResProfile,
     #[serde(rename = "Folders", alias = "folders")]
     folders: Vec<SyncResFolder>,
+    #[serde(rename = "UserDecryption", alias = "userDecryption", default)]
+    user_decryption: Option<SyncResUserDecryption>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct SyncResUserDecryption {
+    #[serde(
+        rename = "WebAuthnPrfOptions",
+        alias = "webAuthnPrfOptions",
+        default
+    )]
+    web_authn_prf_options: Option<Vec<crate::db::PrfOption>>,
+}
+
+/// What a sync brings back: the keys, the entries and the passkey unlock
+/// options.
+#[derive(Debug)]
+pub struct SyncData {
+    pub protected_key: String,
+    pub protected_private_key: String,
+    pub protected_org_keys: std::collections::HashMap<String, String>,
+    pub entries: Vec<crate::db::Entry>,
+    pub prf_options: Vec<crate::db::PrfOption>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -1260,15 +1283,7 @@ impl Client {
         Ok((sso_code, sso_code_verifier, callback_url))
     }
 
-    pub async fn sync(
-        &self,
-        access_token: &str,
-    ) -> Result<(
-        String,
-        String,
-        std::collections::HashMap<String, String>,
-        Vec<crate::db::Entry>,
-    )> {
+    pub async fn sync(&self, access_token: &str) -> Result<SyncData> {
         let client = self.reqwest_client()?;
         let res = client
             .get(self.api_url("/sync"))
@@ -1293,12 +1308,16 @@ impl Client {
                     .iter()
                     .map(|org| (org.id.clone(), org.key.clone()))
                     .collect();
-                Ok((
-                    sync_res.profile.key,
-                    sync_res.profile.private_key,
-                    org_keys,
-                    ciphers,
-                ))
+                Ok(SyncData {
+                    protected_key: sync_res.profile.key,
+                    protected_private_key: sync_res.profile.private_key,
+                    protected_org_keys: org_keys,
+                    entries: ciphers,
+                    prf_options: sync_res
+                        .user_decryption
+                        .and_then(|d| d.web_authn_prf_options)
+                        .unwrap_or_default(),
+                })
             }
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
@@ -2026,6 +2045,55 @@ mod test {
             r#"{{"id":"0b6a4a4e-0000-4000-8000-000000000000","name":"2.a|b|c","secureNote":{{"type":0}},"reprompt":0{extra}}}"#
         ))
         .unwrap()
+    }
+
+    fn sync_res_prf(user_decryption: &str) -> Vec<crate::db::PrfOption> {
+        let res: SyncRes = serde_json::from_str(&format!(
+            r#"{{"ciphers":[],"folders":[],"profile":{{"key":"k","privateKey":"p","organizations":[]}}{user_decryption}}}"#
+        ))
+        .unwrap();
+        res.user_decryption
+            .and_then(|d| d.web_authn_prf_options)
+            .unwrap_or_default()
+    }
+
+    fn expected_prf() -> Vec<crate::db::PrfOption> {
+        vec![crate::db::PrfOption {
+            credential_id: "AQID".to_string(),
+            encrypted_private_key: "2.a|b|c".to_string(),
+            encrypted_user_key: "4.d".to_string(),
+        }]
+    }
+
+    #[test]
+    fn sync_prf_options_pascal() {
+        let got = sync_res_prf(
+            r#","UserDecryption":{"WebAuthnPrfOptions":[{"CredentialId":"AQID","EncryptedPrivateKey":"2.a|b|c","EncryptedUserKey":"4.d"}]}"#,
+        );
+        assert_eq!(got, expected_prf());
+    }
+
+    #[test]
+    fn sync_prf_options_camel() {
+        let got = sync_res_prf(
+            r#","userDecryption":{"webAuthnPrfOptions":[{"credentialId":"AQID","encryptedPrivateKey":"2.a|b|c","encryptedUserKey":"4.d"}]}"#,
+        );
+        assert_eq!(got, expected_prf());
+    }
+
+    #[test]
+    fn sync_prf_options_absent() {
+        let none: Vec<crate::db::PrfOption> = vec![];
+        assert_eq!(sync_res_prf(""), none);
+        assert_eq!(sync_res_prf(r#","UserDecryption":{}"#), none);
+        assert_eq!(
+            sync_res_prf(r#","UserDecryption":{"WebAuthnPrfOptions":null}"#),
+            none
+        );
+        assert_eq!(
+            sync_res_prf(r#","UserDecryption":{"WebAuthnPrfOptions":[]}"#),
+            none
+        );
     }
 
     #[test]

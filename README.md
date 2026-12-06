@@ -76,6 +76,9 @@ configuration options:
 * `pinentry`: The
   [pinentry](https://www.gnupg.org/related_software/pinentry/index.html)
   executable to use. Defaults to `pinentry`.
+* `fido2_unlock`: Try a security key (passkey with encryption) before the
+  master password for `rbw login` and `rbw unlock`. Defaults to off. See
+  *Unlock with a security key*.
 
 ### Profiles
 
