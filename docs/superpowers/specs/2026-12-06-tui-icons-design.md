@@ -79,11 +79,15 @@ A is the only one that keeps tests deterministic without new machinery.
   `Nerd`, `None`, serialized lowercase, `#[serde(default)]`.
   *My call:* deserialization is lenient like `password_generator`: an unknown
   value in the file falls back to `emoji` instead of failing the whole load
-  (anti-goal above). `rbw config set tui_icons <bad>` errors and leaves the
-  file unchanged.
+  (anti-goal above), and so does a wrong-typed value (`3`, `null`).
+  `rbw config set tui_icons <bad>` errors and leaves the file unchanged; it
+  accepts the three values in lowercase only. The key is always written to
+  the file, so `rbw config show` lists it. *My call; confirm at the gate.*
 - `config_set` / `config_unset` in `src/bin/rbw/commands.rs` handle the key
   (unset resets to `emoji`) and return after `config.save()` without calling
-  `stop_agent()` for this key: a running agent stays unlocked.
+  `stop_agent()` for this key: a running agent stays unlocked. The choice is
+  a small pure predicate (key -> stops the agent) with a unit test: false for
+  `tui_icons`, true for every other key.
 - `tui::run` loads the mode once at start; a missing or unreadable config
   means `emoji`.
 
@@ -125,7 +129,7 @@ Names cover the existing form and generator labels plus:
 | Public key / Private key / Fingerprint | 💻 | U+F120 terminal |
 | Notes | 📝 | (same as form `Note`) |
 | other fixed detail label (generic) | 🔹 | U+F111 circle |
-| custom field (any vault-named field) | 🧩 | (same as form `Field type`) |
+| custom field (any vault-named field, and the fixed `Custom field`) | 🧩 | (same as form `Field type`) |
 
 ⚠ is used bare, without VS16: terminals then agree it is one cell (text
 presentation), with the yellow colour carrying the emphasis. Only the status
@@ -143,9 +147,12 @@ Each must be one codepoint.
   `Details` gets the selected entry's kind icon, and stays plain when nothing
   is selected. The `rbw` search pane, `Views` and the popup titles stay plain:
   decision 3's "pane titles" is read as the panes whose content changes
-  (Items, Details).
+  (Items, Details). *My call; confirm at the gate.* Sidebar and `Items` title
+  icons are chosen from `sidebar::View`, never from the label string (a
+  folder named "Login" gets the folder icon).
 - **Sidebar:** each row is `icon label … count`, the count right-aligned and
-  dimmed; the label is truncated first when the pane is narrow. Folders use
+  dimmed, without the parentheses of today's `label (n)`; the label is
+  truncated first when the pane is narrow, the count is kept whole. Folders use
   the folder icon, `No folder` its own. The selected row is styled today with
   `ListItem::style(row_style(..))` (draw.rs ~196); the dim count span must not
   override the selected row's black-on-cyan foreground: on the selected row
@@ -154,8 +161,8 @@ Each must be one codepoint.
   the order favorite, reprompt, TOTP, only those that apply; the username or
   host dimmed. The old `★ ` mark is replaced by the favorite badge (`* ` in
   none mode; reprompt and TOTP badges have no none-mode text). Truncation
-  keeps working on the whole row's width; the name is cut before the badges
-  if it has to be. On the selected row the dim span takes the highlight
+  keeps working on the whole row's width. Drop order: the username/host goes
+  first, then the name is truncated; the icon and badges stay. On the selected row the dim span takes the highlight
   style, so it never vanishes on the cyan background.
 - **Details:** each label is `icon label: ` in bold accent colour, the value
   plain. The TOTP line does the same. Labels come from `feed.rs`: fixed
@@ -171,7 +178,9 @@ Each must be one codepoint.
 - **Status line:** `App::status` carries a kind: ok, warn or err. ok draws the
   ok icon and plain text; warn the warn icon and yellow text; err the error
   icon and red text. In none mode warn and err are prefixed `warning: ` and
-  `error: `. The text still goes through `strip_unprintable`.
+  `error: `. The text still goes through `strip_unprintable` and the
+  `\n`/`\t` replacement first; the icon or prefix is added after, outside
+  the vault-derived text.
   `FormAction::Status` (form.rs:12) and `GenAction::Status` (generator.rs:9)
   carry the kind too; app.rs passes it through. Classification of every
   current message:
@@ -180,14 +189,27 @@ Each must be one codepoint.
     locked: new item discarded", "vault locked: secrets hidden", "folders:
     offline list", "created; sync failed: …", "created; reload failed: …",
     "created; <warning>", any status with a `created.warning` appended,
-    "save failed, but {name} was created: …".
+    "save failed, but {name} was created: …", "generator settings not
+    saved: …" (the password is still applied), "generator settings not
+    loaded: …" (the generator opens with defaults).
   - err: every `{e:#}` failure (`fail()`), "name is required", "no TOTP", "no
     web address", the missing-value messages of copy, `NO_CLIPBOARD`,
-    "generator settings not saved/loaded: …", "at least one character set is
+    "at least one character set is
     required", "vault locked: new item discarded: {e}", "save failed; {name}
     was not created …", "save failed and sync failed: …".
   - Any message the builder finds that is not listed: a failed action is
     err, a prompt or partial success is warn, a confirmation is ok.
+
+### Truncation
+
+Today's `truncate()` (draw.rs:21) can overrun by one cell when the last kept
+char is two cells wide (it budgets 2 for every char, then adds `…`); ratatui
+then drops the row's last grapheme, which in the new layouts would be a
+count digit or a badge. It is fixed to budget each char's own width, so the
+result never exceeds `width`. Floor: when even icon plus count (sidebar) or
+icon plus badges (list) do not fit, the fixed parts are cut from the right
+like any text, never panicking; at 1x1 and 30x8
+(`test_draw_tiny_and_empty`) nothing panics.
 
 ### Popups
 
@@ -204,8 +226,11 @@ Each must be one codepoint.
 - Draw code stays free of secret copies (existing "borrowed" comments).
 - Existing tests that break are updated, not deleted. Known: the ~35
   `app.status` / `app.status.as_deref()` assertions in app.rs tests and the
-  `GenAction::Status` assertion in generator.rs tests (they gain the kind),
-  and draw.rs tests whose rendered rows gain icons.
+  `GenAction::Status` assertion in generator.rs tests, `FormAction::Status`
+  at form.rs:719, `app.status` at mod.rs:486 (they gain the kind), every
+  `feed::Field { label, value }` literal in tests once `Field` gains its
+  marker (draw.rs, feed.rs, app.rs), and draw.rs tests whose rendered rows
+  gain icons.
 - MSRV 1.89.0.
 
 ## Tests
@@ -222,8 +247,20 @@ Each must be one codepoint.
   - an err status renders red with ❌; a warn status yellow; none mode
     prefixes `error: `;
   - sidebar counts end at the pane's right edge;
-  - Details: a fixed label shows its icon, a custom field named "Length"
-    shows the custom field icon.
+  - Details: a fixed label shows its icon in bold accent, a custom field
+    named "Length" shows the custom field icon;
+  - search bar shows the search icon, `> ` in none mode;
+  - `Items` title carries the view icon; `Details` the kind icon, plain when
+    nothing is selected; a folder named `Login` gets the folder icon;
+  - key bar keys are bold accent, descriptions not dim;
+  - on the selected sidebar and list row the count and the user/host take
+    the row style;
+  - chooser rows in emoji and none mode;
+  - one nerd-mode draw (a list row);
+  - truncation at 80x24 and 30x8 with a wide-char (CJK/emoji) folder name
+    and a wide-char item name carrying all three badges: count digits and
+    badges intact, row never wider than the pane;
+  - `truncate()` unit test: never exceeds `width` with two-cell chars.
 - Status classification: the app.rs tests that assert a status also assert
   its kind.
 
@@ -232,7 +269,8 @@ Each must be one codepoint.
 - README: `tui_icons` under *Configuration* (values, default, that Nerd Font
   mode needs a Nerd Font, that it does not lock the vault); a sentence in
   *Terminal UI*.
-- CHANGELOG: unreleased section.
+- CHANGELOG: unreleased section, through the `devkit:changelog-generator`
+  skill (AGENTS.local.md).
 
 ## Left to the builder
 
