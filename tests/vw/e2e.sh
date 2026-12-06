@@ -231,6 +231,47 @@ check_favorites() {
     "${db}")"
 }
 
+check_create() {
+  local id fid codes code
+  echo "== create"
+  rbw add folder-seed --folder Work </dev/null
+  id="$(rbw get --raw folder-seed | jq -r .id)"
+  fid="$(jq -r --arg id "${id}" \
+    '.entries[] | select(.id == $id) | .folder_id' "$(db_file)")"
+  rbw debug-create >/dev/null <<EOF
+{"kind": "login", "name": "made-login", "username": "u1", "password": "p1",
+ "totp": "${TOTP_SEED}",
+ "uris": [{"uri": "https://made.example", "match": 3}],
+ "fields": [{"type": 0, "name": "t", "value": "tv"},
+            {"type": 1, "name": "h", "value": "hv"},
+            {"type": 2, "name": "b", "value": "true"}],
+ "folder_id": "${fid}"}
+EOF
+  rbw debug-create >/dev/null <<EOF
+{"kind": "note", "name": "made-note", "notes": "line1",
+ "fields": [{"type": 0, "name": "t", "value": "tv"}],
+ "folder_id": "${fid}"}
+EOF
+  rbw sync
+  check "created login" "p1" "$(rbw get made-login)"
+  check "  username" "u1" "$(rbw get made-login --field username)"
+  check "  text field" "tv" "$(rbw get made-login --field t)"
+  check "  hidden field" "hv" "$(rbw get made-login --field h)"
+  check "  boolean field" "true" "$(rbw get made-login --field b)"
+  codes="$(totp_codes)"
+  code="$(rbw code made-login)" || true
+  check "  code" 1 "$(grep -cx "${code}" <<<"${codes}")"
+  check "  uri match and field types" '[3,["text","hidden","boolean"]]' \
+    "$(rbw get --raw made-login \
+      | jq -c '[.data.uris[0].match_type, [.fields[].type]]')"
+  check "  in the folder" "$(printf 'made-login\tWork')" \
+    "$(rbw list --fields name,folder | grep '^made-login')"
+  check "created note" "line1" "$(rbw get made-note --field notes)"
+  check "  text field" "tv" "$(rbw get made-note --field t)"
+  check "  in the folder" "$(printf 'made-note\tWork')" \
+    "$(rbw list --fields name,folder | grep '^made-note')"
+}
+
 main() {
   if ! (cd "${ROOT}" && cargo build -q); then
     err "cargo build failed"
@@ -261,6 +302,7 @@ main() {
   check_get
   check_code
   check_favorites
+  check_create
 
   echo "${passed} passed, ${failed} failed"
   (( failed == 0 ))
