@@ -97,7 +97,7 @@ fn prepare_unlock(
         .filter(|id| match decode(id) {
             Ok(bytes) if !bytes.is_empty() => true,
             _ => {
-                log::warn!("skipping unusable passkey credential id {id}");
+                log::warn!("skipping unusable passkey credential id {id:?}");
                 false
             }
         })

@@ -329,7 +329,7 @@ struct AssertionOptionsRes {
     token: Redacted<String>,
 }
 
-#[derive(serde::Deserialize, Debug)]
+#[derive(serde::Deserialize)]
 struct WebauthnTokenRes {
     access_token: String,
     refresh_token: String,

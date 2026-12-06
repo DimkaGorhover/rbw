@@ -241,7 +241,7 @@ the host of `ui_url`; on Bitwarden cloud that is `vault.bitwarden.com`.
 
 With `rbw config set fido2_unlock true`, `rbw login` and `rbw unlock` try a
 Bitwarden passkey on a security key before the master password. `rbw login`
-logs in with the passkey (no master password, no 2FA); `rbw unlock`, and every
+logs in with the passkey (no master password prompt, no 2FA); `rbw unlock`, and every
 unlock the agent does by itself (for example for the SSH agent), decrypts the
 vault with the key.
 

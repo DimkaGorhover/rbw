@@ -114,7 +114,7 @@ pub async fn login(
                 {
                     // the passkey login stands: no password login after it
                     Ok(res) => {
-                        res?;
+                        res.context("logged in with the passkey, but failed to finish")?;
                         respond_ack(sock).await?;
                         return Ok(());
                     }
@@ -1079,7 +1079,7 @@ async fn unlock_state(
                         let message = match &failure {
                             crate::webauthn::KeyFailure::Other(e) => {
                                 log::warn!("security key unlock failed: {e:#}");
-                                format!("Security key unlock failed: {e}; using the master password.")
+                                format!("Security key unlock failed: {e:#}; using the master password.")
                             }
                             _ => "No security key used; using the master password.".to_owned(),
                         };
