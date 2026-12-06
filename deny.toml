@@ -27,6 +27,10 @@ ignore = [
     # humantime is unmaintained, with no replacement release. rbw only uses
     # it to format the current time as rfc3339 for password history
     "RUSTSEC-2026-0542",
+    # serde_cbor is unmaintained (maintenance notice only, no vulnerability),
+    # pulled in by authenticator 0.5 (fido2). drop when authenticator leaves
+    # serde_cbor
+    "RUSTSEC-2021-0127",
 ]
 
 [bans]
@@ -40,6 +44,16 @@ skip = [
     { name = "hashbrown", version = "0.15" },
     # ratatui (hashbrown 0.17) brings foldhash 0.2; hashbrown 0.15 keeps 0.1
     { name = "foldhash", version = "0.1" },
+    # held by authenticator 0.5 (fido2)
+    { name = "aes", version = "0.8" },
+    # held by authenticator 0.5 (fido2)
+    { name = "base64", version = "0.21" },
+    # held by authenticator 0.5 (fido2)
+    { name = "bitflags", version = "1" },
+    # held by authenticator 0.5 (fido2)
+    { name = "cbc", version = "0.1" },
+    # held by authenticator 0.5 (fido2)
+    { name = "core-foundation", version = "0.9" },
 ]
 # still pulls the pre-0.11 RustCrypto stack (digest 0.10, rsa 0.9, ...)
 # that rbw itself has left; see docs/adr/0006-dependency-updates.md
