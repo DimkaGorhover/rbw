@@ -344,6 +344,15 @@ fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
             ("^P  ^U  ^T", "copy password, username, totp code"),
         ]);
     }
+    rows.push((
+        "mouse",
+        if clipboard {
+            "click: pick; double click: copy; wheel: move"
+        } else {
+            "click: pick; wheel: move"
+        },
+    ));
+    rows.push(("", "Shift+drag selects text"));
     rows.extend([
         ("^R", "show or hide secrets"),
         ("^O", "open the web address"),
@@ -553,5 +562,22 @@ mod tests {
         let shown = render(&app, 160, 20);
         assert!(!shown.contains("^P pass") && !shown.contains("^T totp"));
         assert!(shown.contains("^R reveal"));
+    }
+
+    #[test]
+    fn test_help_mouse_rows() {
+        let mut app = app_with(vec![login("a", "github")]);
+        app.help = true;
+        for clipboard in [true, false] {
+            app.clipboard = clipboard;
+            for (w, h) in [(100, 30), (80, 24)] {
+                let shown = render(&app, w, h);
+                assert!(shown.contains("click"));
+                assert!(shown.contains("Shift+drag"));
+                assert_eq!(shown.contains("double click: copy"), clipboard);
+                assert_eq!(shown.contains("double click"), clipboard);
+                assert!(shown.contains("quit"), "{w}x{h} {clipboard}");
+            }
+        }
     }
 }

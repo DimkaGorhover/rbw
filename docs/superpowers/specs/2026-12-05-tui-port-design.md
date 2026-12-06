@@ -231,6 +231,8 @@ section, ADR/ledger rows updated, merge to `main`, version bump, tag.
    interval, `after_typing`, `attachments_dir`), with rylos's
    `ReloadConfig` agent action so lock timeout and sync interval apply to
    the running agent.
+   Click, double/right click and wheel shipped early (see the
+   [mouse design](2026-12-06-tui-mouse-design.md)); drag-to-copy remains.
 
 ## Bookkeeping
 

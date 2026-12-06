@@ -133,6 +133,12 @@ Archived items are hidden.
 | Esc | close help, clear the filter, then quit |
 | Ctrl+C | quit |
 
+The mouse works too. A click picks the pane, entry, view or field under it. A
+double click or a right click on an entry, view or field does what Enter does,
+and the wheel moves the cursor in the pane under the pointer. A click closes
+the help. The terminal's own text selection needs Shift+drag (Option+drag in
+iTerm2).
+
 Secrets are decrypted only when you reveal or copy them. For an entry that
 asks for the master password again (reprompt), you are asked once and that
 entry then stays open for 60 seconds, restarted each time you use it from the

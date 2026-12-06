@@ -89,10 +89,12 @@ rebuilding.
 | rylos ae376ca (part) | 3888dc0, 2a2c28e, c2279c9, a1156b3 | Data feed, search, sidebar views, app state |
 | rylos affb318 (part) | 14a9337, 73f2472, 021904c | Drawing, `rbw tui` entry point |
 | rylos b9aefd6 (part) | 6bec68d, faa53f6, 2bbcf0d, 12fde48, ff6f459 | Copy and TOTP in the agent, no-prompt mode, detached open |
+| rylos 4a96f28 | 08285fd, bbda6ce, 731121e | Mouse: click, double/right click, wheel (e2e tmux checks not taken) |
 | own | fc8cb5e, 0b642a8, 3453f5a | Reprompt grace; password history and notes protected |
 | own | f546bbd, 13b01a6 | TOTP into the library |
 | own | d8c7f4f, 078970c | Vaultwarden e2e harness |
 
 Still to port: stages 2 to 5 of the spec (trash, archive and favorite
-actions, editing, folders and attachments, mouse, typing into the previous
-window, settings).
+actions, editing, folders and attachments, drag-to-copy in notes, typing into
+the previous window, settings). Mouse shipped ahead of the stage order; see
+the [mouse design](../superpowers/specs/2026-12-06-tui-mouse-design.md).
