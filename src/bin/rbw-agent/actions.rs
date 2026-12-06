@@ -463,7 +463,7 @@ tokio::task_local! {
 // A client gone mid-prompt (Ctrl+C, closed tab) ends its prompt: dropping
 // the pinentry future kills pinentry and frees any lock held around it.
 // Only the prompt is cut short, never the save that follows it.
-async fn getpin(
+pub async fn getpin(
     pinentry: &str,
     prompt: &str,
     desc: &str,
@@ -1248,7 +1248,7 @@ fn config_base_url() -> anyhow::Result<String> {
     Ok(config.base_url())
 }
 
-fn config_pinentry() -> anyhow::Result<String> {
+pub fn config_pinentry() -> anyhow::Result<String> {
     let config = rbw::config::Config::load()?;
     Ok(config.pinentry)
 }

@@ -88,6 +88,9 @@ arboard = { version = "3.6.1", default-features = false, features = [
 ], optional = true }
 authenticator = { version = "0.5", default-features = false, features = ["crypto_rust"], optional = true }
 
+[dev-dependencies]
+tokio = { version = "1.48.0", features = ["full", "test-util"] }
+
 [features]
 default = ["clipboard", "fido2"]
 clipboard = ["arboard"]

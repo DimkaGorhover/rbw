@@ -1,10 +1,13 @@
 use anyhow::{ensure, Context as _};
 use authenticator::{
-    authenticatorservice::SignArgs,
+    authenticatorservice::{AuthenticatorService, SignArgs},
     ctap2::server::{
         AuthenticationExtensionsClientInputs, PublicKeyCredentialDescriptor,
         UserVerificationRequirement,
     },
+    errors::{AuthenticatorError, U2FTokenError},
+    statecallback::StateCallback,
+    StatusPinUv, StatusUpdate,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
@@ -187,6 +190,296 @@ fn assertion_token(
         },
         "extensions": extensions,
     }).to_string())
+}
+
+const PLUG_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const PLUG_IN_ROUNDS: usize = 5;
+
+#[expect(dead_code, reason = "used from Task 7")]
+#[derive(Debug)]
+pub enum KeyFailure {
+    ClientGone,
+    KeyCancelled,
+    PinCancelled,
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for KeyFailure {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Other(err)
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
+enum PlugIn<T> {
+    Answered(T),
+    Cancelled,
+    NoKey,
+    ClientGone,
+}
+
+// Waits `wait` for the key, then asks the user to plug it in, up to
+// PLUG_IN_ROUNDS times. `key` is pinned once, so an answer is never lost;
+// answering while the dialog is open drops (closes) the dialog.
+#[cfg_attr(not(test), expect(dead_code, reason = "used from Task 7"))]
+async fn plug_in_loop<T, A, C, F>(
+    key: A,
+    mut confirm: C,
+    mut gone: tokio::sync::watch::Receiver<bool>,
+    wait: std::time::Duration,
+) -> PlugIn<T>
+where
+    A: std::future::Future<Output = T>,
+    C: FnMut() -> F,
+    F: std::future::Future<Output = rbw::error::Result<bool>>,
+{
+    let mut key = std::pin::pin!(key);
+    for round in 0..=PLUG_IN_ROUNDS {
+        tokio::select! {
+            biased;
+            Ok(_) = gone.wait_for(|g| *g) => return PlugIn::ClientGone,
+            answer = &mut key => return PlugIn::Answered(answer),
+            () = tokio::time::sleep(wait) => {}
+        }
+        if round == PLUG_IN_ROUNDS {
+            break;
+        }
+        tokio::select! {
+            biased;
+            Ok(_) = gone.wait_for(|g| *g) => return PlugIn::ClientGone,
+            answer = &mut key => return PlugIn::Answered(answer),
+            confirmed = confirm() => match confirmed {
+                Ok(true) => {}
+                Ok(false) => return PlugIn::Cancelled,
+                Err(_) => return PlugIn::NoKey,
+            },
+        }
+    }
+    PlugIn::NoKey
+}
+
+struct Service(AuthenticatorService);
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.cancel();
+    }
+}
+
+#[expect(dead_code, reason = "used from Task 7")]
+pub async fn progress(
+    sock: &mut crate::sock::Sock,
+    message: &str,
+) -> anyhow::Result<()> {
+    sock.send(&rbw::protocol::Response::Progress {
+        message: message.to_owned(),
+    })
+    .await
+}
+
+#[expect(dead_code, reason = "used from Task 7")]
+pub async fn authenticate(
+    sock: &mut crate::sock::Sock,
+    environment: &rbw::protocol::Environment,
+    ui_url: &str,
+    challenge: serde_json::Value,
+) -> Result<String, KeyFailure> {
+    let authentication = prepare(ui_url, challenge)?;
+    let pinentry = crate::actions::config_pinentry()?;
+    // ssh agent requests have no client; a live sender that never fires
+    let (_keep, never) = tokio::sync::watch::channel(false);
+    let gone = crate::actions::CLIENT_GONE
+        .try_with(Clone::clone)
+        .unwrap_or(never);
+    let mut service = Service(
+        AuthenticatorService::new().context("failed to initialize FIDO")?,
+    );
+    service.0.add_detected_transports();
+    let (status_tx, status_rx) = std::sync::mpsc::channel();
+    let (updates_tx, mut updates_rx) = tokio::sync::mpsc::unbounded_channel();
+    // Forward the synchronous status channel without blocking the executor;
+    // ends once every sender (ours and the service's) is gone.
+    std::thread::spawn(move || {
+        while let Ok(status) = status_rx.recv() {
+            if updates_tx.send(status).is_err() {
+                break;
+            }
+        }
+    });
+    let timeout_ms = u64::try_from(authentication.timeout.as_millis())
+        .context("invalid WebAuthn timeout")?;
+
+    // The first status update or result. A sign that times out before any
+    // status means no key was there: start it again.
+    let key = async {
+        loop {
+            let (result_tx, mut result_rx) = tokio::sync::oneshot::channel();
+            service
+                .0
+                .sign(
+                    timeout_ms,
+                    authentication.args.clone(),
+                    status_tx.clone(),
+                    StateCallback::new(Box::new(move |result| {
+                        let _ = result_tx.send(result);
+                    })),
+                )
+                .context("failed to start FIDO authentication")?;
+            tokio::select! {
+                biased;
+                Some(status) = updates_rx.recv() => {
+                    return anyhow::Ok((Some(status), result_rx));
+                }
+                result = &mut result_rx => match result {
+                    Ok(Err(AuthenticatorError::U2FToken(
+                        U2FTokenError::NotAllowed,
+                    ))) => {}
+                    result => {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        let _ = tx.send(result.context(
+                            "FIDO operation ended without a result",
+                        )?);
+                        return Ok((None, rx));
+                    }
+                },
+            }
+        }
+    };
+    let (mut status, mut result_rx) = match plug_in_loop(
+        key,
+        || {
+            rbw::pinentry::confirm(
+                &pinentry,
+                "rbw",
+                "Plug in your security key.",
+                "OK",
+                "Cancel",
+                environment,
+            )
+        },
+        gone.clone(),
+        PLUG_IN_WAIT,
+    )
+    .await
+    {
+        PlugIn::Answered(answer) => answer?,
+        PlugIn::Cancelled => return Err(KeyFailure::KeyCancelled),
+        PlugIn::NoKey => {
+            return Err(KeyFailure::Other(anyhow::anyhow!("no security key")))
+        }
+        PlugIn::ClientGone => return Err(KeyFailure::ClientGone),
+    };
+
+    let status_loop = async {
+        loop {
+            if let Some(status) = status.take() {
+                handle_status(status, sock, environment, &pinentry).await?;
+            }
+            tokio::select! {
+                result = &mut result_rx => {
+                    return Ok::<_, KeyFailure>(
+                        result
+                            .context("FIDO operation ended without a result")?
+                            .context("security key authentication failed")?,
+                    );
+                }
+                Some(next) = updates_rx.recv() => status = Some(next),
+            }
+        }
+    };
+    let mut gone = gone;
+    let result = tokio::select! {
+        biased;
+        Ok(_) = gone.wait_for(|g| *g) => return Err(KeyFailure::ClientGone),
+        result = status_loop => result?,
+        () = tokio::time::sleep(authentication.timeout) => {
+            return Err(KeyFailure::Other(anyhow::anyhow!(
+                "timed out waiting for the security key"
+            )));
+        }
+    };
+    Ok(assertion_token(result, &authentication)?)
+}
+
+async fn handle_status(
+    status: StatusUpdate,
+    sock: &mut crate::sock::Sock,
+    environment: &rbw::protocol::Environment,
+    pinentry: &str,
+) -> Result<(), KeyFailure> {
+    match status {
+        StatusUpdate::PresenceRequired | StatusUpdate::SelectDeviceNotice => {
+            progress(sock, "Touch your security key.").await?;
+        }
+        StatusUpdate::PinUvError(status) => {
+            let (sender, error) = match status {
+                StatusPinUv::PinRequired(sender) => (sender, None),
+                StatusPinUv::InvalidPin(sender, attempts) => {
+                    let error = attempts.map_or_else(
+                        || "Incorrect security key PIN".to_owned(),
+                        |attempts| {
+                            format!(
+                                "Incorrect security key PIN ({attempts} \
+                                 attempts remaining)"
+                            )
+                        },
+                    );
+                    (sender, Some(error))
+                }
+                StatusPinUv::InvalidUv(_) => {
+                    progress(
+                        sock,
+                        "Security key verification failed; try again on \
+                         the key.",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                status => {
+                    return Err(KeyFailure::Other(anyhow::anyhow!(
+                        "security key PIN/verification failed: {status:?}"
+                    )))
+                }
+            };
+            let pin = match crate::actions::getpin(
+                pinentry,
+                "Security Key PIN",
+                "Enter the PIN for your FIDO security key.",
+                error.as_deref(),
+                environment,
+                true,
+            )
+            .await
+            {
+                Ok(pin) => pin,
+                Err(rbw::error::Error::PinentryCancelled) => {
+                    return Err(KeyFailure::PinCancelled)
+                }
+                Err(err) => {
+                    return Err(anyhow::Error::new(err)
+                        .context("failed to read security key PIN")
+                        .into())
+                }
+            };
+            let pin = std::str::from_utf8(pin.password())
+                .context("security key PIN is not UTF-8")?;
+            // shortcut: authenticator::Pin holds the PIN in a plain String, not locked memory; upgrade if the crate takes bytes
+            sender
+                .send(authenticator::Pin::new(pin))
+                .context("security key stopped waiting for a PIN")?;
+        }
+        StatusUpdate::SelectResultNotice(sender, _) => {
+            // All allowed credentials belong to this login account.
+            sender
+                .send(Some(0))
+                .context("failed to select security key credential")?;
+        }
+        StatusUpdate::InteractiveManagement(_) => {
+            return Err(KeyFailure::Other(anyhow::anyhow!(
+                "unexpected FIDO management request"
+            )))
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -414,5 +707,157 @@ mod tests {
         assert!(text.contains("evil.example"), "{text}");
         assert!(text.contains("vault.bitwarden.com"), "{text}");
         assert!(text.contains("rbw config set ui_url"), "{text}");
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    // The sender stays alive for the whole test: a dropped sender disables
+    // the gone branch rather than reading as a hangup.
+    fn gone_at(
+        at: Option<std::time::Duration>,
+    ) -> tokio::sync::watch::Receiver<bool> {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            if let Some(at) = at {
+                tokio::time::sleep(at).await;
+                tx.send_replace(true);
+            }
+            std::future::pending::<()>().await;
+        });
+        rx
+    }
+
+    fn key_at(at: std::time::Duration) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(at).await;
+            let _ = tx.send(());
+        });
+        rx
+    }
+
+    fn scripted(
+        calls: &std::cell::Cell<usize>,
+        answer: fn() -> rbw::error::Result<bool>,
+    ) -> impl FnMut() -> std::future::Ready<rbw::error::Result<bool>> + '_
+    {
+        move || {
+            calls.set(calls.get() + 1);
+            std::future::ready(answer())
+        }
+    }
+
+    fn pending_dialog(
+        calls: &std::cell::Cell<usize>,
+    ) -> impl FnMut() -> std::future::Pending<rbw::error::Result<bool>> + '_
+    {
+        move || {
+            calls.set(calls.get() + 1);
+            std::future::pending()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_key_already_present() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = plug_in_loop(
+            std::future::ready(()),
+            scripted(&calls, || Ok(true)),
+            gone_at(None),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::Answered(())));
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_cancel() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = plug_in_loop(
+            std::future::pending::<()>(),
+            scripted(&calls, || Ok(false)),
+            gone_at(None),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::Cancelled));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_ok_then_key() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = plug_in_loop(
+            key_at(WAIT + std::time::Duration::from_secs(1)),
+            scripted(&calls, || Ok(true)),
+            gone_at(None),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::Answered(Ok(()))));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_key_answers_during_dialog() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = plug_in_loop(
+            key_at(WAIT + std::time::Duration::from_secs(1)),
+            pending_dialog(&calls),
+            gone_at(None),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::Answered(Ok(()))));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_client_gone() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = plug_in_loop(
+            std::future::pending::<()>(),
+            pending_dialog(&calls),
+            gone_at(Some(WAIT + std::time::Duration::from_secs(1))),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::ClientGone));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_confirm_error_is_no_key() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = plug_in_loop(
+            std::future::pending::<()>(),
+            scripted(&calls, || {
+                Err(rbw::error::Error::PinentryErrorMessage {
+                    error: "timeout".into(),
+                })
+            }),
+            gone_at(None),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::NoKey));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn plug_in_five_oks_is_no_key() {
+        let calls = std::cell::Cell::new(0);
+        let start = tokio::time::Instant::now();
+        let outcome = plug_in_loop(
+            std::future::pending::<()>(),
+            scripted(&calls, || Ok(true)),
+            gone_at(None),
+            WAIT,
+        )
+        .await;
+        assert!(matches!(outcome, PlugIn::NoKey));
+        assert_eq!(calls.get(), PLUG_IN_ROUNDS);
+        assert_eq!(start.elapsed(), WAIT * 6);
     }
 }
