@@ -53,7 +53,7 @@ passkey PRF. It reuses the FIDO stack chosen here.
 - Trust model ([ADR 0001](../../adr/0001-fork-policy.md)): read the whole
   source diff, port it by hand, name the source in the commit.
 - Dependency policy ([ADR 0006](../../adr/0006-dependency-updates.md)):
-  `mise run lint test deny doc` passes; every `deny.toml` exception says why.
+  `mise run lint && mise run test && mise run deny && mise run doc` passes; every `deny.toml` exception says why.
 - Server facts (bitwarden/server, read 2026-12-06):
   `ServiceCollectionExtensions.cs` sets the Fido2 `ServerDomain` to the host
   of the vault URI, so the rpId on cloud is `vault.bitwarden.com`, the
