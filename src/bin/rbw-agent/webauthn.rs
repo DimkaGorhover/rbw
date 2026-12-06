@@ -251,7 +251,8 @@ fn assertion_token(
     let user_handle = assertion
         .user
         .map(|user| user.id)
-        .filter(|id| !id.is_empty())
+        // 2FA keeps release A's output: an empty id is sent as ""
+        .filter(|id| !authentication.login || !id.is_empty())
         .map(|id| URL_SAFE_NO_PAD.encode(id));
     ensure!(
         !authentication.login || user_handle.is_some(),
@@ -343,7 +344,7 @@ fn check_login_user(result: &SignResult, email: &str) -> anyhow::Result<()> {
     if let Some(name) = &user.name {
         ensure!(
             name.to_lowercase() == email.to_lowercase(),
-            "the passkey on this key belongs to {name}, not {email}"
+            "the passkey on this key belongs to {name:?}, not {email}"
         );
     }
     Ok(())
@@ -1158,6 +1159,27 @@ mod tests {
         result.assertion.credentials = None;
         result.assertion.user = Some(user(&[7], None));
         assert!(check_login_user(&result, "me@example.com").is_err());
+    }
+
+    #[test]
+    fn login_name_mismatch_escapes_control_characters() {
+        let mut result = login_result();
+        result.assertion.user = Some(user(&[7], Some("evil\x1b[2J")));
+        let err = check_login_user(&result, "me@example.com").unwrap_err();
+        assert!(!err.to_string().contains('\x1b'), "{err}");
+    }
+
+    #[test]
+    fn two_factor_keeps_empty_user_handle() {
+        let authentication =
+            prepare("https://vault.example.com", challenge()).unwrap();
+        let mut result = result();
+        result.assertion.user = Some(user(&[], None));
+        let token: serde_json::Value = serde_json::from_str(
+            &assertion_token(result, &authentication).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(token["response"]["userHandle"], "");
     }
 
     #[test]
