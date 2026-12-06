@@ -52,6 +52,65 @@ fn pane(focused: bool, title: &str) -> Block<'_> {
         .title(Span::styled(format!(" {title} "), Style::new().bold()))
 }
 
+// the focused row of a popup: no background, which some themes make
+// unreadable
+fn focus_style(focused: bool) -> Style {
+    if focused {
+        Style::new().bold().underlined()
+    } else {
+        Style::new()
+    }
+}
+
+fn marker(focused: bool) -> Span<'static> {
+    if focused {
+        Span::styled("▶ ", Style::new().fg(ACCENT).bold())
+    } else {
+        Span::raw("  ")
+    }
+}
+
+// single-codepoint emoji only: a variation selector (VS16) makes terminals
+// disagree on the width
+fn icon(label: &str) -> &'static str {
+    match label {
+        "Name" => "🔖",
+        "Username" => "👤",
+        "Password" => "🔑",
+        "TOTP" => "🕑",
+        "URI" => "🌐",
+        "Match" => "🎯",
+        "add URI" | "add field" => "➕",
+        "Folder" => "📁",
+        "Note" => "📝",
+        "Field type" => "🧩",
+        "Field name" => "🔤",
+        "Field value" => "💬",
+        "Mode" => "🎲",
+        "Length" => "📏",
+        "A-Z" => "🔠",
+        "a-z" => "🔡",
+        "0-9" => "🔢",
+        "Symbols" => "🔣",
+        "Avoid ambiguous" => "👀",
+        "Words" => "📚",
+        "Preview" => "🔍",
+        _ => "  ",
+    }
+}
+
+// the form's groups, split by a rule: the item, its URIs, the folder, the
+// note, the custom fields
+fn group(label: &str) -> u8 {
+    match label {
+        "URI" | "Match" | "add URI" => 1,
+        "Folder" => 2,
+        "Note" => 3,
+        "Field type" | "Field name" | "Field value" | "add field" => 4,
+        _ => 0,
+    }
+}
+
 fn row_style(selected: bool, focused: bool) -> Style {
     match (selected, focused) {
         (true, true) => Style::new().fg(Color::Black).bg(ACCENT),
@@ -379,10 +438,13 @@ fn footer(f: &mut ratatui::Frame, area: Rect, keys: &str) {
 
 fn draw_chooser(f: &mut ratatui::Frame, area: Rect, selected: usize) {
     let [body, keys] = popup(f, area, (36, 6), 1, "New item");
-    let items = ["Login", "Secure note"].map(ListItem::new);
+    let items = ["🔐 Login", "📄 Secure note"].map(ListItem::new);
     let mut state = ListState::default().with_selected(Some(selected));
     f.render_stateful_widget(
-        List::new(items).highlight_style(row_style(true, true)),
+        List::new(items)
+            .highlight_symbol(marker(true))
+            .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
+            .highlight_style(focus_style(true)),
         body,
         &mut state,
     );
@@ -406,29 +468,46 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
     let [body, keys] = popup(f, area, (72, 26), 2, title);
     let form_lines = form.lines();
     let mut lines = Vec::new();
-    for line in &form_lines {
-        let style = row_style(line.focused, true);
+    let mut focus = 0;
+    let rule = Line::styled(
+        "─".repeat(usize::from(body.width)),
+        Style::new().fg(DIM),
+    );
+    for (i, line) in form_lines.iter().enumerate() {
+        let label = line.label.as_str();
+        if i > 0 {
+            let prev = form_lines[i - 1].label.as_str();
+            if group(prev) != group(label) {
+                lines.push(rule.clone());
+            } else if matches!(label, "URI" | "Field type") {
+                // one URI or custom field from the next
+                lines.push(Line::default());
+            }
+        }
+        let style = focus_style(line.focused);
         let mut value = line.value.split('\n');
         // borrowed: drawing makes no copy of a revealed secret
-        lines.push(Line::from(vec![
-            Span::raw(if line.focused { "▶ " } else { "  " }),
+        let head = Line::from(vec![
+            marker(line.focused),
             Span::styled(
-                format!("{}: ", line.label),
+                format!("{} {label}: ", icon(label)),
                 Style::new().fg(ACCENT),
             ),
             Span::styled(value.next().unwrap_or(""), style),
-        ]));
+        ]);
+        // a note's further lines start under its first
+        let indent = " ".repeat(head.width() - head.spans[2].width());
+        lines.push(head);
         for rest in value {
-            lines.push(Line::from(Span::styled(rest, style)));
+            lines.push(Line::from(vec![
+                Span::raw(indent.clone()),
+                Span::styled(rest, style),
+            ]));
+        }
+        if line.focused {
+            focus = lines.len() - 1;
         }
     }
-    // `focused_line` indexes `lines()`; a note spans several rows
-    let focus = form_lines
-        .iter()
-        .take(form.focused_line() + 1)
-        .map(|l| l.value.matches('\n').count() + 1)
-        .sum::<usize>()
-        .saturating_sub(1);
     let top = scroll_to(&lines, focus, body);
     f.render_widget(
         Paragraph::new(lines)
@@ -454,17 +533,30 @@ fn draw_generator(
         .iter()
         .map(|(label, value, focused)| {
             Line::from(vec![
-                Span::raw(if *focused { "▶ " } else { "  " }),
-                Span::styled(format!("{label}: "), Style::new().fg(ACCENT)),
-                Span::styled(value.as_str(), row_style(*focused, true)),
+                marker(*focused),
+                Span::styled(
+                    format!("{} {label}: ", icon(label)),
+                    Style::new().fg(ACCENT),
+                ),
+                Span::styled(value.as_str(), focus_style(*focused)),
             ])
         })
         .collect();
     let focus = rows.iter().position(|r| r.2).unwrap_or(0);
+    let hidden = super::form::stars(&g.preview);
+    let stars = if g.reveal {
+        g.preview.as_str()
+    } else {
+        hidden.as_str()
+    };
     lines.push(Line::default());
     lines.push(Line::from(vec![
-        Span::styled("Preview: ", Style::new().fg(ACCENT)),
-        Span::raw(if g.reveal { g.preview.as_str() } else { MASK }),
+        Span::raw("  "),
+        Span::styled(
+            format!("{} Preview: ", icon("Preview")),
+            Style::new().fg(ACCENT),
+        ),
+        Span::raw(stars),
     ]));
     let top = scroll_to(&lines, focus, body);
     f.render_widget(
@@ -777,12 +869,52 @@ mod tests {
         key(&mut app, KeyCode::Tab);
         type_str(&mut app, "hunter2");
         let shown = render(&app, 80, 24);
-        assert!(shown.contains("Password") && shown.contains(MASK));
+        assert!(shown.contains("Password: *******"));
+        assert!(!shown.contains("Password: ********"));
         assert!(!shown.contains("hunter2"));
         for hint in ["Tab/S-Tab", "←→ change", "⏎ add/newline", "Spc toggle"]
         {
             assert!(shown.contains(hint), "{hint}");
         }
+    }
+
+    #[test]
+    fn test_form_note_indent_and_rules() {
+        let mut app = app_with(vec![]);
+        app.popup = Some(Popup::Form {
+            form: Box::new(Form::new(DraftKind::SecureNote, vec![])),
+            generator: None,
+        });
+        // Name, Folder, Note
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Tab);
+        type_str(&mut app, "one");
+        key(&mut app, KeyCode::Enter);
+        type_str(&mut app, "two");
+        let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        t.draw(|f| draw(f, &app)).unwrap();
+        let cells = t.backend().buffer().content().to_vec();
+        // the screen column a text starts at
+        let col = |s: &str| {
+            cells
+                .chunks(100)
+                .find_map(|r| {
+                    (0..r.len()).find(|&c| {
+                        r[c..]
+                            .iter()
+                            .map(ratatui::buffer::Cell::symbol)
+                            .collect::<String>()
+                            .starts_with(s)
+                    })
+                })
+                .unwrap_or_else(|| panic!("{s}"))
+        };
+        assert_eq!(col("one"), col("two"));
+        let rows = rows(&app);
+        let rule = format!("│{}│", "─".repeat(70));
+        let rules = rows.iter().filter(|r| r.contains(&rule)).count();
+        // Name | Folder | Note | add field
+        assert_eq!(rules, 3);
     }
 
     #[test]
@@ -834,7 +966,8 @@ mod tests {
         });
         let shown = render(&app, 100, 30);
         assert!(shown.contains("Length") && shown.contains("Symbols"));
-        assert!(shown.contains(MASK) && !shown.contains(&preview));
+        let stars = "*".repeat(preview.chars().count());
+        assert!(shown.contains(&stars) && !shown.contains(&preview));
         let Some(Popup::Form {
             generator: Some(g), ..
         }) = &mut app.popup

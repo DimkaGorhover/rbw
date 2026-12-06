@@ -6,7 +6,7 @@ mod generator;
 mod query;
 mod sidebar;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -36,9 +36,12 @@ pub fn run() -> anyhow::Result<()> {
     }
     let real = Real {
         screen: Cell::new(false),
+        folders: RefCell::new(None),
     };
     // feed decryption may prompt: it runs on the normal screen
     let mut app = App::new(db, rbw::usage::Usage::load(), &real)?;
+    // fetched now so that ^N opens at once
+    real.prefetch_folders();
 
     // installs a panic hook that restores the terminal first
     let mut term = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
@@ -187,9 +190,40 @@ fn db_mtime() -> Option<std::time::SystemTime> {
         .ok()
 }
 
+type Folders = anyhow::Result<Vec<(String, String)>>;
+
 struct Real {
     /// the TUI holds the alternate screen and raw mode
     screen: Cell<bool>,
+    /// the folder list, fetched in the background
+    folders: RefCell<Option<FolderFetch>>,
+}
+
+enum FolderFetch {
+    Running(std::thread::JoinHandle<Folders>),
+    Done(Vec<(String, String)>),
+}
+
+impl Real {
+    fn prefetch_folders(&self) {
+        *self.folders.borrow_mut() =
+            Some(FolderFetch::Running(std::thread::spawn(fetch_folders)));
+    }
+}
+
+// (id, decrypted name) of every folder
+fn fetch_folders() -> Folders {
+    let folders = crate::commands::folders()?;
+    let items = folders.iter().map(|(_, n)| feed::folder_item(n)).collect();
+    let names = crate::actions::decrypt_many(items, false)?;
+    anyhow::ensure!(names.len() == folders.len(), "agent answered wrongly");
+    folders
+        .into_iter()
+        .zip(names)
+        .map(|((id, _), name)| {
+            name.map(|n| (id, n)).map_err(|e| anyhow::anyhow!(e))
+        })
+        .collect()
 }
 
 impl Backend for Real {
@@ -237,21 +271,17 @@ impl Backend for Real {
     }
 
     fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
-        let folders = crate::commands::folders()?;
-        let items =
-            folders.iter().map(|(_, n)| feed::folder_item(n)).collect();
-        let names = crate::actions::decrypt_many(items, false)?;
-        anyhow::ensure!(
-            names.len() == folders.len(),
-            "agent answered wrongly"
-        );
-        folders
-            .into_iter()
-            .zip(names)
-            .map(|((id, _), name)| {
-                name.map(|n| (id, n)).map_err(|e| anyhow::anyhow!(e))
-            })
-            .collect()
+        let mut slot = self.folders.borrow_mut();
+        // a failed fetch is not kept: the next ^N tries again
+        let folders = match slot.take() {
+            Some(FolderFetch::Done(list)) => list,
+            Some(FolderFetch::Running(h)) => h
+                .join()
+                .map_err(|_| anyhow::anyhow!("folder fetch panicked"))??,
+            None => fetch_folders()?,
+        };
+        *slot = Some(FolderFetch::Done(folders.clone()));
+        Ok(folders)
     }
 
     fn generator(&self) -> anyhow::Result<rbw::pwgen::Options> {
@@ -306,7 +336,10 @@ impl Backend for Real {
     // the agent is running and unlocked: `commands::sync` could log in and
     // open pinentry over the TUI
     fn sync(&self) -> anyhow::Result<()> {
-        crate::actions::sync()
+        crate::actions::sync()?;
+        // a folder made elsewhere shows up after a sync
+        self.prefetch_folders();
+        Ok(())
     }
 
     fn lock(&self) -> anyhow::Result<()> {

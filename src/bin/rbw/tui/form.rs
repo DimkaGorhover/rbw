@@ -4,7 +4,6 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rbw::api::{FieldType, UriMatchType};
 use zeroize::Zeroizing;
 
-use super::draw::MASK;
 use crate::draft::{Draft, DraftField, DraftKind, DraftUri};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -342,7 +341,7 @@ impl Form {
             if self.reveal || s.is_empty() {
                 shown(s, false)
             } else {
-                Zeroizing::new(MASK.to_string())
+                stars(s)
             }
         };
         let text = |s: &str| Zeroizing::new(s.to_string());
@@ -408,9 +407,15 @@ impl Form {
     }
 
     /// index into `lines()`
+    #[cfg(test)]
     pub fn focused_line(&self) -> usize {
         self.focus
     }
+}
+
+/// one star per character of a hidden value
+pub fn stars(s: &str) -> Zeroizing<String> {
+    Zeroizing::new("*".repeat(s.chars().count()))
 }
 
 #[cfg(test)]
@@ -721,17 +726,13 @@ mod tests {
                 .map(|l| l.value.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            values(&f),
-            ["••••••", "••••••", "note", "text", "••••••"]
-        );
-        assert_eq!(MASK, "••••••");
+        assert_eq!(values(&f), ["**", "***", "note", "text", "***"]);
         assert_eq!(f.handle_key(ctrl('r')), FormAction::None);
         assert_eq!(values(&f), ["pw", "otp", "note", "text", "hid"]);
         f.handle_key(ctrl('r'));
         goto(&mut f, "Field type", 1);
         press(&mut f, KeyCode::Left, 1);
-        assert_eq!(values(&f), ["••••••", "••••••", "note", "text", "hid"]);
+        assert_eq!(values(&f), ["**", "***", "note", "text", "hid"]);
         // an empty masked row shows nothing
         let f = Form::new(DraftKind::Login, folders());
         assert_eq!(value(&f, "Password"), "");
