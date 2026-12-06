@@ -1130,6 +1130,11 @@ pub fn config_show() -> anyhow::Result<()> {
     Ok(())
 }
 
+// tui_icons is display-only, so changing it must not lock the vault
+fn stops_agent(key: &str) -> bool {
+    key != "tui_icons"
+}
+
 pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
     let mut config = rbw::config::Config::load()
         .unwrap_or_else(|_| rbw::config::Config::new());
@@ -1168,6 +1173,11 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
                 .parse()
                 .context("failed to parse value for fido2_unlock")?;
         }
+        "tui_icons" => {
+            config.tui_icons = value
+                .parse()
+                .context("failed to parse value for tui_icons")?;
+        }
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
     }
     config.save()?;
@@ -1177,7 +1187,9 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
     // be running (since this may be the user running `rbw config set
     // base_url` as the first operation), and stop_agent() already handles the
     // agent not running case gracefully.
-    stop_agent()?;
+    if stops_agent(key) {
+        stop_agent()?;
+    }
 
     Ok(())
 }
@@ -1198,6 +1210,7 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
         }
         "pinentry" => config.pinentry = rbw::config::default_pinentry(),
         "fido2_unlock" => config.fido2_unlock = false,
+        "tui_icons" => config.tui_icons = rbw::config::TuiIcons::default(),
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
     }
     config.save()?;
@@ -1207,7 +1220,9 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
     // be running (since this may be the user running `rbw config set
     // base_url` as the first operation), and stop_agent() already handles the
     // agent not running case gracefully.
-    stop_agent()?;
+    if stops_agent(key) {
+        stop_agent()?;
+    }
 
     Ok(())
 }
@@ -2802,6 +2817,26 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_stops_agent() {
+        assert!(!stops_agent("tui_icons"));
+        for k in [
+            "email",
+            "sso_id",
+            "base_url",
+            "identity_url",
+            "ui_url",
+            "notifications_url",
+            "client_cert_path",
+            "lock_timeout",
+            "sync_interval",
+            "pinentry",
+            "fido2_unlock",
+        ] {
+            assert!(stops_agent(k), "{k}");
+        }
+    }
 
     #[test]
     fn test_custom_field_prefers_exact_name() {

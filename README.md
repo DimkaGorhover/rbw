@@ -80,6 +80,10 @@ configuration options:
 * `fido2_unlock`: Try a security key (passkey with encryption) before the
   master password for `rbw login` and `rbw unlock`. Defaults to off. See
   *Unlock with a security key*.
+* `tui_icons`: Icons in `rbw tui`: `emoji` (default), `nerd` (needs a
+  [Nerd Font](https://www.nerdfonts.com/) in the terminal) or `none` (plain
+  text). Changing it does not lock the vault. Older builds ignore it, and
+  their `rbw config set` drops it.
 
 ### Profiles
 

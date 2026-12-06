@@ -27,6 +27,8 @@ pub struct Config {
     pub password_generator: Option<crate::pwgen::Options>,
     #[serde(default)]
     pub fido2_unlock: bool,
+    #[serde(default, deserialize_with = "lenient_tui_icons")]
+    pub tui_icons: TuiIcons,
     // backcompat, no longer generated in new configs
     #[serde(skip_serializing)]
     pub device_id: Option<String>,
@@ -47,9 +49,61 @@ impl Default for Config {
             client_cert_path: None,
             password_generator: None,
             fido2_unlock: false,
+            tui_icons: TuiIcons::default(),
             device_id: None,
         }
     }
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TuiIcons {
+    #[default]
+    Emoji,
+    Nerd,
+    None,
+}
+
+impl std::str::FromStr for TuiIcons {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "emoji" => Ok(Self::Emoji),
+            "nerd" => Ok(Self::Nerd),
+            "none" => Ok(Self::None),
+            _ => {
+                Err(anyhow::anyhow!("tui_icons must be emoji, nerd or none"))
+            }
+        }
+    }
+}
+
+// a bad hand-edited value must not stop the config from loading. The warning
+// fires once per process: the TUI reloads the config every tick.
+// shortcut: a file edited to a bad value while the TUI runs warns once over
+// the alternate screen (^L redraws); upgrade if that matters.
+fn lenient_tui_icons<'de, D>(d: D) -> std::result::Result<TuiIcons, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    static WARN: std::sync::Once = std::sync::Once::new();
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_else(|_| {
+        WARN.call_once(|| {
+            log::warn!("invalid tui_icons in config, using emoji");
+        });
+        TuiIcons::default()
+    }))
 }
 
 // a bad hand-edited value must not stop the config from loading
@@ -354,5 +408,54 @@ mod tests {
     fn fido2_unlock_defaults_off() {
         let config: Config = serde_json::from_str("{}").unwrap();
         assert!(!config.fido2_unlock);
+    }
+
+    #[test]
+    fn test_tui_icons_parse() {
+        assert_eq!("nerd".parse::<TuiIcons>().unwrap(), TuiIcons::Nerd);
+        assert_eq!("none".parse::<TuiIcons>().unwrap(), TuiIcons::None);
+        assert_eq!("emoji".parse::<TuiIcons>().unwrap(), TuiIcons::Emoji);
+        assert!("bad".parse::<TuiIcons>().is_err());
+        assert!("Nerd".parse::<TuiIcons>().is_err());
+        assert_eq!(TuiIcons::default(), TuiIcons::Emoji);
+    }
+
+    #[test]
+    fn test_tui_icons_lenient_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let load = |json: &str| {
+            std::fs::write(&file, json).unwrap();
+            Config::load_from(&file).unwrap()
+        };
+        for bad in [r#""junk""#, "3", "null"] {
+            let c = load(&format!(r#"{{"email":"a@b","tui_icons":{bad}}}"#));
+            assert_eq!(c.tui_icons, TuiIcons::Emoji, "{bad}");
+            assert_eq!(c.email.as_deref(), Some("a@b"));
+        }
+        assert_eq!(
+            load(r#"{"email":"a@b","tui_icons":"nerd"}"#).tui_icons,
+            TuiIcons::Nerd
+        );
+        assert_eq!(load(r#"{"email":"a@b"}"#).tui_icons, TuiIcons::Emoji);
+    }
+
+    #[test]
+    fn test_tui_icons_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let mut c = Config::new();
+        c.tui_icons = TuiIcons::Nerd;
+        c.save_to(&file).unwrap();
+        assert_eq!(
+            Config::load_from(&file).unwrap().tui_icons,
+            TuiIcons::Nerd
+        );
+    }
+
+    #[test]
+    fn test_tui_icons_serialized() {
+        let json = serde_json::to_string(&Config::new()).unwrap();
+        assert!(json.contains(r#""tui_icons":"emoji""#));
     }
 }
