@@ -133,15 +133,18 @@ must leave room for more types.
   `rbw::actions::add` and stores refreshed tokens. It does not sync.
   Tokens are stored whether the POST succeeded or failed; a store failure
   never turns `Ok` into `Err` (unlike `add_login`'s `store_tokens(..)?; res?`), and when both fail the POST error wins.
-  - Failure before the POST (encryption, token refresh), a connect error
+  - Failure before the POST (encryption), a connect error
     (`reqwest::Error::is_connect()`), or an HTTP 4xx status: plain `Err`,
     nothing was created.
-    - Any other HTTP status (5xx: a proxy's 502/504 can follow a create;
-      a non-200 2xx or 3xx means the item likely exists) or any other
-      transport error (timeout, body error after the request was sent):
-      `Err` marked ambiguous (a distinct error type or variant the TUI can
-      test for); the item may exist.
+  - Any other HTTP status (5xx: a proxy's 502/504 can follow a create;
+    a non-200 2xx or 3xx means the item likely exists) or any other
+    transport error (timeout, body error after the request was sent):
+    `Err` marked ambiguous (a distinct error type or variant the TUI can
+    test for); the item may exist.
   - The classification is a pure function of the error, unit-tested.
+    A token refresh that fails with a 5xx or timeout cannot be told
+    apart from the POST's own error, so it is classified "may exist" too
+    (safe, only pessimistic; noted in the ADR).
   - POST accepted but storing tokens fails: `Ok` with `warning`
     "saving tokens failed: ...".
 - What is sent: a name trimmed of surrounding whitespace (must be

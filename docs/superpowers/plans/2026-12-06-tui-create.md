@@ -12,13 +12,24 @@
 
 ## Global Constraints
 
+- Read `docs/superpowers/specs/2026-12-06-tui-create-design.md` before starting any task; it holds every status text, key and edge case, and its wording is exact. Where a task says "as the spec says", that file is meant.
+
+- Never touch the user's real rbw profile or agent: no `rbw stop-agent`, `rbw tui` or other live commands outside `tests/vw/e2e.sh`'s isolated `rbw()` wrapper.
+
 - Work in the worktree `/Users/dhorkhover/dev/oss/github.com/DimkaGorhover/rbw/.worktrees/feat-tui-create`, branch `feat/tui-create`. One commit per task, Conventional Commits (`feat(pwgen): …`, `feat(api): …`, `feat(tui): …`, `test(e2e): …`, `docs: …`), ending with the line `Claude-Session: https://claude.ai/code/session_017tRg7FNaMvDeoQtvJGp5jD`.
+
 - Every task ends green on `mise run lint ::: test` (the `:::` matters). The last two tasks also run `mise run deny ::: doc` and `mise run e2e`. Code a later task calls may carry `#[allow(dead_code)] // used by Task N`; that task removes it.
+
 - No new dependencies and no new crate features (`zeroize` stays without `serde`). MSRV 1.89.0.
+
 - Agent protocol unchanged. CLI unchanged in release builds.
+
 - Every form buffer and generated password is `zeroize::Zeroizing<String>`. No secret in argv, logs or the main screen.
+
 - Text the user typed or pasted goes through `crate::commands::strip_unprintable` before drawing (single-line rows also map `\n`/`\t` to space, like `feed::one_line`).
+
 - `commands::create` never calls `unlock()`, `folder_id()` or `sync`. In the TUI, `create` is never run through `App::act` or `ask`.
+
 - Pre-commit runs mdformat on Markdown: if a commit fails because a hook reformatted, `git add` and commit again.
 
 ## Review Focus
@@ -157,7 +168,7 @@ ______________________________________________________________________
   - `test_encrypt_draft_login`: with `encrypt = |s| Ok(format!("enc:{s}"))`, a login with name `"  Bank "`, empty username, password `p`, totp `t`, URIs `["", "https://x"]` (second with `Some(Exact)`), fields `[(Text,"",""), (Text,"n",""), (Hidden,"","v"), (Boolean,"","true"), (Boolean,"b","yes")]`, folder `Some("f")` → name `"enc:Bank"`, `Login { username: None, password: Some("enc:p"), totp: Some("enc:t"), uris: [one, "enc:https://x", Some(Exact)] }`, fields `[("enc:n", None), (None, "enc:v"), ("enc:b", "enc:false")]` with types Text, Hidden, Boolean.
   - `test_encrypt_draft_note`: SecureNote with a username set → `EntryData::SecureNote`, notes `Some("enc:..")`.
   - `test_encrypt_draft_name_required`: name `"   "` → `Err` containing `"name is required"`.
-  - `test_may_exist_classification`: `RequestFailed { status: 400 }` and `404` → false; `500`, `502`, `201`, `302` → true; `RequestFailedWithMessage { status: 422, .. }` → false; `Error::UnsupportedEntryType` → false; a connect error (blocking `reqwest` POST to a closed `127.0.0.1` port, wrapped in `Error::Reqwest`) → false; a timeout (a `std::net::TcpListener` that accepts and never answers, client timeout 100 ms) → true.
+  - `test_may_exist_classification`: `RequestFailed { status: 400 }` and `404` → false; `500`, `502`, `201`, `302` → true; `RequestFailedWithMessage { status: 422, .. }` → false; `Error::UnsupportedEntryType` → false; a connect error (blocking `reqwest` client built with `.no_proxy()`, POST to a closed `127.0.0.1` port, wrapped in `Error::Reqwest`) → false; a timeout (a `std::net::TcpListener` that accepts and never answers, `.no_proxy()`, client timeout 100 ms) → true.
   - `test_outcome`: ok + store error → `Ok` with warning `"saving tokens failed: …"`; ok + store ok → no warning; `RequestFailed{400}` + store error → plain `Err` mentioning 400 (not `MayExist`); `RequestFailed{502}` → `Err` that `is::<MayExist>()`.
   - `test_draft_debug_hides_values`: `format!("{draft:?}")` does not contain the password.
 
@@ -186,7 +197,7 @@ ______________________________________________________________________
   - `fn generator(&self) -> anyhow::Result<rbw::pwgen::Options>;` — `Real`: `Config::load()?.password_generator.unwrap_or_default()`.
     - `fn save_generator(&self, opts: &rbw::pwgen::Options) -> anyhow::Result<()>;` — `Real` calls a new `rbw::config::save_password_generator(opts: &Options) -> Result<()>` in `src/config.rs`, which is `save_password_generator_at(&crate::dirs::config_file(), opts)`. Split the existing `Config::load`/`save` bodies into `fn load_from(file: &Path) -> Result<Config>` and `fn save_to(&self, file: &Path) -> Result<()>` (`load`/`save` call them with `config_file()`; behaviour unchanged). `pub fn save_password_generator_at(file: &Path, opts: &Options) -> Result<()>`: `let mut c = Config::load_from(file)?; c.password_generator = Some(*opts); c.save_to(file)` (never `Config::new` on a failed load). Test in `src/config.rs`'s test module, `test_save_generator_rereads_config`, with a `tempfile::tempdir()` path only (no env vars, never the real config dir): write `{"email":"a@b","base_url":"https://x"}`, call it, re-read: email and base_url kept, key set; on a missing file it returns `Err` and the file still does not exist.
 
-- Produces on `FakeBackend` (new fields, all `Default`): `drafts: RefCell<Vec<Draft>>`; `create_fails: bool` (plain `Err("server said no")`); `create_may_exist: bool` (`Err(MayExist(..))`); `create_warning: Option<String>`; `created_id: Option<String>`; and `test_support::db()` sets each entry's `folder_id` to `Some(format!("{folder}-id"))` when its `ListEntry.folder` is `Some(folder)` (so the fallback has ids); `after_create: Vec<ListEntry>` (appended to what `reload` returns once `drafts` is non-empty); `sync_fails: bool`; `folders: Vec<(String, String)>`; `folders_fail: bool`; `generator_fails: bool`; `saved_generator: RefCell<Option<Options>>`; `save_generator_fails: bool`. `create` records `"create"` in `calls` and pushes a clone; it honours `locked` like `call`.
+- Produces on `FakeBackend` (new fields, all `Default`): `drafts: RefCell<Vec<Draft>>`; `create_fails: bool` (plain `Err("server said no")`); `create_may_exist: bool` (`Err(MayExist(..))`); `create_warning: Option<String>`; `created_id: Option<String>`; and `test_support::db()` sets each entry's `folder_id` to `Some(format!("{folder}-id"))` when its `ListEntry.folder` is `Some(folder)` (so the fallback has ids); `after_create: Vec<ListEntry>` (appended to what `reload` returns once `drafts` is non-empty); `sync_fails: bool`; `folders: Vec<(String, String)>`; `folders_fail: bool`; `generator: Options` (what `generator()` returns unless `generator_fails: bool`); `saved_generator: RefCell<Option<Options>>` (`save_generator` pushes `"save_generator"` to `calls` and sets it); `save_generator_fails: bool`. `create` records `"create"` in `calls` and pushes a clone; it honours `locked` like `call`.
 
 - [ ] **Step 1: Write failing test** `test_fake_backend_create_records` in app.rs tests: `create` twice → two drafts, two `"create"` calls; with `create_may_exist` the error `is::<MayExist>()`.
 
@@ -296,7 +307,7 @@ ______________________________________________________________________
 
 - [ ] **Step 3: Implement.**
 
-- [ ] **Step 4: Run** `mise run lint ::: test` — green; manual check: `cargo build && ./target/debug/rbw stop-agent; ./target/debug/rbw tui` against a test profile, Ctrl+N, fill, Esc twice.
+- [ ] **Step 4: Run** `mise run lint ::: test` — green.
 
 - [ ] **Step 5: Commit** `feat(tui): draw the create form and generator`.
 
@@ -314,7 +325,7 @@ ______________________________________________________________________
 
   - login `made-login`: username `u1`, password `p1`, totp `TOTP_SEED`, URI `https://made.example` with match `3` (Exact), fields `t`=`tv` (0), `h`=`hv` (1), `b`=`true` (2), folder `Work`.
   - note `made-note`: notes `line1`, field `t`=`tv`, folder `Work`.
-    Then `rbw sync` and check: `rbw get made-login` = `p1`; `--field username` = `u1`; `--field t`/`h`/`b` = `tv`/`hv`/`true`; `rbw code made-login` equals the code for `TOTP_SEED` (reuse `check_code`'s approach); `rbw get --raw made-login | jq -c '[.data.uris[0].match_type, [.fields[].type]]'` equals `["exact",["text","hidden","boolean"]]` (check the serialised spellings in `commands.rs`'s `DecryptedField`/`DecryptedUri` first and use those exact strings); `rbw list --fields name,folder` lists both under `Work`; `rbw get made-note --field notes` = `line1`.
+    Then `rbw sync` and check: `rbw get made-login` = `p1`; `--field username` = `u1`; `--field t`/`h`/`b` = `tv`/`hv`/`true`; `rbw code made-login` equals the code for `TOTP_SEED` (reuse `check_code`'s approach); `rbw get --raw made-login | jq -c '[.data.uris[0].match_type, [.fields[].type]]'` equals `[3,["text","hidden","boolean"]]` (`UriMatchType` serialises as its number) (check the serialised spellings in `commands.rs`'s `DecryptedField`/`DecryptedUri` first and use those exact strings); `rbw list --fields name,folder` lists both under `Work`; `rbw get made-note --field notes` = `line1`.
 
 - [ ] **Step 2: Run** `mise run lint ::: test ::: deny ::: doc` and `mise run e2e` — green; every e2e check passes (needs docker).
 
