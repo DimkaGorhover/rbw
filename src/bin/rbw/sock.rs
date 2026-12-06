@@ -32,10 +32,44 @@ impl Sock {
     pub fn recv(&mut self) -> anyhow::Result<rbw::protocol::Response> {
         let Self(sock) = self;
         let mut buf = std::io::BufReader::new(sock);
-        let mut line = String::new();
-        buf.read_line(&mut line)
-            .context("failed to read message from agent")?;
-        serde_json::from_str(&line)
-            .context("failed to parse message from agent")
+        loop {
+            let mut line = String::new();
+            buf.read_line(&mut line)
+                .context("failed to read message from agent")?;
+            match serde_json::from_str(&line)
+                .context("failed to parse message from agent")?
+            {
+                rbw::protocol::Response::Progress { message } => {
+                    eprintln!(
+                        "{}",
+                        crate::commands::strip_unprintable(&message)
+                    );
+                }
+                res => return Ok(res),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recv_skips_progress_lines() {
+        let (client, mut agent) =
+            std::os::unix::net::UnixStream::pair().unwrap();
+        agent
+            .write_all(
+                b"{\"type\":\"Progress\",\"message\":\"touch your key\"}\n\
+                  {\"type\":\"Progress\",\"message\":\"still waiting\"}\n\
+                  {\"type\":\"Ack\"}\n",
+            )
+            .unwrap();
+        drop(agent);
+        assert!(matches!(
+            Sock(client).recv().unwrap(),
+            rbw::protocol::Response::Ack
+        ));
     }
 }

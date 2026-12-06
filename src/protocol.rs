@@ -264,6 +264,10 @@ pub enum Response {
     Version {
         version: u32,
     },
+    // interim status line; the final response follows
+    Progress {
+        message: String,
+    },
 }
 
 impl Response {
@@ -278,6 +282,7 @@ impl Response {
             Self::Encrypt { .. } => "Encrypt",
             Self::Totp { .. } => "Totp",
             Self::Version { .. } => "Version",
+            Self::Progress { .. } => "Progress",
         }
     }
 }
