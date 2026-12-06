@@ -7,7 +7,8 @@ twice or silently dropped. Policy: [ADR 0001](adr/0001-fork-policy.md).
 - **Source:** a fork (`neumannt`, `pschmitt`, ...), `doy#N` for an upstream
   issue or PR, or `own` for the fork's own work.
 - **Status:** `taken` (cherry-picked), `ported` (rewritten from the source),
-  `skipped` (decided against; see reason), `pending` (not done yet).
+  `skipped` (decided against; see reason), `pending` (not done yet),
+  `reference` (used as a design reference; code not taken).
 - **Pri:** P0 security, P1 dependencies or correctness against the official
   Bitwarden cloud, P2 useful feature, P3 nice to have.
 
@@ -50,6 +51,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | rylos | 4a96f28 | TUI mouse: click, double/right click, wheel | P2 | ported | 08285fd, bbda6ce, 731121e, 8830a2f | [ADR 0007](adr/0007-tui-port.md); shipped ahead of stage 5; e2e tmux checks not taken |
 | rylos 010d736, neumannt | cfe3a59, 4f4a9b0 | `DecryptMany` batch decrypt; one reprompt per entry | P2 | ported | 2ecc1d0, 81a9825 | [ADR 0007](adr/0007-tui-port.md); reprompt reworked into a 60 s per-entry grace |
 | doy#383 | pschmitt fd8248fc | WebAuthn / FIDO2 2FA at login, `authenticator` 0.5, plug-in dialog, `Response::Progress` ([ADR 0008](adr/0008-fido2-2fa.md)) | P2 | ported | bf0b188, a3d5a1c, 4f22d2e, 1f5e1b0, 1c67915, 9e17c5c, 789e6d8 | Author Frederik Schwan (freswa). Own: `rbw-pinentry-keyring` passes SETOK/SETCANCEL/CONFIRM through (789e6d8), so the plug-in dialog works with it. Dropped: workflows, `flake.nix`, `justfile`, `kill_on_drop` in pinentry (we end pinentry with SIGTERM), `config_pinentry_timeout` (our `getpin` has a fixed timeout and no socket argument), unrelated clippy hunks in `src/actions.rs`, `daemon.rs`, `commands.rs`, `dirs.rs`, the `account` parameter, the `async`/`pub` `config_pinentry` change. Own: pinentry confirm 29aabdb, build f06b617 |
+| own | — | Passkey login and PRF unlock (`fido2_unlock`): log in with a Bitwarden passkey, unlock the vault with the key's PRF secret | P2 | taken | 2ece3db..479ce91 | [ADR 0009](adr/0009-passkey-login-prf-unlock.md); flow shape from doy#395 (see Reference); builds on release A's `authenticator` stack |
 
 ## Pending
 
@@ -77,7 +79,6 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | deade1e | feature/confirm_ssh (4c1389e), doy PR #335 | Per-use confirmation for SSH signing | P2 | pending | — | Release 3; also NanShanFish's GUI-pinentry variant |
 | neumannt | 6ae6b8d | Pinentry over ssh: drop `DBUS_SESSION_BUS_ADDRESS`; empty env = unset | P2 | pending | — | Builds on 1af07e7 |
 | NanShanFish | d02e5ae6, f6b51cea, 4c392607 | `edit --field`; keep URI match types on edit | P2 | pending | — |  |
-| doy#324 | doy PR #395 | Touch ID unlock, YubiKey `ctap-hid-fido2` | P2 | reference | — | Flow shape used for release B ([ADR 0009](adr/0009-passkey-login-prf-unlock.md)); `ctap-hid-fido2`, the `needs_login` relaxation, Touch ID and multi-account not taken |
 | doy#349 | neumannt 0b71497 | SSO hangs waiting for the browser callback | P3 | pending | — | No SSO org to test with |
 | neumannt | be534a9 | `rbw show` without secrets | P3 | pending | — |  |
 | nadzyah | — | Man page (doy PR #360) | P3 | pending | — |  |
@@ -95,6 +96,12 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | review 2026-12-05 | No test that a SecureNote's notes print once under `rbw get --full` | P3 | pending | — | Final review of audit 2 |
 | own | review 2026-12-05 | Clipboard `get_text`/`set_text` run under the state lock; an X11 clipboard hang stalls the agent | P3 | pending | — | Final review of audit 2 |
 | rylos | 3cb031a | TUI mouse: drag-to-copy in notes | P3 | pending | — | Stage 5 of [ADR 0007](adr/0007-tui-port.md) |
+
+## Reference
+
+| Source | SHA / ref | Summary | Pri | Status | Our commit | Reason |
+| -- | -- | -- | -- | -- | -- | -- |
+| doy#324 | doy PR #395 | Touch ID unlock, YubiKey `ctap-hid-fido2` | P2 | reference | — | Flow shape used for release B ([ADR 0009](adr/0009-passkey-login-prf-unlock.md)); `ctap-hid-fido2`, the `needs_login` relaxation, Touch ID and multi-account not taken |
 
 ## Skipped
 

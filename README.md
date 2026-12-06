@@ -256,7 +256,9 @@ Requirements:
 
 Everything falls back to the master password:
 
-* Passkey login that fails or is cancelled for any reason goes on with the
+* When the key holds passkeys for several accounts, `rbw login` uses the one
+  for the configured email. Passkey login that fails, is cancelled, finds no
+  matching passkey or returns no secret goes on with the
   password login and then 2FA. If the passkey login worked but the unlock did
   not, rbw asks for the master password and the login stands.
 * `rbw unlock` falls back to the master password on every failure, such as no

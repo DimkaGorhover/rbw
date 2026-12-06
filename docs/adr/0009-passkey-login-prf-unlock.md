@@ -31,9 +31,8 @@ hmac-secret), as the Bitwarden web vault does. The design is in
 1. **Port #395's flow.** Rejected: second FIDO stack, PRF options only from the
    login response, relaxed `needs_login()`, bundled Touch ID and
    multi-account.
-1. **Local hmac-secret wrap of the user key.** Rejected in release A's design interview (see the release B spec,
-   `docs/superpowers/specs/2026-12-06-fido2-passkey-design.md`): a secret
-   derived from the vault on disk.
+1. **Local hmac-secret wrap of the user key.** Rejected in the design interview: the wrapping secret would
+   be derived from the vault on disk.
 
 ## Decisions
 
