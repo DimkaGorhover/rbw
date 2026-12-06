@@ -2329,6 +2329,7 @@ mod tests {
         app.details = (0..30)
             .map(|i| Field {
                 label: format!("L{i}"),
+                custom: false,
                 value: FieldValue::Plain(if i == 25 {
                     "x".repeat(300)
                 } else {

@@ -180,3 +180,4 @@ Map (ours):
 | cf6053b | Final review: input flush after create, "created; reload failed" status, tests |
 | 1fcccdd | Form look: stars per character, emoji labels, group rules, note indent, no background on focus; folders prefetched |
 | cc2c6ef | Mouse in the chooser, form and generator |
+| 4a6a087 | Icon modes (`tui_icons`: emoji, nerd, none) and ok/warn/err status; no new ADR |

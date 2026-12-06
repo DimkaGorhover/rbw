@@ -127,7 +127,8 @@ UUID passed to `rbw get` finds the item whether it is archived or not.
 `rbw tui` opens a full-screen vault manager: type to filter (fuzzy; `'exact`,
 `^prefix`, `suffix$` and `!not` work), pick an entry, copy a value, or create
 a login or secure note. Entries you use most come first, and a sidebar shows
-favorites, types and folders. Archived items are hidden.
+favorites, types and folders. Archived items are hidden. Icons follow
+`tui_icons` (emoji, Nerd Font or none).
 
 | Key | Action |
 | -- | -- |

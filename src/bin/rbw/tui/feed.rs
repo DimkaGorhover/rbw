@@ -33,6 +33,8 @@ pub type DecryptFn<'a> =
 pub struct Field {
     pub label: String,
     pub value: FieldValue,
+    /// the label is vault text (a custom field's name), never an icon name
+    pub custom: bool,
 }
 
 #[derive(Clone)]
@@ -305,6 +307,7 @@ pub fn details(
 
     let mut fields = vec![Field {
         label: "Name".to_string(),
+        custom: false,
         value: FieldValue::Plain(
             next().unwrap_or_else(|| UNDECRYPTABLE.to_string()),
         ),
@@ -313,15 +316,16 @@ pub fn details(
         if let Some(folder) = next() {
             fields.push(Field {
                 label: "Folder".to_string(),
+                custom: false,
                 value: FieldValue::Plain(folder),
             });
         }
     }
     for (label, value) in specs {
-        let label = match label {
-            Label::Fixed(l) => l.to_string(),
+        let (label, custom) = match label {
+            Label::Fixed(l) => (l.to_string(), false),
             Label::Encrypted(_) => {
-                next().unwrap_or_else(|| UNDECRYPTABLE.to_string())
+                (next().unwrap_or_else(|| UNDECRYPTABLE.to_string()), true)
             }
         };
         let value = match value {
@@ -332,7 +336,11 @@ pub fn details(
             },
             Value::Secret(i) => FieldValue::Secret(i),
         };
-        fields.push(Field { label, value });
+        fields.push(Field {
+            label,
+            value,
+            custom,
+        });
     }
     Ok(fields)
 }
@@ -553,6 +561,12 @@ mod test {
             ]
         );
         assert_eq!(totp_item(&db, "a").unwrap().cipherstring, "a-totp");
+        let custom: Vec<_> = fields
+            .iter()
+            .filter(|f| f.custom)
+            .map(|f| f.label.as_str())
+            .collect();
+        assert_eq!(custom, ["a-fieldname"]);
     }
 
     #[test]

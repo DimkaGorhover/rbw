@@ -112,8 +112,12 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     .areas(body);
 
     *app.hits.borrow_mut() = Hits::default();
+    let prompt = match icons::icon("search", app.icons) {
+        "" => "> ",
+        icon => icon,
+    };
     let search = Line::from(vec![
-        Span::styled("> ", Style::new().fg(ACCENT).bold()),
+        Span::styled(prompt, Style::new().fg(ACCENT).bold()),
         Span::raw(app.query.as_str()),
     ]);
     let block = pane(app.focus == Focus::Search, "rbw");
@@ -126,10 +130,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     draw_sidebar(f, side, app);
     draw_list(f, list, app);
     draw_details(f, details, app);
-    f.render_widget(
-        Paragraph::new(key_bar(app.clipboard)).style(Style::new().fg(DIM)),
-        keys,
-    );
+    f.render_widget(Paragraph::new(key_bar(app.clipboard)), keys);
     if let Some((kind, s)) = &app.status {
         let s =
             crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ");
@@ -178,9 +179,22 @@ fn draw_sidebar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let items: Vec<ListItem> = views
         .iter()
         .map(|(v, label, n)| {
-            let line = format!("{label} ({n})");
-            ListItem::new(truncate(&line, width))
-                .style(row_style(*v == app.view, focused))
+            let selected = *v == app.view;
+            let icon = icons::view_icon(v, app.icons);
+            let count = n.to_string();
+            // the label gives way first; the count stays whole
+            let fixed = unicode_width(icon) + 1 + count.len();
+            let label = truncate(label, width.saturating_sub(fixed));
+            let pad = width
+                .saturating_sub(fixed - 1 + unicode_width(&label))
+                .max(1);
+            ListItem::new(Line::from(vec![
+                Span::raw(icon),
+                Span::raw(label),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(count, dim_unless(selected)),
+            ]))
+            .style(row_style(selected, focused))
         })
         .collect();
     let block = pane(focused, "Views");
@@ -192,20 +206,71 @@ fn draw_sidebar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     f.render_widget(List::new(items).block(block), area);
 }
 
-fn entry_line(e: &ListEntry, width: usize) -> String {
-    let mark = if e.favorite { "★ " } else { "" };
+// on a selected row a dim span takes the row style: DarkGray would vanish
+// on the highlight
+fn dim_unless(selected: bool) -> Style {
+    if selected {
+        Style::new()
+    } else {
+        Style::new().fg(DIM)
+    }
+}
+
+fn entry_line(
+    e: &ListEntry,
+    width: usize,
+    mode: TuiIcons,
+    selected: bool,
+) -> Line<'static> {
+    let icon = icons::kind_icon(e.kind, mode);
+    let favorite = match icons::icon("Favorites", mode) {
+        "" => "* ",
+        icon => icon,
+    };
+    let badges: String = [
+        (e.favorite, favorite),
+        (e.reprompt, icons::icon("reprompt", mode)),
+        (e.has_totp, icons::icon("TOTP", mode)),
+    ]
+    .iter()
+    .filter(|b| b.0)
+    .map(|b| b.1)
+    .collect();
+    let badges = if badges.is_empty() {
+        badges
+    } else {
+        format!(" {badges}")
+    };
+    // icon and badges stay; the user or host gives way first, then the name
+    let room =
+        width.saturating_sub(unicode_width(icon) + unicode_width(&badges));
     let sub = e
         .user
         .clone()
         .or_else(|| e.uris.first().map(|u| host(u)))
-        .map(|s| format!("  {s}"))
+        .and_then(|s| {
+            let fit = room.saturating_sub(unicode_width(&e.name) + 2);
+            // dropped whole when fewer than 2 cells of it would show
+            (fit >= unicode_width(&s).min(2))
+                .then(|| format!("  {}", truncate(&s, fit)))
+        })
         .unwrap_or_default();
-    truncate(&format!("{mark}{}{sub}", e.name), width)
+    let name = truncate(&e.name, room.saturating_sub(unicode_width(&sub)));
+    Line::from(vec![
+        Span::raw(icon),
+        Span::styled(name, Style::new().bold()),
+        Span::raw(badges),
+        Span::styled(sub, dim_unless(selected)),
+    ])
 }
 
 fn draw_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::List;
-    let title = format!("Items ({})", app.visible.len());
+    let title = format!(
+        "{}Items ({})",
+        icons::view_icon(&app.view, app.icons),
+        app.visible.len()
+    );
     let block = pane(focused, &title);
     let inner = block.inner(area);
     {
@@ -229,7 +294,16 @@ fn draw_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let items: Vec<ListItem> = app
         .visible
         .iter()
-        .map(|&i| ListItem::new(entry_line(&app.entries[i], width)))
+        .enumerate()
+        .map(|(j, &i)| {
+            let selected = j == app.selected;
+            ListItem::new(entry_line(
+                &app.entries[i],
+                width,
+                app.icons,
+                selected,
+            ))
+        })
         .collect();
     // ratatui never back-fills an offset, so clamp it to the rows that fit
     let off = app
@@ -251,18 +325,22 @@ fn draw_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
 
 fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::Details;
-    let block = pane(focused, "Details");
+    let entry = app
+        .visible
+        .get(app.selected)
+        .and_then(|&i| app.entries.get(i));
+    let title = entry.map_or_else(
+        || "Details".to_string(),
+        |e| format!("{}Details", icons::kind_icon(e.kind, app.icons)),
+    );
+    let block = pane(focused, &title);
     let inner = block.inner(area);
     {
         let mut h = app.hits.borrow_mut();
         h.details = inner;
         h.details_area = area;
     }
-    let Some(entry) = app
-        .visible
-        .get(app.selected)
-        .and_then(|&i| app.entries.get(i))
-    else {
+    let Some(entry) = entry else {
         f.render_widget(
             Paragraph::new("Nothing selected")
                 .style(Style::new().fg(DIM))
@@ -296,10 +374,17 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
         let style = row_style(focused && i == app.field_cursor, true);
         let first = lines.len();
         let mut value = text.split('\n');
+        // a custom field's name is vault text, never an icon name
+        let icon = if field.custom {
+            icons::icon("custom field", app.icons)
+        } else {
+            icons::lookup(&field.label, app.icons)
+                .unwrap_or_else(|| icons::icon("field", app.icons))
+        };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{}: ", field.label),
-                Style::new().fg(ACCENT),
+                format!("{icon}{}: ", field.label),
+                Style::new().fg(ACCENT).bold(),
             ),
             Span::styled(value.next().unwrap_or(""), style),
         ]));
@@ -320,7 +405,10 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
             None => MASK.to_string(),
         };
         lines.push(Line::from(vec![
-            Span::styled("TOTP: ", Style::new().fg(ACCENT)),
+            Span::styled(
+                format!("{}TOTP: ", icons::icon("TOTP", app.icons)),
+                Style::new().fg(ACCENT).bold(),
+            ),
             Span::raw(code),
         ]));
     }
@@ -389,7 +477,7 @@ fn details_top(
     u16::try_from(top).unwrap_or(u16::MAX)
 }
 
-fn key_bar(clipboard: bool) -> String {
+fn key_bar(clipboard: bool) -> Line<'static> {
     let mut keys = vec!["Tab focus", "↑↓ move"];
     if clipboard {
         keys.extend(["Enter copy", "^P pass", "^U user", "^T totp"]);
@@ -403,7 +491,16 @@ fn key_bar(clipboard: bool) -> String {
         "F1 help",
         "Esc quit",
     ]);
-    keys.join("  ")
+    let mut spans = Vec::new();
+    for (i, k) in keys.into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        let (key, desc) = k.split_once(' ').unwrap_or((k, ""));
+        spans.push(Span::styled(key, Style::new().bold().fg(ACCENT)));
+        spans.push(Span::raw(format!(" {desc}")));
+    }
+    Line::from(spans)
 }
 
 // a centred, cleared, bordered popup clipped to the frame (the status row
@@ -671,6 +768,7 @@ mod tests {
     use super::super::feed::Field;
     use super::*;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell;
     use ratatui::Terminal;
     use zeroize::Zeroizing;
 
@@ -739,6 +837,7 @@ mod tests {
         app.details = (0..30)
             .map(|i| Field {
                 label: format!("L{i}"),
+                custom: false,
                 value: FieldValue::Plain(if i == 25 {
                     "x".repeat(300)
                 } else {
@@ -884,6 +983,274 @@ mod tests {
         app.help = true;
         render(&app, 30, 8);
         render(&app, 1, 1);
+        let app = app_with(vec![badged("a", "github", "me")]);
+        render(&app, 30, 8);
+        render(&app, 1, 1);
+    }
+
+    fn screen(app: &App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        t.backend().buffer().clone()
+    }
+
+    // the cells of row `y` a reader sees: (column, cell), without the
+    // cells a wide char covers
+    fn seen(buf: &ratatui::buffer::Buffer, y: u16) -> Vec<(u16, Cell)> {
+        let mut out = Vec::new();
+        let mut x = 0;
+        while x < buf.area.width {
+            let c = buf[(x, y)].clone();
+            let w = unicode_width(c.symbol()).max(1);
+            out.push((x, c));
+            x += u16::try_from(w).unwrap();
+        }
+        out
+    }
+
+    fn row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+        seen(buf, y).iter().map(|(_, c)| c.symbol()).collect()
+    }
+
+    // the (column, row) where `s` starts, and the cells from there
+    fn find(buf: &ratatui::buffer::Buffer, s: &str) -> (u16, u16, Vec<Cell>) {
+        for y in 0..buf.area.height {
+            let cells = seen(buf, y);
+            for i in 0..cells.len() {
+                let rest: String =
+                    cells[i..].iter().map(|(_, c)| c.symbol()).collect();
+                if rest.starts_with(s) {
+                    let n = s.chars().count();
+                    let got = cells[i..i + n].iter().map(|c| c.1.clone());
+                    return (cells[i].0, y, got.collect());
+                }
+            }
+        }
+        panic!("{s:?} not on screen")
+    }
+
+    fn badged(id: &str, name: &str, user: &str) -> ListEntry {
+        ListEntry {
+            user: Some(user.to_string()),
+            favorite: true,
+            reprompt: true,
+            has_totp: true,
+            ..login(id, name)
+        }
+    }
+
+    #[test]
+    fn test_list_row_icons_and_styles() {
+        let mut zed = login("z", "Zed");
+        zed.user = Some("zu".into());
+        let app = app_with(vec![badged("g", "GitHub", "me"), zed]);
+        let buf = screen(&app, 100, 30);
+        find(&buf, "🔐 GitHub ⭐ 🔒 🕑   me");
+        let (_, _, name) = find(&buf, "GitHub ⭐");
+        assert!(name[0].modifier.contains(Modifier::BOLD));
+        // Zed is not selected
+        let (_, _, user) = find(&buf, "zu");
+        assert_eq!(user[0].fg, DIM);
+    }
+
+    #[test]
+    fn test_list_row_none_mode() {
+        let mut bank = login("b", "Bank");
+        bank.user = Some("me".into());
+        bank.reprompt = true;
+        let mut github = login("g", "GitHub");
+        github.user = Some("me".into());
+        github.favorite = true;
+        let mut app = app_with(vec![bank, github]);
+        app.icons = TuiIcons::None;
+        let buf = screen(&app, 100, 30);
+        find(&buf, "GitHub *   me");
+        find(&buf, "Bank  me");
+        assert!(buf.content().iter().all(|c| unicode_width(c.symbol()) < 2));
+    }
+
+    #[test]
+    fn test_list_row_nerd_mode() {
+        let mut app = app_with(vec![login("g", "GitHub")]);
+        app.icons = TuiIcons::Nerd;
+        let buf = screen(&app, 100, 30);
+        let list = app.hits.borrow().list;
+        assert_eq!(buf[(list.x, list.y)].symbol(), "\u{f084}");
+    }
+
+    #[test]
+    fn test_selected_rows_keep_row_style() {
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        for (focus, pane) in [(Focus::List, 0), (Focus::Sidebar, 1)] {
+            for focused in [true, false] {
+                app.focus = if focused { focus } else { Focus::Search };
+                let buf = screen(&app, 100, 30);
+                let cell = if pane == 0 {
+                    find(&buf, "a-user").2[0].clone()
+                } else {
+                    let side = app.hits.borrow().sidebar;
+                    // All items, its count in the last column
+                    buf[(side.x + side.width - 1, side.y)].clone()
+                };
+                if pane == 1 {
+                    assert_eq!(cell.symbol(), "1");
+                }
+                if focused {
+                    assert_eq!((cell.fg, cell.bg), (Color::Black, ACCENT));
+                } else {
+                    assert_eq!(cell.fg, Color::Reset, "{pane}");
+                    assert!(cell.modifier.contains(Modifier::REVERSED));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_sidebar_counts_right_aligned() {
+        let mut a = login("a", "a");
+        a.folder = Some("Login".into());
+        let app = app_with(vec![a, login("b", "b")]);
+        let buf = screen(&app, 100, 30);
+        let side = app.hits.borrow().sidebar;
+        let views = sidebar::views(&app.entries);
+        let last = side.x + side.width - 1;
+        for (i, (_, _, n)) in views.iter().enumerate() {
+            let y = side.y + u16::try_from(i).unwrap();
+            let text = row_text(&buf, y);
+            assert!(!text.contains('('), "{text}");
+            let n = n.to_string();
+            let digits: String = (0..u16::try_from(n.len()).unwrap())
+                .map(|d| buf[(last - d, y)].symbol().to_string())
+                .rev()
+                .collect();
+            assert_eq!(digits, n, "{text}");
+            if i > 0 {
+                assert_eq!(buf[(last, y)].fg, DIM);
+            }
+        }
+        find(&buf, "📁 Login");
+    }
+
+    fn borders_intact(app: &App, buf: &ratatui::buffer::Buffer) {
+        let h = app.hits.borrow();
+        for r in [h.sidebar_area, h.list_area, h.details_area] {
+            if r.width == 0 {
+                continue;
+            }
+            let x = r.x + r.width - 1;
+            for y in r.y..r.y + r.height {
+                let s = buf[(x, y)].symbol();
+                assert!(["│", "╮", "╯"].contains(&s), "{x},{y}: {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_narrow_wide_names() {
+        let folder = "日本語のフォルダ名";
+        let mut es: Vec<ListEntry> = (0..11)
+            .map(|i| login(&format!("i{i}"), &format!("n{i}")))
+            .collect();
+        es.push(badged("w", "日本語の長いアイテム名", "someone"));
+        for e in &mut es {
+            e.folder = Some(folder.into());
+        }
+        let mut app = app_with(es);
+        app.selected = 11;
+        let buf = screen(&app, 80, 24);
+        let side = app.hits.borrow().sidebar;
+        let last = side.x + side.width - 1;
+        let (_, y, _) = find(&buf, "📁 日本");
+        let count = format!(
+            "{}{}",
+            buf[(last - 1, y)].symbol(),
+            buf[(last, y)].symbol()
+        );
+        assert_eq!(count, "12");
+        let (_, y, _) = find(&buf, "⭐ 🔒 🕑");
+        let text = row_text(&buf, y);
+        assert!(text.contains("日本語"), "{text}");
+        let list = app.hits.borrow().list;
+        let row: String = seen(&buf, y)
+            .iter()
+            .filter(|(x, _)| (list.x..list.x + list.width).contains(x))
+            .map(|(_, c)| c.symbol())
+            .collect();
+        let row = row.trim_end();
+        assert!(!row.contains("so") || row.ends_with('…'), "{row}");
+        borders_intact(&app, &buf);
+        let buf = screen(&app, 30, 8);
+        borders_intact(&app, &buf);
+    }
+
+    #[test]
+    fn test_titles() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let buf = screen(&app, 100, 30);
+        let list = app.hits.borrow().list_area;
+        assert!(row_text(&buf, list.y).contains("📦 Items (1)"));
+        find(&buf, "🔐 Details");
+        let search = app.hits.borrow().search;
+        assert_eq!(buf[(search.x, search.y)].symbol(), "🔍");
+        app.view = sidebar::View::Folder(Some("Login".into()));
+        let buf = screen(&app, 100, 30);
+        find(&buf, "📁 Items");
+        app.icons = TuiIcons::None;
+        let buf = screen(&app, 100, 30);
+        assert_eq!(buf[(search.x, search.y)].symbol(), ">");
+        let app = app_with(vec![]);
+        let buf = screen(&app, 100, 30);
+        let d = app.hits.borrow().details_area;
+        assert!(row_text(&buf, d.y).contains("╭ Details "));
+    }
+
+    #[test]
+    fn test_details_labels() {
+        let mut app = app_with(vec![ListEntry {
+            has_totp: true,
+            ..login("a", "a")
+        }]);
+        let field = |label: &str, custom: bool| Field {
+            label: label.to_string(),
+            value: FieldValue::Plain("v".into()),
+            custom,
+        };
+        app.details = vec![
+            field("Username", false),
+            field("Length", true),
+            field("Fingerprint", false),
+            field("Title", false),
+            field("Custom field", false),
+        ];
+        let buf = screen(&app, 100, 30);
+        for want in [
+            "👤 Username: ",
+            "🧩 Length: ",
+            "💻 Fingerprint: ",
+            "🔹 Title: ",
+            "🧩 Custom field: ",
+            "🕑 TOTP: ",
+        ] {
+            let (_, _, cells) = find(&buf, want);
+            for c in &cells {
+                assert!(c.modifier.contains(Modifier::BOLD), "{want}");
+                assert_eq!(c.fg, ACCENT, "{want}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_key_bar_styles() {
+        let app = app_with(vec![login("a", "github")]);
+        let buf = screen(&app, 160, 20);
+        let (_, _, cells) = find(&buf, "^S sync");
+        for c in &cells[..2] {
+            assert!(c.modifier.contains(Modifier::BOLD));
+            assert_eq!(c.fg, ACCENT);
+        }
+        for c in &cells[3..] {
+            assert_ne!(c.fg, DIM);
+        }
     }
 
     #[test]
@@ -969,6 +1336,7 @@ mod tests {
     #[test]
     fn test_truncate_wide_chars() {
         assert_eq!(truncate("abc", 0), "");
+        assert_eq!(truncate("abcdef", 4), "abc…");
         for w in 0..12 {
             for s in [
                 "日本語のフォルダ名",

@@ -103,7 +103,6 @@ pub(super) fn kind_icon(kind: Kind, mode: TuiIcons) -> &'static str {
 }
 
 // never reads the label: a folder named "Login" is still a folder
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) fn view_icon(view: &View, mode: TuiIcons) -> &'static str {
     match view {
         View::All => icon("All items", mode),
