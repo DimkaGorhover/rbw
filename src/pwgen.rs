@@ -150,10 +150,10 @@ pub fn generate(opts: &Options) -> Zeroizing<String> {
     let union: Vec<u8> = classes.concat();
 
     // unwraps are safe: every class and the union are non-empty
-    let mut pass: Vec<u8> = classes
-        .iter()
-        .map(|c| *c.choose(&mut rng).unwrap())
-        .collect();
+    // sized up front: a reallocation would leave password bytes behind
+    let mut pass: Vec<u8> =
+        Vec::with_capacity(opts.length.max(classes.len()));
+    pass.extend(classes.iter().map(|c| *c.choose(&mut rng).unwrap()));
     while pass.len() < opts.length {
         pass.push(*union.choose(&mut rng).unwrap());
     }

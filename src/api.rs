@@ -1740,8 +1740,6 @@ mod test {
     use super::*;
     use base64::Engine as _;
 
-    // rustls panics here, not at compile time, if no crypto provider (or
-    // more than one, without a default) is linked in
     fn login_data() -> crate::db::EntryData {
         crate::db::EntryData::Login {
             username: Some("u".into()),
@@ -1852,6 +1850,8 @@ mod test {
         }
     }
 
+    // rustls panics here, not at compile time, if no crypto provider (or
+    // more than one, without a default) is linked in
     #[test]
     fn test_tls_clients_build() {
         reqwest::Client::builder().build().unwrap();

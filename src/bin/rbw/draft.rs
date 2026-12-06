@@ -147,7 +147,9 @@ pub fn outcome(
                 .map(|e| format!("saving tokens failed: {e:#}")),
         }),
         Err(e) if may_exist(&e) => {
-            Err(anyhow::Error::new(MayExist(e.to_string())))
+            // the whole chain, so a timeout says so
+            let msg = format!("{:#}", anyhow::Error::new(e));
+            Err(anyhow::Error::new(MayExist(msg)))
         }
         Err(e) => Err(e.into()),
     }
@@ -324,6 +326,7 @@ mod tests {
                 field(FieldType::Hidden, "", "v"),
                 field(FieldType::Boolean, "", "true"),
                 field(FieldType::Boolean, "b", "yes"),
+                field(FieldType::Boolean, "on", "true"),
             ],
             folder_id: some("f"),
             ..draft(DraftKind::Login)
@@ -354,6 +357,7 @@ mod tests {
                 f(FieldType::Text, some("enc:n"), None),
                 f(FieldType::Hidden, None, some("enc:v")),
                 f(FieldType::Boolean, some("enc:b"), some("enc:false")),
+                f(FieldType::Boolean, some("enc:on"), some("enc:true")),
             ]
         );
         assert_eq!(e.notes, None);

@@ -318,4 +318,15 @@ mod tests {
         assert_eq!(c.base_url.as_deref(), Some("https://x"));
         assert_eq!(c.password_generator, Some(opts));
     }
+
+    #[test]
+    fn test_save_generator_leaves_unparsable_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        std::fs::write(&file, r#"{"email":"#).unwrap();
+        assert!(
+            save_password_generator_at(&file, &Options::default()).is_err()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), br#"{"email":"#);
+    }
 }

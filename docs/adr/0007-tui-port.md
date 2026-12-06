@@ -32,9 +32,9 @@ trip; creating got a form, see below), Windows. Not contributed upstream.
   sorted by recent use, details pane with masked secrets, reveal, copy
   password/username/TOTP/any field, live TOTP, open URL, sync, lock, help,
   sidebar of favorites, types and folders. Archived and trashed items are
-  hidden. The TUI never holds a secret it does not show (except the create form while
-  it is open, see below): the list decrypts
-  name, user, URIs and folder only; secrets are decrypted on reveal or copy.
+  hidden. The TUI never holds a secret it does not show (except the create
+  form while it is open, see below): the list decrypts name, user, URIs and
+  folder only; secrets are decrypted on reveal or copy.
 - Copies happen in the agent. `rbw code --clipboard`, and the TUI's copy
   keys, send the cipherstring to the agent, which decrypts, copies and
   returns nothing. TOTP generation moved into the library.

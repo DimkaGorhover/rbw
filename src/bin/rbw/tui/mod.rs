@@ -333,6 +333,13 @@ impl Backend for Real {
         // `record` warns on stderr, which would land on the TUI's screen
         let _ = rbw::usage::Usage::try_record(id);
     }
+
+    fn flush_input(&self) {
+        // errors are dropped: stderr would land on the TUI's screen
+        while event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+            let _ = event::read();
+        }
+    }
 }
 
 #[cfg(test)]

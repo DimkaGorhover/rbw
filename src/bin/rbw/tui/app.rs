@@ -43,6 +43,9 @@ pub trait Backend {
     fn open_url(&self, url: &str) -> anyhow::Result<()>;
     fn reload(&self) -> anyhow::Result<rbw::db::Db>;
     fn record_usage(&self, id: &str);
+    /// drop keys typed during a blocking call, so a queued Ctrl+S
+    /// can't post the item again
+    fn flush_input(&self);
     /// never prompts and never syncs; `Err` means nothing was created,
     /// unless it is a `MayExist`
     fn create(
@@ -712,7 +715,9 @@ impl App {
             .filter(|e| e.name == name)
             .map(|e| e.id.clone())
             .collect();
-        match b.create(&draft) {
+        let result = b.create(&draft);
+        b.flush_input();
+        match result {
             Ok(created) => {
                 self.popup = None;
                 drop(draft);
@@ -750,7 +755,12 @@ impl App {
         b: &dyn Backend,
         created: crate::draft::Created,
     ) -> anyhow::Result<()> {
-        let mut status = match b.sync().and_then(|()| self.reload(b)) {
+        let mut status = match b
+            .sync()
+            .map_err(|e| format!("sync failed: {e:#}"))
+            .and_then(|()| {
+                self.reload(b).map_err(|e| format!("reload failed: {e:#}"))
+            }) {
             Ok(()) => {
                 self.query.clear();
                 self.view = View::All;
@@ -766,7 +776,7 @@ impl App {
                 self.on_select(b)?;
                 "created".to_string()
             }
-            Err(e) => format!("created; sync failed: {e:#}"),
+            Err(e) => format!("created; {e}"),
         };
         if let Some(w) = created.warning {
             status = format!("{status}; {w}");
@@ -1106,6 +1116,7 @@ pub mod test_support {
         /// appended to what `reload` returns once a draft was created
         pub after_create: Vec<ListEntry>,
         pub sync_fails: bool,
+        pub reload_fails: bool,
         pub folders: Vec<(String, String)>,
         pub folders_fail: bool,
         pub generator: rbw::pwgen::Options,
@@ -1212,6 +1223,7 @@ pub mod test_support {
         }
         fn reload(&self) -> anyhow::Result<rbw::db::Db> {
             self.call("reload".to_string())?;
+            anyhow::ensure!(!self.reload_fails, "disk");
             let mut entries = self.entries.clone();
             if !self.drafts.borrow().is_empty() {
                 entries.extend(self.after_create.iter().cloned());
@@ -1220,6 +1232,9 @@ pub mod test_support {
         }
         fn record_usage(&self, id: &str) {
             self.calls.borrow_mut().push(format!("record_usage {id}"));
+        }
+        fn flush_input(&self) {
+            self.calls.borrow_mut().push("flush_input".to_string());
         }
         fn create(
             &self,
@@ -2353,7 +2368,7 @@ mod tests {
             assert_eq!(drafts[0].name.as_str(), "acme");
             assert_eq!(drafts[0].folder_id.as_deref(), Some("f1-id"));
         }
-        assert_eq!(calls(&b), ["create", "sync", "reload"]);
+        assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
         assert!(app.popup.is_none());
         assert_eq!(app.status.as_deref(), Some("created"));
         assert_eq!(app.query, "");
@@ -2381,7 +2396,7 @@ mod tests {
         };
         open_form(&mut app, &b, true, "acme");
         press(&mut app, &b, &[ctrl('s')]);
-        assert_eq!(calls(&b), ["create"]);
+        assert_eq!(calls(&b), ["create", "flush_input"]);
         assert_eq!(app.status.as_deref(), Some("server said no"));
         assert_eq!(form(&app).draft().name.as_str(), "acme");
     }
@@ -2395,7 +2410,7 @@ mod tests {
         };
         open_form(&mut app, &b, true, "acme");
         press(&mut app, &b, &[ctrl('s')]);
-        assert_eq!(calls(&b), ["create", "sync", "reload"]);
+        assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
         assert!(app.popup.is_none());
         let status = app.status.clone().unwrap();
         assert!(status.starts_with("created"), "{status}");
@@ -2408,11 +2423,25 @@ mod tests {
         };
         open_form(&mut app, &b, true, "acme");
         press(&mut app, &b, &[ctrl('s')]);
-        assert_eq!(calls(&b), ["create", "sync"]);
+        assert_eq!(calls(&b), ["create", "flush_input", "sync"]);
         assert_eq!(b.drafts.borrow().len(), 1);
         assert!(app.popup.is_none());
         let status = app.status.clone().unwrap();
         assert!(status.starts_with("created; sync failed"), "{status}");
+
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            reload_fails: true,
+            ..fake()
+        };
+        open_form(&mut app, &b, true, "acme");
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
+        assert!(app.popup.is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("created; reload failed: disk")
+        );
     }
 
     #[test]
@@ -2423,7 +2452,7 @@ mod tests {
             press(&mut app, &b, &[ctrl('s')]);
             let calls = calls(&b);
             assert_eq!(calls.iter().filter(|c| *c == "create").count(), 1);
-            assert_eq!(calls[..2], ["create", "sync"]);
+            assert_eq!(calls[..3], ["create", "flush_input", "sync"]);
             assert_eq!(form(&app).draft().name.as_str(), name);
             app.status.unwrap()
         };
@@ -2478,7 +2507,15 @@ mod tests {
         press(&mut app, &b, &[ctrl('s')]);
         assert_eq!(
             calls(&b),
-            ["suspend", "unlock", "resume", "create", "sync", "reload"]
+            [
+                "suspend",
+                "unlock",
+                "resume",
+                "create",
+                "flush_input",
+                "sync",
+                "reload"
+            ]
         );
 
         let mut app = app_with(vec![]);
@@ -2489,15 +2526,17 @@ mod tests {
         open_form(&mut app, &b, true, "acme");
         b.locked.set(true);
         press(&mut app, &b, &[ctrl('s')]);
+        // save() drops the form itself, before any tick
+        assert!(app.popup.is_none());
+        let status = app.status.clone().unwrap();
+        assert!(
+            status.starts_with("vault locked: new item discarded: "),
+            "{status}"
+        );
         app.lock_checked -= LOCK_CHECK;
         app.tick(&b);
         assert!(app.popup.is_none());
         assert!(b.drafts.borrow().is_empty());
-        let status = app.status.clone().unwrap();
-        assert!(
-            status.starts_with("vault locked: new item discarded"),
-            "{status}"
-        );
     }
 
     #[test]
@@ -2637,17 +2676,21 @@ mod tests {
             press(&mut app, &b, &[key(KeyCode::Tab), key(KeyCode::Tab)]);
             press(&mut app, &b, &[ctrl('g')]);
             if b.generator_fails {
-                assert!(app.status.is_some());
+                let status = app.status.as_deref().unwrap();
+                assert!(
+                    status.starts_with("generator settings not loaded"),
+                    "{status}"
+                );
                 assert_eq!(generator(&app).unwrap().opts.length, 16);
             }
             press(&mut app, &b, &[key(KeyCode::Enter)]);
             assert!(!form(&app).draft().password.is_empty());
             if b.save_generator_fails {
-                assert!(app
-                    .status
-                    .as_deref()
-                    .unwrap()
-                    .contains("save failed"));
+                let status = app.status.as_deref().unwrap();
+                assert!(
+                    status.starts_with("generator settings not saved"),
+                    "{status}"
+                );
             }
         }
     }
