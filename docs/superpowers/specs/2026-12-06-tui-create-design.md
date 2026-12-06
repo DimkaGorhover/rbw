@@ -52,8 +52,9 @@ must leave room for more types.
   Accepted losses, documented in the README: Ctrl+C, Ctrl+L and the
   agent's lock timeout discard an unsaved form without asking (a long
   note can outlive the lock timeout, since the form makes no agent calls).
-- Opening pinentry over the alternate screen: agent calls go through the
-  existing `act`/`ask`/`suspended` helpers.
+- Opening pinentry over the alternate screen: `create` runs unsuspended
+  and never prompts (`Encrypt` does not open pinentry and `create` does not
+  call `unlock()`); only the unlock before it runs `suspended`.
 
 ## Constraints
 
@@ -100,7 +101,9 @@ must leave room for more types.
 - `Client::add(.., data, fields, notes, folder_id) -> Result<Option<String>>`:
   `Login` and `SecureNote` accepted (type 1 and 2), others still
   `UnsupportedEntryType`. Returns the response's id (`id` or `Id`);
-  `None` if the server sent none. The item is created either way.
+  `None` if the server sent none. After a 200, any failure to read or
+  parse the body is `Ok(None)`, never `Err`: the item is created either
+  way.
 - `actions::add` passes `fields` through and returns the id. The existing
   CLI caller (`commands::add_login`) passes `&[]` and ignores the id.
 
@@ -117,11 +120,14 @@ must leave room for more types.
   folders). The draft carries a `folder_id` already chosen. It encrypts
   each value with `crate::actions::encrypt(_, None)`, posts through
   `rbw::actions::add` and stores refreshed tokens. It does not sync.
-  - Encryption or HTTP-status failure: `Err` (nothing posted or the
-    server refused).
-  - Transport failure after the request may have been sent
-    (`Error::Reqwest`): `Err` whose message says "the item may have been
-    created: sync before saving again".
+  Tokens are stored whether the POST succeeded or failed; a store failure
+  never turns `Ok` into `Err` (unlike `add_login`'s `store_tokens(..)?; res?`), and when both fail the POST error wins.
+  - Failure before the POST (encryption, token refresh), a connect error
+    (`reqwest::Error::is_connect()`), or an HTTP error status: plain `Err`,
+    nothing was created.
+  - Any other transport error (timeout, body error after the request was
+    sent): `Err` marked ambiguous (a distinct error type or variant the
+    TUI can test for); the item may exist.
   - POST accepted but storing tokens fails: `Ok` with `warning`
     "saving tokens failed: ...".
 - What is sent: a name trimmed of surrounding whitespace (must be
@@ -133,9 +139,11 @@ must leave room for more types.
   TOTP is sent as typed, not validated (the official clients accept free
   text; `rbw code` reports a bad one).
 - E2E entry point: a subcommand compiled only under
-  `cfg(debug_assertions)`, hidden from help and completions, that reads a
-  draft as JSON from stdin and calls `commands::create`, then syncs.
-  Release builds do not have it, so the CLI is unchanged.
+  `cfg(debug_assertions)`, hidden from help in debug builds and absent
+  from release builds (so the CLI is unchanged). It reads JSON from stdin
+  into a debug-only plain struct, converts it to a `Draft`, calls
+  `commands::create`, then syncs. (`zeroize` has no `serde` feature here;
+  no feature is added.)
 
 ### TUI (`src/bin/rbw/tui/`)
 
@@ -143,13 +151,16 @@ must leave room for more types.
   existing `sync()` runs after it. `FakeBackend` implements `create`,
   records the drafts it gets, and can be told to fail `create`, return a
   warning, or fail `sync`.
-- Folder list: built in `App`: the distinct `folder_id`s of the listed
-  entries (from `self.db`, joined by entry id, since `ListEntry` has only
-  the name) with their decrypted name, sorted by name, then "No folder".
-  Archived and trashed entries are not listed, so their folders do not
-  show; empty folders do not show (stage 4). The list is snapshotted when
-  the form opens, and the form holds the chosen `folder_id`, so a
-  background reload does not change it.
+- Folder list: a new `Backend::folders() -> anyhow::Result<Vec<(id, name)>>` calls the existing `rbw::actions::list_folders` (every folder,
+  empty ones too) and decrypts the names with one `decrypt_many`
+  (`prompt: false`: folder names are not protected). Run when Ctrl+N opens
+  the chooser. If it fails, the list falls back to the distinct
+  `folder_id`s of the listed entries (from `self.db`, joined by entry id,
+  since `ListEntry` has only the name) and the status says "folders:
+  offline list". Sorted by name, then "No folder"; one row per id, so two
+  folders with the same name both show (accepted). The list is
+  snapshotted when the form opens, and the form holds the chosen
+  `folder_id`, so a background reload does not change it.
 - Rows, in order:
   - Login: Name, Username, Password, TOTP, URIs (each: URI, match type;
     then "add URI"), Folder, Note, Custom fields (each: type, name, value;
@@ -161,7 +172,8 @@ must leave room for more types.
 - New `form.rs`: the form state (type, rows, focused row, reveal flag,
   dirty flag, pending discard) and its key handling. `draw.rs` draws it as
   a centred popup over the panes, clipped to the terminal, with a footer
-  of its keys. F1 is not active while the chooser or the form is open
+  of its keys. The focused row is always visible: the form scrolls when
+  the note or the lists outgrow the popup. F1 is not active while the chooser or the form is open
   (the footer replaces it); the main help lists Ctrl+N.
 - Keys in the main view: Ctrl+N opens the type chooser (Up/Down, Enter;
   Esc closes). Keys in the form:
@@ -196,7 +208,9 @@ must leave room for more types.
      through `act` or `ask` (both re-run their closure), and is called
      exactly once per Ctrl+S.
   1. `create` returns `Err`: the form stays open, buffers kept, error in
-     the status line.
+     the status line. If the error is ambiguous, the TUI runs `sync` and
+     `reload` itself, keeps the form open, and the status says "save
+     failed; the item may exist: check the list before saving again".
   1. `create` returns `Ok`: the item exists. The form and its buffers are
      dropped at once. Then `sync` and `reload`; a failure there is only a
      status "created; sync failed: ..." and never posts again. The status
@@ -209,7 +223,9 @@ must leave room for more types.
 
 ### Docs
 
-- ADR 0007: amend the status line, the "Dropped: ... the in-TUI edit
+- ADR 0007: amend the status line, the Stage 1 sentence "The TUI never
+  holds a secret it does not show" (except the create form while it is
+  open), the "Dropped: ... the in-TUI edit
   form" sentence (the form is used for creating; editing stays
   `$VISUAL`) and the "Still to port" paragraph. Add a section "Create
   (ahead of stage 2)": what was taken from stage 3, the reorder, that
@@ -233,7 +249,8 @@ must leave room for more types.
 
 - Unit, library: `CiphersPostReq` JSON for a login with fields and for a
   secure note (exact keys above); `Client::add` id parsing (`id`, `Id`,
-  absent); Card, Identity and SshKey still `UnsupportedEntryType`.
+  absent, unparsable body after 200); Card, Identity and SshKey still
+  `UnsupportedEntryType`.
 - Unit, bin: the draft-to-request mapping (dropped empty rows, Boolean
   rows, trimmed name, Boolean text).
 - `TestBackend`/`FakeBackend` flows:
@@ -247,11 +264,19 @@ must leave room for more types.
   - Ctrl+G fills and sets dirty; Ctrl+R toggles; masked rendering;
   - Ctrl+D removes a row; field type change keeps the value;
   - Ctrl+C, Ctrl+L and lock during the form drop it;
-  - folder list derivation.
+  - Ctrl+S while locked: unlock ok then one `create`; unlock fails and the
+    form stays;
+  - ambiguous `create` error: sync and reload run, form kept;
+  - type chooser: Enter opens the chosen form, Esc closes;
+  - a secure note carries its `folder_id`; URI match-type cycling reaches
+    the draft; a pasted newline is ignored outside the note;
+  - folder list from `folders()`, the fallback on its error, and the
+    snapshot surviving a reload;
+  - a small terminal keeps the focused row visible.
 - E2E (`tests/vw`, Vaultwarden), through the debug-only subcommand with
   the draft on stdin (secrets never in argv, as the harness requires):
   create a login (username, password, TOTP, a URI with a match type, one
-  field of each type, a folder) and a secure note (note, a field), sync,
+  field of each type, a folder) and a secure note (note, a field, a folder), sync,
   and read every value back with `rbw get`.
 
 ## Left to the builder
