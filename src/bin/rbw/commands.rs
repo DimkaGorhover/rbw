@@ -1597,6 +1597,44 @@ pub fn add(
     })
 }
 
+// creates the item as drafted; never prompts (no unlock, no folder lookup
+// that could create folders) and does not sync
+#[allow(dead_code)] // release builds: used by Task 5
+pub fn create(
+    draft: &crate::draft::Draft,
+) -> anyhow::Result<crate::draft::Created> {
+    let mut db = load_db()?;
+    let enc = crate::draft::encrypt_draft(draft, &|s| {
+        crate::actions::encrypt(s, None)
+    })?;
+    let (access_token, refresh_token) = logged_in_tokens(&db)?;
+    let (tokens, post) = rbw::actions::add(
+        access_token,
+        refresh_token,
+        &enc.name,
+        &enc.data,
+        &enc.fields,
+        enc.notes.as_deref(),
+        draft.folder_id.as_deref(),
+    );
+    // a rotated refresh token must be kept whatever the POST did
+    let store = store_tokens(&mut db, tokens);
+    crate::draft::outcome(post, store)
+}
+
+// (id, encrypted name) of every folder
+#[allow(dead_code)] // used by Task 5
+pub fn folders() -> anyhow::Result<Vec<(String, String)>> {
+    let mut db = load_db()?;
+    let (access_token, refresh_token) = logged_in_tokens(&db)?;
+    let (tokens, res) =
+        rbw::actions::list_folders(access_token, refresh_token);
+    let store = store_tokens(&mut db, tokens);
+    let folders = res?;
+    store?;
+    Ok(folders)
+}
+
 pub fn generate(
     name: Option<&str>,
     username: Option<&str>,
@@ -2669,6 +2707,14 @@ fn api_tokens(db: &rbw::db::Db) -> (&str, &str) {
         db.access_token.as_deref().unwrap(),
         db.refresh_token.as_deref().unwrap(),
     )
+}
+
+// api_tokens without the panic, for callers that do not unlock() first
+fn logged_in_tokens(db: &rbw::db::Db) -> anyhow::Result<(&str, &str)> {
+    if db.access_token.is_none() || db.refresh_token.is_none() {
+        return Err(anyhow::anyhow!("not logged in"));
+    }
+    Ok(api_tokens(db))
 }
 
 fn store_tokens(

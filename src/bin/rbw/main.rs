@@ -5,6 +5,8 @@ use clap::{CommandFactory as _, Parser as _};
 
 mod actions;
 mod commands;
+#[allow(dead_code)] // release builds: used by the TUI from Task 5
+mod draft;
 mod sock;
 mod tui;
 
@@ -262,6 +264,11 @@ enum Opt {
         about = "Generate completion script for the given shell"
     )]
     GenCompletions { shell: CompletionShell },
+
+    // e2e only: absent from release builds, so the CLI is unchanged
+    #[cfg(debug_assertions)]
+    #[command(name = "debug-create", hide = true)]
+    DebugCreate,
 }
 
 impl Opt {
@@ -289,6 +296,8 @@ impl Opt {
             Self::Purge => "purge".to_string(),
             Self::StopAgent => "stop-agent".to_string(),
             Self::GenCompletions { .. } => "gen-completions".to_string(),
+            #[cfg(debug_assertions)]
+            Self::DebugCreate => "debug-create".to_string(),
         }
     }
 }
@@ -497,6 +506,8 @@ fn main() {
         Opt::Lock => commands::lock(),
         Opt::Purge => commands::purge(),
         Opt::StopAgent => commands::stop_agent(),
+        #[cfg(debug_assertions)]
+        Opt::DebugCreate => debug_create(),
         Opt::GenCompletions { shell } => {
             match shell {
                 CompletionShell::Bash => {
@@ -568,4 +579,20 @@ fn main() {
         eprintln!("{}", commands::strip_unprintable(&format!("{e:#}")));
         std::process::exit(1);
     }
+}
+
+#[cfg(debug_assertions)]
+fn debug_create() -> anyhow::Result<()> {
+    let debug: draft::DebugDraft = serde_json::from_reader(std::io::stdin())
+        .context("failed to parse the draft from stdin")?;
+    let draft = draft::Draft::try_from(debug)?;
+    commands::unlock()?;
+    let created = commands::create(&draft)?;
+    if let Some(warning) = created.warning {
+        eprintln!("{warning}");
+    }
+    if let Some(id) = created.id {
+        println!("{id}");
+    }
+    actions::sync()
 }
