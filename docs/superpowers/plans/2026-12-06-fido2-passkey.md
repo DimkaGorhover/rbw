@@ -69,7 +69,7 @@ In `src/api.rs` tests, parse `SyncRes` bodies (reuse the existing sync fixture h
 
 - `sync_prf_options_pascal`: `"UserDecryption":{"WebAuthnPrfOptions":[{"CredentialId":"AQID","EncryptedPrivateKey":"2.a|b|c","EncryptedUserKey":"4.d"}]}` → one option with those values.
 - `sync_prf_options_camel`: the same with `userDecryption`/`webAuthnPrfOptions`/`credentialId`/... → same result.
-- `sync_prf_options_absent`: no `UserDecryption` → empty; `"UserDecryption":{}` → empty; `"WebAuthnPrfOptions":null` → empty.
+- `sync_prf_options_absent`: no `UserDecryption` → empty; `"UserDecryption":{}` → empty; `"WebAuthnPrfOptions":null` → empty; `"WebAuthnPrfOptions":[]` → empty.
 
 In `src/config.rs` tests: `fido2_unlock_defaults_off` (a config JSON without it → `false`).
 
@@ -120,7 +120,7 @@ ______________________________________________________________________
 
 - [ ] **Step 1: Write the failing tests** (in `src/actions.rs` tests)
 
-Build fixtures in the test. Generate the RSA key with `rsa::RsaPrivateKey::new(&mut rng, 1024)` (OAEP-SHA1 fits a 64-byte payload), take `to_pkcs8_der()`, and encrypt those bytes with `CipherString::encrypt_symmetric` (it PKCS#7-pads; `decrypt_locked_asymmetric` unpads). Encrypt to the public key with `rsa::Oaep::<sha1::Sha1>` and build `"4." + base64` strings as `test_unlock_skips_bad_org_key` builds its cipherstrings. Fixture: PRF bytes `[7u8; 32]` → PRF key via the HKDF rule; random 64-byte user key; `EncryptedPrivateKey` = RSA private key encrypted with the PRF key; `EncryptedUserKey` = `"4." + base64(OAEP(user key))`; `protected_private_key` = the same RSA private key encrypted with the user key; one org key encrypted to the RSA public key.
+Build fixtures in the test. Use the existing `src/testdata/rsa2048.pk8.b64` fixture (as `test_decrypt_asymmetric` does): its PKCS#8 bytes are what gets encrypted with `CipherString::encrypt_symmetric` (it PKCS#7-pads; `decrypt_locked_asymmetric` unpads), and its public key does the `rsa::Oaep::<sha1::Sha1>` wraps, built as `"4." + base64` the way `test_unlock_skips_bad_org_key` builds its cipherstrings. Fixture: PRF bytes `[7u8; 32]` → PRF key via the HKDF rule; random 64-byte user key; `EncryptedPrivateKey` = RSA private key encrypted with the PRF key; `EncryptedUserKey` = `"4." + base64(OAEP(user key))`; `protected_private_key` = the same RSA private key encrypted with the user key; one org key encrypted to the RSA public key.
 
 - `prf_unlock_roundtrip`: returns keys whose `enc_key()`/`mac_key()` equal the user key halves, and one org key.
 
@@ -218,7 +218,7 @@ ______________________________________________________________________
   - `pub async fn passkey_login(sock: &mut Sock, environment, ui_url: &str, options: serde_json::Value, email: &str) -> Result<PasskeyAssertion, KeyFailure>`.
   - `pub struct PrfAssertion { pub index: Option<usize>, pub prf: rbw::locked::Vec }` (`index` into the given credential ids; `None` when the key named no credential and several were allowed: the caller tries each option, the MAC check picks the right one).
   - `pub async fn prf_assertion(sock: Option<&mut Sock>, environment, ui_url: &str, credential_ids: &[String]) -> Result<PrfAssertion, KeyFailure>`.
-  - Private: `fn prepare_login(ui_url, options: Value) -> anyhow::Result<Authentication>`, `fn prepare_unlock(ui_url, credential_ids: &[String]) -> anyhow::Result<Authentication>`, `fn select_by_email(entities: &[PublicKeyCredentialUserEntity], email: &str) -> Option<usize>`, `fn prf_output(result: &mut SignResult) -> anyhow::Result<rbw::locked::Vec>`.
+  - Private: `fn prepare_login(ui_url, options: Value) -> anyhow::Result<Authentication>`, `fn prepare_unlock(ui_url, credential_ids: &[String]) -> anyhow::Result<Authentication>`, `fn select_by_email(entities: &[PublicKeyCredentialUserEntity], email: &str) -> Option<usize>`, `fn prf_output(result: &mut SignResult) -> anyhow::Result<rbw::locked::Vec>`, `fn credential_index(result: &SignResult, ids: &[String]) -> anyhow::Result<Option<usize>>` (unlock matching), `fn check_login_user(result: &SignResult, email: &str) -> anyhow::Result<()>` (credential id present, non-empty `user.id`, `user.name` when present equals the email case-insensitively). The tests below call these.
 
 - [ ] **Step 1: Write the failing tests** (in the `webauthn.rs` tests module; reuse `challenge()`/`result()` helpers)
 
@@ -246,11 +246,13 @@ ______________________________________________________________________
 
 - [ ] **Step 3: Implement**
 
-- Split `prepare` into a shared core: origin/rpId/AppID checks, client data, UV. `prepare` (2FA) keeps rejecting an empty allow list. `prepare_login` allows an empty one, forces UV Required and adds PRF. `prepare_unlock` builds the request itself: rpId = host, 60 000 ms, 32 bytes from `rand`, allow list from the decoded ids.
+- Add `#[serde(default)]` to `Request.allow_credentials` (`webauthn.rs:20`); release A's `prepare` still rejects an empty list.
+
+- Split `prepare` into a shared core: origin/rpId/AppID checks, client data, UV. `prepare` (2FA) keeps rejecting an empty allow list. `prepare_login` allows an empty one, forces UV Required and adds PRF. `prepare_unlock` builds the request itself: rpId = host, 60 000 ms, 32 bytes from `rand`, allow list from the decoded ids; an id that fails to decode is skipped with `log::warn!` (its position stays reserved so `index` still maps to the stored list), and only no usable id at all is an error.
 
 - `assertion_token` gets a mode. In 2FA mode it keeps today's checks and `clientDataJson`. In login mode it requires `credentials` and a non-empty `user.id`, skips the membership check, and writes `clientDataJSON`.
 
-- One private `async fn run(sock: Option<&mut Sock>, environment, authentication: &Authentication, select: Select) -> Result<SignResult, KeyFailure>` holds today's `authenticate` body. `Select` is `First` (2FA, unlock: `Some(0)`) or `Email(String)` (login: `select_by_email`). All three public functions call it.
+- One private `async fn run(sock: Option<&mut Sock>, environment, authentication: &Authentication, select: Select) -> Result<SignResult, KeyFailure>` holds today's `authenticate` body. `Select` is `First` (2FA, unlock: `Some(0)`) or `Email(String)` (login: `select_by_email`). When `select_by_email` finds no match, `run` remembers it and turns the crate's resulting `CancelledByUser` into `KeyFailure::Other(anyhow!("no passkey for {email} on this key"))`. All three public functions call it.
 
 - `handle_status` takes `Option<&mut Sock>`: progress lines only with a client. With no client, the PIN pinentry description is "Enter the PIN for your FIDO security key, then touch the key."
 
@@ -258,7 +260,7 @@ ______________________________________________________________________
 
 - `passkey_login` checks the result's `user.name`, when present, against the email before serialising (no assertion for another account is ever sent).
 
-- Nothing in the binary calls the new items until Tasks 5 and 6, and `mise run lint` denies warnings. Put `#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5"))]` on `prf_assertion`, `PrfAssertion`, `prepare_unlock` and `#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 6"))]` on `passkey_login`, `PasskeyAssertion`, `prepare_login`, `select_by_email`, `Select::Email` and the login mode of `assertion_token` (and on whatever else the lint names). Tasks 5 and 6 remove the attributes for the items they wire in.
+- Nothing in the binary calls the new items until Tasks 5 and 6, and `mise run lint` (clippy `--all-targets -Dwarnings`) builds the test target too. Items only tests call (`prepare_unlock`, `prepare_login`, `prf_output`, `credential_index`, `check_login_user`): `#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]`. Items no test reaches (`prf_assertion`, `PrfAssertion`, `passkey_login`, `PasskeyAssertion`, `Select::Email`): plain `#[expect(dead_code, reason = "wired in Task 5/6")]`. Nothing on `select_by_email` or code a live `match` arm in `run` reaches. Tasks 5 and 6 remove the attributes for the items they wire in.
 
 - [ ] **Step 4: Run** `mise run lint && mise run test`. Expected: PASS (without the `fido2` feature the module is compiled out as today).
 
@@ -281,6 +283,7 @@ ______________________________________________________________________
   - `async fn unlock_state(sock: Option<&mut Sock>, state, environment, wait: bool) -> anyhow::Result<()>`.
   - `fn key_unlock_decision(setting: bool, fido2_built: bool, options: usize) -> KeyUnlock` with `enum KeyUnlock { Skip, NotBuilt, NoOptions, Try }` (no feature gate).
   - `fn after_unlock_key_failure(kind: KeyFailureKind, client_gone: bool) -> UnlockNext` with `enum UnlockNext { Password, Stop }`: release A's feature-independent `KeyFailureKind` (`actions.rs:331`, built with its `From<&KeyFailure>`) plus `CLIENT_GONE` read after the failure, as `after_key_failure` (`actions.rs:361`) does. No feature gate, so the tests build in both feature sets.
+  - Feature-off lint: these functions and enums are only called from `cfg(feature = "fido2")` code, so follow release A's pattern `#[cfg_attr(not(feature = "fido2"), allow(dead_code))]` (`actions.rs:329-378`). Without `fido2` the `Try` arms cannot happen: fold them into the `Skip` path there.
   - `fn warn_fido2_not_built()`: one `log::warn!` behind a `std::sync::Once`; Task 6 calls it on the login path too.
   - `async fn try_key_unlock(sock: Option<&mut Sock>, environment, state) -> Result<(), KeyFailure>` (`cfg(feature = "fido2")`).
 
@@ -296,7 +299,7 @@ ______________________________________________________________________
 
 Under the `UNLOCK` guard, after the re-check:
 
-- `Try`: run `try_key_unlock`. On `Ok(())` return. On failure, log the reason and send it as a progress line when there is a sock. Then `Password` goes on to `prompt_master_password` and `Stop` returns the error.
+- `Try`: run `try_key_unlock`. On `Ok(())` return. On failure, log the reason and send it as a progress line when there is a sock. Then `Password` goes on to `prompt_master_password` and `Stop` returns `rbw::error::Error::PinentryCancelled`, as release A's `KeyNext::Stop` does (`actions.rs:242-250`).
 - `NoOptions`: send one progress line, "no passkey with encryption is registered for this account", then the password.
 - `Skip`: today's path. `NotBuilt`: `warn_fido2_not_built()`, then today's path.
 
@@ -347,8 +350,8 @@ At the top of the login branch (`db.needs_login() || (explicit && db.refresh_tok
 1. `login_webauthn`.
 1. `email_matches`, or drop the tokens and fall back with "the passkey belongs to a different account".
 1. `prelogin(email)` for the KDF.
-1. `store_login`, then set `db.prf_options` to the login response's option if the sync left it empty.
-1. With a PRF output: use the login response's `WebAuthnPrfOption` (it belongs to the credential just used), then `prf_unlock` and `unlock_success`. If that fails, send a progress line and run `prompt_master_password`; the login stands.
+1. `store_login`, then set `db.prf_options` to the login response's option if the sync left it empty, and `save_db`.
+1. With a PRF output: use the login response's `WebAuthnPrfOption` (it belongs to the credential just used), then `prf_unlock` and `unlock_success`. If that fails, or there is a PRF output but no `WebAuthnPrfOption`, or no PRF output, send a progress line and run `prompt_master_password`; the login stands.
 
 Any failure before `store_login` (server errors, `NoMasterPassword`, key failures mapped to `Password`) sends a progress line with the reason, then runs today's password loop unchanged. `Stop` returns the error. No email is sent and no 2FA prompt appears after a client hangup. `NotBuilt` calls `warn_fido2_not_built()` and runs the password loop. Remove the Task 4 `dead_code` attributes on the login items.
 
