@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## ✨ Added
+
+* ➕ `rbw tui` creates items: Ctrl+N, pick Login or Secure note, fill the
+  form, Ctrl+S. A login has a name, username, password, TOTP, URIs with a
+  match type, a folder, a note and custom fields (text, hidden or boolean);
+  a secure note has a name, folder, note and custom fields. The new item is
+  synced and selected. Password, TOTP and hidden values stay masked until
+  Ctrl+R ([ADR 0007](docs/adr/0007-tui-port.md)).
+* 🎲 Ctrl+G on the password row opens a password generator: 5 to 128
+  characters with upper case, lower case, digits and symbols on or off (each
+  chosen set appears at least once) and an "avoid ambiguous" option, or a
+  passphrase of 3 to 20 words. Accepted settings are saved as
+  `password_generator` in `config.json`; `rbw generate` does not use them.
+* 🛡️ Esc and Ctrl+C ask before discarding a form with unsaved input. A save
+  that times out is never retried by itself: the TUI syncs and says whether
+  the item was created. Locking the vault (Ctrl+L or auto-lock) discards an
+  unsaved form.
+
 ## [1.20.0] - 2026-12-06
 
 ## ✨ Added
