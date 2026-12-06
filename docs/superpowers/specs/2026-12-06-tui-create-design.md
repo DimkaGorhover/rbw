@@ -57,8 +57,9 @@ must leave room for more types.
   Ctrl+C on a dirty form asks too. Accepted losses, documented in the
   README: Ctrl+L and the agent's lock timeout discard an unsaved form
   without asking (a long note can outlive the lock timeout, since the
-  form itself makes no agent calls; the stale-db reload and live TOTP
-  refresh of the main view keep running and do not hold off the timeout), and so does a failed lock poll, since
+  form itself makes no agent calls; the stale-db reload and the live TOTP
+  refresh of the main view keep running and may restart the agent's
+  timer, which only delays the loss), and so does a failed lock poll, since
   `is_locked` counts any agent socket error as locked.
 - Opening pinentry over the alternate screen: `create` runs unsuspended
   and never prompts (`Encrypt` does not open pinentry and `create` does not
