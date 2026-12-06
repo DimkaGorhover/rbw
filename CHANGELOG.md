@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-06
+
 ## ✨ Added
 
 * 🎨 `rbw tui` is easier to scan: icons for each view, item type and field,
