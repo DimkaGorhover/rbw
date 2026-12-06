@@ -1,4 +1,5 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 use rbw::protocol::{DecryptItem, MASTER_PASSWORD_REQUIRED};
 use zeroize::Zeroizing;
 
@@ -48,6 +49,23 @@ pub enum Focus {
     Sidebar,
 }
 
+/// where the last frame drew what, for the mouse; inner rects
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Hits {
+    pub search: Rect,
+    pub sidebar: Rect,
+    pub list: Rect,
+    pub details: Rect,
+    /// the same panes' outer areas, border included, for border clicks
+    pub search_area: Rect,
+    pub sidebar_area: Rect,
+    pub list_area: Rect,
+    pub details_area: Rect,
+    /// (first screen row, rows on screen, index into `App::details`),
+    /// clipped to `details`; fields off screen are absent
+    pub fields: Vec<(u16, u16, usize)>,
+}
+
 const FOCUS_ORDER: [Focus; 4] =
     [Focus::Search, Focus::List, Focus::Details, Focus::Sidebar];
 
@@ -88,6 +106,9 @@ pub struct App {
     pub status: Option<String>,
     pub help: bool,
     pub clipboard: bool,
+    pub hits: std::cell::RefCell<Hits>,
+    /// the list's first visible row, kept across frames
+    pub list_offset: std::cell::Cell<usize>,
     /// when `tick` last asked the agent whether it is locked
     lock_checked: std::time::Instant,
     db: rbw::db::Db,
@@ -181,6 +202,8 @@ impl App {
             status: None,
             help: false,
             clipboard: cfg!(feature = "clipboard"),
+            hits: std::cell::RefCell::default(),
+            list_offset: std::cell::Cell::new(0),
             lock_checked: std::time::Instant::now(),
             db,
             usage,
@@ -844,6 +867,8 @@ pub mod test_support {
             status: None,
             help: false,
             clipboard: true,
+            hits: std::cell::RefCell::default(),
+            list_offset: std::cell::Cell::new(0),
             lock_checked: std::time::Instant::now(),
             usage: rbw::usage::Usage::default(),
             stale: false,
