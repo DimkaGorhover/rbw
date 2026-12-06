@@ -1,6 +1,7 @@
 # 0007. Port rylos's TUI as `rbw tui`
 
-Date: 2026-12-05. Status: accepted (stage 1 of 5 done).
+Date: 2026-12-05. Status: accepted (stage 1 of 5 done; creating logins and
+secure notes done ahead of stage 2, see below).
 
 ## Context
 
@@ -23,7 +24,7 @@ changes nobody reviewed.
 Dropped: biometric, polkit, howdy, face unlock, PIN and soft lock,
 `status --json`, rylos's agent clipboard rewrite (ours stays: 45 s auto-clear,
 read-back zeroize), the in-TUI edit form (editing stays a `$VISUAL` round
-trip), Windows. Not contributed upstream.
+trip; creating got a form, see below), Windows. Not contributed upstream.
 
 ### Stage 1 (1.19.0)
 
@@ -31,7 +32,8 @@ trip), Windows. Not contributed upstream.
   sorted by recent use, details pane with masked secrets, reveal, copy
   password/username/TOTP/any field, live TOTP, open URL, sync, lock, help,
   sidebar of favorites, types and folders. Archived and trashed items are
-  hidden. The TUI never holds a secret it does not show: the list decrypts
+  hidden. The TUI never holds a secret it does not show (except the create form while
+  it is open, see below): the list decrypts
   name, user, URIs and folder only; secrets are decrypted on reveal or copy.
 - Copies happen in the agent. `rbw code --clipboard`, and the TUI's copy
   keys, send the cipherstring to the agent, which decrypts, copies and
@@ -94,7 +96,74 @@ rebuilding.
 | own | f546bbd, 13b01a6 | TOTP into the library |
 | own | d8c7f4f, 078970c | Vaultwarden e2e harness |
 
-Still to port: stages 2 to 5 of the spec (trash, archive and favorite
-actions, editing, folders and attachments, drag-to-copy in notes, typing into
-the previous window, settings). Mouse shipped ahead of the stage order; see
-the [mouse design](../superpowers/specs/2026-12-06-tui-mouse-design.md).
+Still to port: the rest of stages 2 to 5 of the spec (trash, archive and
+favorite actions, editing, folders and attachments, drag-to-copy in notes,
+typing into the previous window, settings). Mouse shipped ahead of the stage
+order; see the [mouse design](../superpowers/specs/2026-12-06-tui-mouse-design.md).
+Creating logins and secure notes and the password generator popup are done,
+see below.
+
+## Create (ahead of stage 2)
+
+Date: 2026-12-06. Design:
+[the spec](../superpowers/specs/2026-12-06-tui-create-design.md).
+
+The owner asked to create the two common item types without leaving the TUI.
+Creating was stage 3's job, through `$VISUAL`; it was pulled forward and
+changed to an in-TUI form. Stage order is otherwise unchanged.
+
+- `rbw tui`: Ctrl+N opens a chooser (Login, Secure note), then a form. Login:
+  name (required), username, password, TOTP, URIs with match types, folder,
+  note, custom fields (Text, Hidden, Boolean). Secure note: name, folder, note,
+  custom fields. Ctrl+S saves: the agent encrypts, the item is posted, the TUI
+  syncs and selects the new item. Editing stays `$VISUAL`.
+- The form's buffers are `Zeroizing` and dropped on save, cancel, lock and
+  quit. Esc and Ctrl+C ask first on an unsaved form. Ctrl+L, the agent's lock
+  timeout and a failed lock poll drop it without asking; so does a cancelled
+  unlock on Ctrl+S.
+- A save that fails with a timeout or a 5xx may have stored the item. The TUI
+  syncs and compares names, then says whether the item was created, was not, or
+  cannot be told, and never posts twice on its own.
+- Library: `api::Client::add` takes custom fields, accepts secure notes
+  (type 2) and returns the new id; `actions::add` passes them through. The
+  CLI `rbw add` is unchanged. A debug-build-only subcommand drives the e2e
+  test; release builds have no new command.
+- The password generator popup (Ctrl+G on the password row) was pulled forward
+  from stage 2: Password (5 to 128, A-Z, a-z, 0-9, symbols, avoid ambiguous,
+  which drops `IOl01|`) or Passphrase (3 to 20 EFF words). Enter saves the
+  settings to the `password_generator` key of `config.json`. `rbw generate`
+  and `rbw config set` do not use it.
+- This breaks the port spec's CLI-parity goal on purpose: the owner chose the
+  TUI only. CLI flags for notes, TOTP and custom fields are a follow-up.
+
+Accepted:
+
+- `folders()` runs when the chooser opens and blocks the TUI for up to the
+  client's timeouts on a dead network. It falls back to the folders of the
+  listed entries.
+- Older builds ignore `password_generator`, but their `rbw config set` drops
+  it.
+- A token refresh that fails with a 5xx or timeout cannot be told apart from
+  the post failing, so it counts as "may exist". Safe, only pessimistic.
+- Vaultwarden accepts the new request keys (`fields`, `secureNote`), checked
+  by e2e. The official server is unverified.
+- Pasted text arrives as typed keys: no bracketed paste, and a pasted Tab
+  moves focus. Text rows have no cursor.
+
+Follow-ups: SSH key (next), card, identity, CLI flags for notes, TOTP and
+fields, Linked custom fields, creating empty folders, TOTP validation,
+bracketed paste, and checking the official server.
+
+Map (ours):
+
+| Ours | What |
+| -- | -- |
+| 5c9cd0f | `pwgen` generator |
+| 648cf8f | `password_generator` config key |
+| 95db2a8 | API add: fields, secure note, returned id |
+| 0a41ee2 | `Draft`, `commands::create`, debug-only create command |
+| c491815 | Backend methods: create, folders, generator settings |
+| 07f75a6 | Form and generator state |
+| ac26113 | App wiring |
+| 6265d03 | Drawing |
+| 93d5069 | e2e: a login and a secure note |

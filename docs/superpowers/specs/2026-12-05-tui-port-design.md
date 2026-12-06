@@ -32,6 +32,8 @@ rylos has a full manager, and it is maintained (last commit 2026-12-01).
 - G2. Each feature the TUI gains also exists as a CLI command sharing the
   same library/agent code (closes ledger rows "rylos folders, trash,
   attachments" and "`DecryptMany` batch decrypt").
+  *Note: creating logins and secure notes is TUI only, on purpose; see
+  [the create spec](2026-12-06-tui-create-design.md).*
 - G3. Shipped in five releases, each usable on its own.
 - G4. Long-lived secret copies owned by the TUI are `Zeroizing` and dropped
   on hide, selection change, lock and exit (see Secrets).
@@ -45,6 +47,8 @@ rylos has a full manager, and it is maintained (last commit 2026-12-01).
   agent clipboard (fixed `CLIPBOARD_CLEAR_AFTER`, read-back zeroize 5148c99)
   stays.
 - An in-TUI edit form. Editing keeps rylos's `$VISUAL` round trip.
+  *Note: creating uses an in-TUI form instead; see
+  [the create spec](2026-12-06-tui-create-design.md).*
 - Windows.
 - Contributing upstream.
 
@@ -205,12 +209,16 @@ section, ADR/ledger rows updated, merge to `main`, version bump, tag.
    of favorites, types and folders (read-only). Archived and trashed items
    hidden. Ports the `tests/vw` harness.
 1. **Manage (1.20.0).** Trash view, restore, permanent delete, favorite
-   toggle, archive view and archive/unarchive, password generator popup.
+   toggle, archive view and archive/unarchive, password generator popup
+   (*done ahead of this stage, with the create form: see
+   [the create spec](2026-12-06-tui-create-design.md)*).
    New API calls for archive/unarchive, restore and purge (favorite uses
    the raw edit path). CLI:
    `rbw trash`, `rbw restore`, `rbw rm --permanent`, favorite/archive
    commands or flags as rylos has them.
-1. **Edit (1.21.0).** Edit every field of every type and create login,
+1. **Edit (1.21.0).** *(Creating logins and secure notes was done earlier,
+   with an in-TUI form: see [the create spec](2026-12-06-tui-create-design.md).)*
+   Edit every field of every type and create login,
    card, identity, secure note and SSH key items (with SSH key generation)
    through the `$VISUAL` round trip and main's raw-cipher edit. Main's
    `api.add` is login-only and ADR 0003 covers only password, notes and

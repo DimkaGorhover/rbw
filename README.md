@@ -112,10 +112,10 @@ UUID passed to `rbw get` finds the item whether it is archived or not.
 
 ### Terminal UI
 
-`rbw tui` opens a full-screen vault browser: type to filter (fuzzy; `'exact`,
-`^prefix`, `suffix$` and `!not` work), pick an entry, copy a value. Entries
-you use most come first, and a sidebar shows favorites, types and folders.
-Archived items are hidden.
+`rbw tui` opens a full-screen vault manager: type to filter (fuzzy; `'exact`,
+`^prefix`, `suffix$` and `!not` work), pick an entry, copy a value, or create
+a login or secure note. Entries you use most come first, and a sidebar shows
+favorites, types and folders. Archived items are hidden.
 
 | Key | Action |
 | -- | -- |
@@ -127,11 +127,33 @@ Archived items are hidden.
 | Ctrl+P, Ctrl+U, Ctrl+T | copy password, username, TOTP code |
 | Ctrl+R | show or hide secrets |
 | Ctrl+O | open the entry's web address |
+| Ctrl+N | new item: pick Login or Secure note, then fill the form |
 | Ctrl+S | sync |
 | Ctrl+L | lock and quit |
 | F1 | help (other keys do nothing while it is open) |
 | Esc | close help, clear the filter, then quit |
-| Ctrl+C | quit |
+| Ctrl+C | quit (asks first only for an unsaved new item) |
+
+In the new item form, Tab and Shift+Tab move between rows, Ctrl+S saves and
+Esc closes (it asks first when something was typed). Text rows have no
+cursor: typing adds at the end and Backspace removes the last character. Enter
+adds a line in the note, or a row on "add URI" and "add field" (a new field
+starts on its name). Left and Right change the folder, a URI's match type and
+a field's type; on a Boolean field, Left, Right or Space toggles it. Ctrl+D
+removes a URI or field, Ctrl+R shows masked rows. Saving needs the vault
+unlocked and asks for the master password if it is not. Ctrl+L, the agent
+locking (auto-lock) and a cancelled unlock discard an unsaved form without
+asking; Ctrl+C asks first.
+
+Ctrl+G on the password row opens a password generator. Up and Down pick an
+option, Left and Right change it (Space toggles), PgUp and PgDn change the
+length by 10, Ctrl+G makes a new one, Ctrl+R shows it, Enter uses it and Esc
+leaves the password alone. Password mode: length 5 to 128, A-Z, a-z, 0-9,
+symbols, and avoid ambiguous (leaves out `IOl01|`). Passphrase mode: 3 to 20
+words. Enter also saves the settings in `config.json` under
+`password_generator` (defaults: password, 16, all classes, 5 words). `rbw
+generate` and `rbw config set` do not use it, and older builds' `rbw config
+set` drop it.
 
 The mouse works too. A click picks the pane, entry, view or field under it. A
 double click or a right click on an entry, view or field does what Enter does,
