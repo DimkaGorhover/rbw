@@ -1,5 +1,7 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use rbw::protocol::{DecryptItem, MASTER_PASSWORD_REQUIRED};
 use zeroize::Zeroizing;
 
@@ -81,6 +83,24 @@ const PAGE_ROWS: u16 = 10;
 // how often `tick` asks whether the agent locked while secrets are shown
 const LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const NO_CLIPBOARD: &str = "built without clipboard support";
+// a second left press on the same cell within this is a double click
+// wired in by run_with in the next commit
+#[cfg_attr(not(test), allow(dead_code))]
+const DOUBLE_CLICK: std::time::Duration =
+    std::time::Duration::from_millis(400);
+
+/// the mouse events the TUI acts on; `run_with` drops the rest
+// wired in by run_with in the next commit
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::trivially_copy_pass_by_ref)] // the planned interface
+pub fn counted(m: &MouseEvent) -> bool {
+    matches!(
+        m.kind,
+        MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+            | MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+    )
+}
 
 pub struct App {
     pub entries: Vec<ListEntry>,
@@ -111,6 +131,8 @@ pub struct App {
     pub list_offset: std::cell::Cell<usize>,
     /// when `tick` last asked the agent whether it is locked
     lock_checked: std::time::Instant,
+    /// a left click that hit a row, view or field: when, and its cell
+    last_click: Option<(std::time::Instant, u16, u16)>,
     db: rbw::db::Db,
     usage: rbw::usage::Usage,
     stale: bool,
@@ -205,6 +227,7 @@ impl App {
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
             lock_checked: std::time::Instant::now(),
+            last_click: None,
             db,
             usage,
             stale: false,
@@ -244,15 +267,8 @@ impl App {
         key: KeyEvent,
         b: &dyn Backend,
     ) -> anyhow::Result<Outcome> {
-        self.status = None;
-        if self.stale {
-            self.stale = false;
-            if let Err(e) = self.reload(b) {
-                // tried again on the next key
-                self.stale = true;
-                self.fail(&e);
-            }
-        }
+        self.begin_input(b);
+        self.last_click = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         // the help hides the panes: only closing it (or ^C) acts
@@ -326,6 +342,139 @@ impl App {
             code => self.move_cursor(code, b)?,
         }
         Ok(Outcome::Continue)
+    }
+
+    // wired in by run_with in the next commit
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// A click, double click or wheel in the pane under the pointer, hit
+    /// tested against the last frame. `Err` as for `handle_key`.
+    pub fn handle_mouse(
+        &mut self,
+        event: MouseEvent,
+        b: &dyn Backend,
+    ) -> anyhow::Result<Outcome> {
+        if !counted(&event) {
+            return Ok(Outcome::Continue);
+        }
+        let reloaded = self.begin_input(b);
+        let last = self.last_click.take();
+        let pos = Position::new(event.column, event.row);
+        let left = event.kind == MouseEventKind::Down(MouseButton::Left);
+        let wheel = matches!(
+            event.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        );
+        if self.help {
+            // a press closes the help; the wheel does nothing
+            if !wheel {
+                self.help = false;
+            }
+            return Ok(Outcome::Continue);
+        }
+        // the hit map is of the frame before the reload
+        if reloaded {
+            return Ok(Outcome::Continue);
+        }
+        // acts on what the first click selected: the pane may have moved
+        if left
+            && last.is_some_and(|(at, cx, cy)| {
+                (cx, cy) == (pos.x, pos.y) && at.elapsed() < DOUBLE_CLICK
+            })
+        {
+            self.enter(b)?;
+            return Ok(Outcome::Continue);
+        }
+        let hits = self.hits.borrow().clone();
+        let Some((focus, inner)) = [
+            (Focus::Search, hits.search, hits.search_area),
+            (Focus::Sidebar, hits.sidebar, hits.sidebar_area),
+            (Focus::List, hits.list, hits.list_area),
+            (Focus::Details, hits.details, hits.details_area),
+        ]
+        .into_iter()
+        .find(|(_, _, area)| area.contains(pos))
+        .map(|(f, inner, _)| (f, inner)) else {
+            return Ok(Outcome::Continue);
+        };
+        // checked first: on a tiny terminal `inner` is empty
+        let row = inner.contains(pos).then(|| usize::from(pos.y - inner.y));
+        if wheel {
+            if focus != Focus::Search && row.is_some() {
+                self.focus = focus;
+                let code = if event.kind == MouseEventKind::ScrollUp {
+                    KeyCode::Up
+                } else {
+                    KeyCode::Down
+                };
+                self.move_cursor(code, b)?;
+            }
+            return Ok(Outcome::Continue);
+        }
+        self.focus = focus;
+        let hit = match (focus, row) {
+            (Focus::Sidebar, Some(n)) => {
+                match sidebar::views(&self.entries).into_iter().nth(n) {
+                    Some((view, _, _)) => {
+                        if view != self.view {
+                            self.view = view;
+                            self.refilter(b)?;
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+            (Focus::List, Some(n)) => {
+                let i = self.list_offset.get() + n;
+                if i < self.visible.len() && i != self.selected {
+                    self.selected = i;
+                    self.on_select(b)?;
+                }
+                i < self.visible.len()
+            }
+            (Focus::Details, Some(_)) => {
+                match hits.fields.iter().find(|&&(first, n, _)| {
+                    (first..first.saturating_add(n)).contains(&pos.y)
+                }) {
+                    Some(&(_, _, i)) => {
+                        self.field_cursor = i;
+                        self.details_scroll.set(0);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        // never on a border, blank space or the search box: Enter copies
+        if hit {
+            if left {
+                self.last_click =
+                    Some((std::time::Instant::now(), pos.x, pos.y));
+            } else {
+                self.enter(b)?;
+            }
+        }
+        Ok(Outcome::Continue)
+    }
+
+    // clears the status and retries a stale reload; true only when the
+    // reload ran and succeeded
+    fn begin_input(&mut self, b: &dyn Backend) -> bool {
+        self.status = None;
+        if !self.stale {
+            return false;
+        }
+        self.stale = false;
+        match self.reload(b) {
+            Ok(()) => true,
+            Err(e) => {
+                // tried again on the next input
+                self.stale = true;
+                self.fail(&e);
+                false
+            }
+        }
     }
 
     /// Drops shown secrets once the agent has locked, and keeps the live
@@ -870,6 +1019,7 @@ pub mod test_support {
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
             lock_checked: std::time::Instant::now(),
+            last_click: None,
             usage: rbw::usage::Usage::default(),
             stale: false,
         };
@@ -1303,5 +1453,431 @@ mod tests {
         assert_eq!(calls(&b), ["reload", "reload"]);
         press(&mut app, &b, &[key(KeyCode::Tab)]);
         assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    fn frame(app: &App, w: u16, h: u16) {
+        let mut t =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))
+                .unwrap();
+        t.draw(|f| super::super::draw::draw(f, app)).unwrap();
+    }
+
+    fn mouse(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn send(
+        app: &mut App,
+        b: &FakeBackend,
+        kind: MouseEventKind,
+        x: u16,
+        y: u16,
+    ) {
+        assert_eq!(
+            app.handle_mouse(mouse(kind, x, y), b).unwrap(),
+            Outcome::Continue
+        );
+    }
+
+    fn click(app: &mut App, b: &FakeBackend, x: u16, y: u16) {
+        send(app, b, MouseEventKind::Down(MouseButton::Left), x, y);
+    }
+
+    fn right(app: &mut App, b: &FakeBackend, x: u16, y: u16) {
+        send(app, b, MouseEventKind::Down(MouseButton::Right), x, y);
+    }
+
+    fn wheel(app: &mut App, b: &FakeBackend, up: bool, x: u16, y: u16) {
+        let kind = if up {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        };
+        send(app, b, kind, x, y);
+    }
+
+    fn logins(n: usize) -> Vec<ListEntry> {
+        (0..n)
+            .map(|i| login(&format!("i{i}"), &format!("n{i:02}")))
+            .collect()
+    }
+
+    // (x, y) of visible list row `k`
+    fn row(app: &App, k: u16) -> (u16, u16) {
+        let l = app.hits.borrow().list;
+        (l.x + 1, l.y + k)
+    }
+
+    fn copies(b: &FakeBackend) -> Vec<String> {
+        calls(b)
+            .into_iter()
+            .filter(|c| c.starts_with("copy"))
+            .collect()
+    }
+
+    #[test]
+    fn test_click_list_row_selects_and_focuses() {
+        let mut app = app_with(logins(5));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 2);
+        click(&mut app, &b, x, y);
+        assert_eq!(app.focus, Focus::List);
+        assert_eq!(app.selected, 2);
+    }
+
+    #[test]
+    fn test_click_sidebar_view_refilters() {
+        let note = ListEntry {
+            kind: Kind::Note,
+            ..login("n", "note")
+        };
+        let mut app = app_with(vec![login("a", "a"), note]);
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let notes = View::Kind(Kind::Note);
+        let i = sidebar::views(&app.entries)
+            .iter()
+            .position(|(v, _, _)| *v == notes)
+            .unwrap();
+        let s = app.hits.borrow().sidebar;
+        click(&mut app, &b, s.x, s.y + u16::try_from(i).unwrap());
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert_eq!(app.view, notes);
+        assert_eq!(app.visible.len(), 1);
+    }
+
+    #[test]
+    fn test_click_selected_view_keeps_selection() {
+        let mut app = app_with(logins(5));
+        let b = FakeBackend::default();
+        app.selected = 2;
+        frame(&app, 100, 30);
+        let s = app.hits.borrow().sidebar;
+        click(&mut app, &b, s.x, s.y);
+        assert_eq!(app.view, View::All);
+        assert_eq!(app.selected, 2);
+    }
+
+    #[test]
+    fn test_click_field_moves_cursor() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (d, f) = {
+            let h = app.hits.borrow();
+            (h.details, h.fields[1])
+        };
+        app.details_scroll.set(3);
+        click(&mut app, &b, d.x, f.0);
+        assert_eq!(app.focus, Focus::Details);
+        assert_eq!(app.field_cursor, f.2);
+        assert_eq!(app.details_scroll.get(), 0);
+    }
+
+    #[test]
+    fn test_click_search_focuses_search() {
+        let mut app = app_with(logins(2));
+        let b = FakeBackend::default();
+        app.focus = Focus::List;
+        frame(&app, 100, 30);
+        let s = app.hits.borrow().search;
+        click(&mut app, &b, s.x, s.y);
+        assert_eq!(app.focus, Focus::Search);
+    }
+
+    #[test]
+    fn test_double_click_copies() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        click(&mut app, &b, x, y);
+        frame(&app, 100, 30);
+        click(&mut app, &b, x, y);
+        assert_eq!(copies(&b), ["copy i1-password(false)"]);
+    }
+
+    #[test]
+    fn test_slow_double_click_does_not_copy() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        click(&mut app, &b, x, y);
+        app.last_click.as_mut().unwrap().0 -=
+            std::time::Duration::from_millis(500);
+        frame(&app, 100, 30);
+        click(&mut app, &b, x, y);
+        assert_eq!(copies(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_third_click_starts_new_pair() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        for _ in 0..3 {
+            click(&mut app, &b, x, y);
+            frame(&app, 100, 30);
+        }
+        assert_eq!(copies(&b).len(), 1);
+    }
+
+    #[test]
+    fn test_key_between_clicks_breaks_double() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        click(&mut app, &b, x, y);
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        frame(&app, 100, 30);
+        click(&mut app, &b, x, y);
+        assert_eq!(copies(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_double_click_scrolled_list_copies_clicked_row() {
+        let mut app = app_with(logins(40));
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[key(KeyCode::Tab), key(KeyCode::End)]);
+        press(&mut app, &b, &[key(KeyCode::Up); 4]);
+        assert_eq!((app.focus, app.selected), (Focus::List, 35));
+        frame(&app, 100, 30);
+        let want = app.list_offset.get() + 2;
+        assert_ne!(want, 35);
+        let (x, y) = row(&app, 2);
+        click(&mut app, &b, x, y);
+        frame(&app, 100, 30);
+        click(&mut app, &b, x, y);
+        let id = &app.entries[app.visible[want]].id;
+        assert_eq!(copies(&b), [format!("copy {id}-password(false)")]);
+        assert_eq!(app.selected, want);
+    }
+
+    #[test]
+    fn test_right_click_row_selects_and_copies() {
+        let mut app = app_with(logins(5));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 3);
+        right(&mut app, &b, x, y);
+        assert_eq!(app.selected, 3);
+        assert_eq!(copies(&b).len(), 1);
+    }
+
+    #[test]
+    fn test_double_click_view_focuses_list() {
+        let mut app = app_with(logins(2));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let s = app.hits.borrow().sidebar;
+        click(&mut app, &b, s.x, s.y);
+        frame(&app, 100, 30);
+        click(&mut app, &b, s.x, s.y);
+        assert_eq!(app.focus, Focus::List);
+        assert_eq!(copies(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_click_on_blank_copies_nothing() {
+        let mut app = app_with(logins(2));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let h = app.hits.borrow().clone();
+        let spots = [
+            ((h.list.x, h.list.y + 2), Some(Focus::List)),
+            ((h.search.x, h.search.y), Some(Focus::Search)),
+            ((h.list.x, h.list.y - 1), Some(Focus::List)),
+            ((h.list.x, h.list_area.bottom()), None),
+            ((h.details.x, h.details.y), Some(Focus::Details)),
+        ];
+        for ((x, y), focus) in spots {
+            app.focus = Focus::Sidebar;
+            right(&mut app, &b, x, y);
+            frame(&app, 100, 30);
+            click(&mut app, &b, x, y);
+            frame(&app, 100, 30);
+            click(&mut app, &b, x, y);
+            frame(&app, 100, 30);
+            assert_eq!(app.focus, focus.unwrap_or(Focus::Sidebar));
+            assert_eq!(copies(&b), Vec::<String>::new(), "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn test_click_selected_row_keeps_revealed() {
+        let mut app = app_with(logins(2));
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[ctrl('r')]);
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 0);
+        click(&mut app, &b, x, y);
+        assert!(app.revealed.is_some());
+    }
+
+    #[test]
+    fn test_wheel_moves_cursor_under_pointer() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 0);
+        wheel(&mut app, &b, false, x, y);
+        assert_eq!((app.focus, app.selected), (Focus::List, 1));
+        frame(&app, 100, 30);
+        let d = app.hits.borrow().details;
+        wheel(&mut app, &b, false, d.x, d.y);
+        assert_eq!((app.focus, app.field_cursor), (Focus::Details, 1));
+    }
+
+    #[test]
+    fn test_wheel_outside_panes_does_nothing() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        app.focus = Focus::List;
+        frame(&app, 100, 30);
+        let h = app.hits.borrow().clone();
+        let bar = h.details_area.bottom();
+        for (x, y) in [(h.search.x, h.search.y), (1, bar), (1, bar + 1)] {
+            wheel(&mut app, &b, false, x, y);
+            assert_eq!((app.focus, app.selected), (Focus::List, 0));
+        }
+    }
+
+    #[test]
+    fn test_click_closes_help() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        app.help = true;
+        click(&mut app, &b, x, y);
+        assert!(!app.help);
+        frame(&app, 100, 30);
+        click(&mut app, &b, x, y);
+        assert_eq!(copies(&b), Vec::<String>::new());
+        app.help = true;
+        right(&mut app, &b, x, y);
+        assert!(!app.help);
+        app.help = true;
+        wheel(&mut app, &b, false, x, y);
+        assert!(app.help);
+    }
+
+    #[test]
+    fn test_click_closes_help_when_stale() {
+        let entries = logins(3);
+        let mut app = app_with(entries.clone());
+        let b = FakeBackend {
+            entries,
+            ..FakeBackend::default()
+        };
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        app.help = true;
+        app.mark_stale();
+        click(&mut app, &b, x, y);
+        assert!(!app.help);
+        assert!(calls(&b).contains(&"reload".to_string()));
+        assert_eq!(app.status, None);
+    }
+
+    #[test]
+    fn test_stale_reload_swallows_click() {
+        let entries = logins(3);
+        let mut app = app_with(entries.clone());
+        let b = FakeBackend {
+            entries,
+            ..FakeBackend::default()
+        };
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        app.mark_stale();
+        right(&mut app, &b, x, y);
+        assert_eq!(calls(&b), ["reload"]);
+        assert_eq!((app.selected, app.visible.len()), (0, 3));
+    }
+
+    #[test]
+    fn test_tiny_terminal_no_panic() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        for (w, h) in [(1, 1), (30, 8)] {
+            frame(&app, w, h);
+            click(&mut app, &b, 0, 0);
+            right(&mut app, &b, 0, 0);
+            wheel(&mut app, &b, false, 0, 0);
+        }
+    }
+
+    #[test]
+    fn test_click_scrolled_details_field() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        app.details = (0..30)
+            .map(|i| Field {
+                label: format!("L{i}"),
+                value: FieldValue::Plain(if i == 25 {
+                    "x".repeat(300)
+                } else {
+                    format!("v{i}")
+                }),
+            })
+            .collect();
+        app.focus = Focus::Details;
+        app.field_cursor = 27;
+        frame(&app, 100, 30);
+        let (d, f) = {
+            let h = app.hits.borrow();
+            (h.details, h.fields[0])
+        };
+        assert_ne!(f.2, 27);
+        click(&mut app, &b, d.x, f.0);
+        assert_eq!((app.focus, app.field_cursor), (Focus::Details, f.2));
+    }
+
+    #[test]
+    fn test_failed_reload_click_still_acts() {
+        let mut app = app_with(logins(3));
+        let b = FakeBackend::default();
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        b.locked.set(true);
+        app.mark_stale();
+        click(&mut app, &b, x, y);
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn test_click_protected_row_suspends() {
+        let mut app = app_with(vec![protected("a"), protected("b")]);
+        let b = FakeBackend {
+            needs_master_password: true,
+            ..FakeBackend::default()
+        };
+        frame(&app, 100, 30);
+        let (x, y) = row(&app, 1);
+        click(&mut app, &b, x, y);
+        assert_eq!(calls(&b), ["suspend", "resume"]);
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn test_counted() {
+        use MouseButton::{Left, Middle, Right};
+        use MouseEventKind::{Down, Drag, Moved, ScrollDown, ScrollUp, Up};
+        for kind in [Down(Left), Down(Right), ScrollUp, ScrollDown] {
+            assert!(counted(&mouse(kind, 0, 0)), "{kind:?}");
+        }
+        for kind in [Up(Left), Drag(Left), Moved, Down(Middle)] {
+            assert!(!counted(&mouse(kind, 0, 0)), "{kind:?}");
+        }
     }
 }
