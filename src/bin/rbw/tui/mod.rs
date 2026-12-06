@@ -40,6 +40,16 @@ pub fn run() -> anyhow::Result<()> {
 
     // installs a panic hook that restores the terminal first
     let mut term = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
+    let ratatui_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = mouse_off_and_flush();
+        ratatui_hook(info);
+    }));
+    if let Err(e) = mouse_on(&mut std::io::stdout()) {
+        let _ = mouse_off_and_flush();
+        ratatui::restore();
+        return Err(e.into());
+    }
     real.screen.set(true);
     for sig in [libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic
@@ -61,6 +71,7 @@ pub fn run() -> anyhow::Result<()> {
     // alternate screen twice
     let restore = || {
         if terminal::is_raw_mode_enabled().unwrap_or(true) {
+            let _ = mouse_off_and_flush();
             ratatui::restore();
         }
     };
@@ -97,16 +108,27 @@ where
             term.clear()?;
         }
         term.draw(|f| draw::draw(f, app))?;
-        let Some(ev) = events.next() else {
+        let mut next = events.next();
+        // a pointer move or release would cost a draw, a tick and a stat
+        while let Some(Some(Event::Mouse(m))) = next {
+            if app::counted(m) {
+                break;
+            }
+            next = events.next();
+        }
+        let Some(ev) = next else {
             return Ok(());
         };
         // a resize needs only the redraw at the top of the loop
-        if let Some(Event::Key(key)) = ev {
-            if key.kind == KeyEventKind::Press
-                && app.handle_key(key, backend)? == Outcome::Quit
-            {
-                return Ok(());
+        let outcome = match ev {
+            Some(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                app.handle_key(key, backend)?
             }
+            Some(Event::Mouse(m)) => app.handle_mouse(m, backend)?,
+            _ => Outcome::Continue,
+        };
+        if outcome == Outcome::Quit {
+            return Ok(());
         }
         app.tick(backend);
         // a background sync rewrote the db; never decrypt from here, since
@@ -117,6 +139,33 @@ where
             app.mark_stale();
         }
     }
+}
+
+// stdout is line-buffered: the bytes must leave now, and the off bytes
+// before `tcflush`
+fn mouse_on(w: &mut impl std::io::Write) -> std::io::Result<()> {
+    w.write_all(b"\x1b[?1000h\x1b[?1006h")?;
+    w.flush()
+}
+
+fn mouse_off(w: &mut impl std::io::Write) -> std::io::Result<()> {
+    w.write_all(b"\x1b[?1006l\x1b[?1000l")?;
+    w.flush()
+}
+
+/// reporting off, then the kernel's queued input discarded, so a pending
+/// report lands neither in the shell nor in a tty pinentry. The flush error
+/// is ignored (ENOTTY when stdin is not a tty); `tcflush` runs even when the
+/// write fails, and the write's result is returned.
+fn mouse_off_and_flush() -> std::io::Result<()> {
+    let res = mouse_off(&mut std::io::stdout());
+    // no crossterm poll/read drain: after a SIGHUP its read loop can spin
+    // on EOF or EIO
+    // SAFETY: tcflush only takes a file descriptor and a constant
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    res
 }
 
 fn next_event() -> std::io::Result<Option<Event>> {
@@ -184,6 +233,7 @@ impl Backend for Real {
 
     fn suspend(&self) -> anyhow::Result<()> {
         if self.screen.get() {
+            mouse_off_and_flush()?;
             terminal::disable_raw_mode()?;
             execute!(
                 std::io::stdout(),
@@ -203,6 +253,7 @@ impl Backend for Real {
                 cursor::Hide
             )?;
             RESUMED.store(true, Ordering::Relaxed);
+            mouse_on(&mut std::io::stdout())?;
         }
         Ok(())
     }
@@ -248,7 +299,10 @@ impl Backend for Real {
 mod tests {
     use super::app::test_support::{app_with, login, FakeBackend};
     use super::*;
-    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    };
     use std::cell::Cell;
 
     fn run_events(
@@ -310,5 +364,63 @@ mod tests {
             run_events(&FakeBackend::default(), vec![Some(Event::Key(esc))]);
         assert!(res.is_ok());
         assert_eq!(restored, 1);
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    fn term() -> ratatui::Terminal<ratatui::backend::TestBackend> {
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))
+            .unwrap()
+    }
+
+    #[test]
+    fn test_mouse_sequences() {
+        let mut w = Vec::new();
+        mouse_on(&mut w).unwrap();
+        assert_eq!(w, b"\x1b[?1000h\x1b[?1006h");
+        let mut w = Vec::new();
+        mouse_off(&mut w).unwrap();
+        assert_eq!(w, b"\x1b[?1006l\x1b[?1000l");
+    }
+
+    #[test]
+    fn test_uncounted_mouse_events_skip_draw() {
+        let mut term = term();
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        let b = FakeBackend::default();
+        let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        let events = vec![
+            Some(Event::Key(ctrl_p)),
+            Some(mouse(MouseEventKind::Up(MouseButton::Left), 0, 0)),
+            Some(mouse(MouseEventKind::Moved, 0, 0)),
+        ];
+        run_with(&mut term, &mut app, &b, events.into_iter(), || {}).unwrap();
+        assert!(app.status.as_deref().unwrap().starts_with("copied"));
+        // one frame before the key, one after it
+        assert_eq!(term.get_frame().count(), 2);
+    }
+
+    #[test]
+    fn test_counted_mouse_reaches_app() {
+        let mut term = term();
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        let b = FakeBackend::default();
+        run_with(&mut term, &mut app, &b, std::iter::empty(), || {}).unwrap();
+        let list = app.hits.borrow().list;
+        let ev = Some(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x + 1,
+            list.y,
+        ));
+        run_with(&mut term, &mut app, &b, std::iter::once(ev), || {})
+            .unwrap();
+        assert_eq!(app.focus, app::Focus::List);
     }
 }

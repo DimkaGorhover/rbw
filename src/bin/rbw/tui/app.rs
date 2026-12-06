@@ -84,16 +84,11 @@ const PAGE_ROWS: u16 = 10;
 const LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const NO_CLIPBOARD: &str = "built without clipboard support";
 // a second left press on the same cell within this is a double click
-// wired in by run_with in the next commit
-#[cfg_attr(not(test), allow(dead_code))]
 const DOUBLE_CLICK: std::time::Duration =
     std::time::Duration::from_millis(400);
 
 /// the mouse events the TUI acts on; `run_with` drops the rest
-// wired in by run_with in the next commit
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::trivially_copy_pass_by_ref)] // the planned interface
-pub fn counted(m: &MouseEvent) -> bool {
+pub fn counted(m: MouseEvent) -> bool {
     matches!(
         m.kind,
         MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
@@ -344,8 +339,6 @@ impl App {
         Ok(Outcome::Continue)
     }
 
-    // wired in by run_with in the next commit
-    #[cfg_attr(not(test), allow(dead_code))]
     /// A click, double click or wheel in the pane under the pointer, hit
     /// tested against the last frame. `Err` as for `handle_key`.
     pub fn handle_mouse(
@@ -353,7 +346,7 @@ impl App {
         event: MouseEvent,
         b: &dyn Backend,
     ) -> anyhow::Result<Outcome> {
-        if !counted(&event) {
+        if !counted(event) {
             return Ok(Outcome::Continue);
         }
         let reloaded = self.begin_input(b);
@@ -1874,10 +1867,10 @@ mod tests {
         use MouseButton::{Left, Middle, Right};
         use MouseEventKind::{Down, Drag, Moved, ScrollDown, ScrollUp, Up};
         for kind in [Down(Left), Down(Right), ScrollUp, ScrollDown] {
-            assert!(counted(&mouse(kind, 0, 0)), "{kind:?}");
+            assert!(counted(mouse(kind, 0, 0)), "{kind:?}");
         }
         for kind in [Up(Left), Drag(Left), Moved, Down(Middle)] {
-            assert!(!counted(&mouse(kind, 0, 0)), "{kind:?}");
+            assert!(!counted(mouse(kind, 0, 0)), "{kind:?}");
         }
     }
 }
