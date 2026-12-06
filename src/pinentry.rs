@@ -12,40 +12,7 @@ pub async fn getpin(
     environment: &crate::protocol::Environment,
     grab: bool,
 ) -> Result<crate::locked::Password> {
-    let mut opts = tokio::process::Command::new(pinentry);
-    opts.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped());
-    // no prompt may hold the agent forever, e.g. one opened for ssh
-    let mut args = vec!["--timeout".into(), "120".into()];
-    if let Some(tty) = environment.tty() {
-        args.extend(["--ttyname".into(), tty.into()]);
-    }
-
-    let env_vars = environment.env_vars();
-    // Not all pinentry appear to respect the --display flag, so we also keep the environment
-    // variable.
-    if let Some(display) =
-        env_vars.get(std::ffi::OsString::from("DISPLAY").as_os_str())
-    {
-        args.extend(["--display".into(), display.clone()]);
-    }
-    if !grab {
-        args.push("--no-global-grab".into());
-    }
-    opts.args(args);
-
-    for env_var in &*crate::protocol::ENVIRONMENT_VARIABLES_OS {
-        if let Some(val) = env_vars.get(env_var) {
-            opts.env(env_var, val);
-        } else {
-            opts.env_remove(env_var);
-        }
-    }
-    opts.envs(env_vars);
-
-    let mut child = opts.spawn().map_err(|source| Error::Spawn { source })?;
-    // declared after child, so dropped first: the pid is not yet reaped
-    let mut term = TermOnDrop(child.id());
+    let (mut child, mut term) = spawn(pinentry, environment, grab)?;
     // unwrap is safe because we specified stdin as piped in the command opts
     // above
     let mut stdin = child.stdin.take().unwrap();
@@ -105,6 +72,47 @@ pub async fn getpin(
     Ok(crate::locked::Password::new(buf))
 }
 
+fn spawn(
+    pinentry: &str,
+    environment: &crate::protocol::Environment,
+    grab: bool,
+) -> Result<(tokio::process::Child, TermOnDrop)> {
+    let mut opts = tokio::process::Command::new(pinentry);
+    opts.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    // no prompt may hold the agent forever, e.g. one opened for ssh
+    let mut args = vec!["--timeout".into(), "120".into()];
+    if let Some(tty) = environment.tty() {
+        args.extend(["--ttyname".into(), tty.into()]);
+    }
+
+    let env_vars = environment.env_vars();
+    // Not all pinentry appear to respect the --display flag, so we also keep the environment
+    // variable.
+    if let Some(display) =
+        env_vars.get(std::ffi::OsString::from("DISPLAY").as_os_str())
+    {
+        args.extend(["--display".into(), display.clone()]);
+    }
+    if !grab {
+        args.push("--no-global-grab".into());
+    }
+    opts.args(args);
+
+    for env_var in &*crate::protocol::ENVIRONMENT_VARIABLES_OS {
+        if let Some(val) = env_vars.get(env_var) {
+            opts.env(env_var, val);
+        } else {
+            opts.env_remove(env_var);
+        }
+    }
+    opts.envs(env_vars);
+
+    let child = opts.spawn().map_err(|source| Error::Spawn { source })?;
+    let term = TermOnDrop(child.id());
+    Ok((child, term))
+}
+
 // SIGTERM, not kill_on_drop's SIGKILL: pinentry-curses restores the tty on
 // SIGTERM. Fires when the prompt is dropped, e.g. its client went away.
 struct TermOnDrop(Option<u32>);
@@ -118,6 +126,86 @@ impl Drop for TermOnDrop {
             }
         }
     }
+}
+
+/// Shows an OK/Cancel dialog. `Ok(true)` is OK, `Ok(false)` is Cancel.
+pub async fn confirm(
+    pinentry: &str,
+    title: &str,
+    desc: &str,
+    ok: &str,
+    cancel: &str,
+    environment: &crate::protocol::Environment,
+) -> Result<bool> {
+    // declared after child in spawn's tuple, so dropped first: the pid is
+    // not yet reaped
+    let (mut child, mut term) = spawn(pinentry, environment, false)?;
+    // unwrap is safe because we specified stdin as piped in spawn
+    let mut stdin = child.stdin.take().unwrap();
+    for cmd in [
+        format!("SETTITLE {}\n", assuan_escape(title)),
+        format!("SETDESC {}\n", assuan_escape(desc)),
+        format!("SETOK {}\n", assuan_escape(ok)),
+        format!("SETCANCEL {}\n", assuan_escape(cancel)),
+        "CONFIRM\n".to_string(),
+    ] {
+        stdin
+            .write_all(cmd.as_bytes())
+            .await
+            .map_err(|source| Error::WriteStdin { source })?;
+    }
+    drop(stdin);
+
+    // the greeting plus one OK per command
+    let answer = read_confirm(6, child.stdout.as_mut().unwrap()).await?;
+    child
+        .wait()
+        .await
+        .map_err(|source| Error::PinentryWait { source })?;
+    term.0 = None;
+    Ok(answer)
+}
+
+async fn read_confirm<R>(mut ncommands: u8, r: R) -> Result<bool>
+where
+    R: tokio::io::AsyncRead + Unpin + Send,
+{
+    use tokio::io::AsyncBufReadExt as _;
+    let mut lines = tokio::io::BufReader::new(r).lines();
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|source| Error::PinentryReadOutput { source })?
+    {
+        if line == "OK" || line.starts_with("OK ") {
+            ncommands -= 1;
+            if ncommands == 0 {
+                return Ok(true);
+            }
+        } else if line.starts_with("S ") {
+            // status line
+        } else if let Some(err) = line.strip_prefix("ERR ") {
+            let mut split = err.splitn(2, ' ');
+            return match split.next() {
+                // cancelled, not confirmed
+                Some("83886179" | "83886194") => Ok(false),
+                _ => Err(Error::PinentryErrorMessage {
+                    error: split
+                        .next()
+                        .unwrap_or("unknown error")
+                        .to_string(),
+                }),
+            };
+        } else {
+            return Err(Error::FailedToParsePinentry { out: line });
+        }
+    }
+    Err(Error::PinentryReadOutput {
+        source: std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "unexpected EOF",
+        ),
+    })
 }
 
 // Assuan percent-escapes; a raw newline would start a new command.
@@ -313,5 +401,34 @@ mod tests {
     fn test_assuan_escape() {
         assert_eq!(assuan_escape("a%b\r\nc"), "a%25b%0D%0Ac");
         assert_eq!(assuan_escape("API key client__id"), "API key client__id");
+    }
+
+    #[tokio::test]
+    async fn confirm_ok() {
+        assert!(read_confirm(3, &b"OK\nS foo\nOK\nOK\n"[..]).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn confirm_cancel() {
+        let r =
+            read_confirm(2, &b"OK\nERR 83886179 Operation cancelled\n"[..]);
+        assert!(!r.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn confirm_not_confirmed() {
+        let r = read_confirm(2, &b"OK\nERR 83886194 Not confirmed\n"[..]);
+        assert!(!r.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn confirm_timeout_is_error() {
+        let r = read_confirm(2, &b"OK\nERR 83886142 Timeout\n"[..]);
+        assert!(r.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn confirm_eof_is_error() {
+        assert!(read_confirm(3, &b"OK\n"[..]).await.is_err());
     }
 }
