@@ -57,7 +57,8 @@ must leave room for more types.
   Ctrl+C on a dirty form asks too. Accepted losses, documented in the
   README: Ctrl+L and the agent's lock timeout discard an unsaved form
   without asking (a long note can outlive the lock timeout, since the
-  form makes no agent calls), and so does a failed lock poll, since
+  form itself makes no agent calls; the stale-db reload and live TOTP
+  refresh of the main view keep running and do not hold off the timeout), and so does a failed lock poll, since
   `is_locked` counts any agent socket error as locked.
 - Opening pinentry over the alternate screen: `create` runs unsuspended
   and never prompts (`Encrypt` does not open pinentry and `create` does not
@@ -134,10 +135,11 @@ must leave room for more types.
   - Failure before the POST (encryption, token refresh), a connect error
     (`reqwest::Error::is_connect()`), or an HTTP 4xx status: plain `Err`,
     nothing was created.
-  - An HTTP 5xx (a proxy's 502/504 can follow a create) or any other
-    transport error (timeout, body error after the request was sent):
-    `Err` marked ambiguous (a distinct error type or variant the TUI can
-    test for); the item may exist.
+    - Any other HTTP status (5xx: a proxy's 502/504 can follow a create;
+      a non-200 2xx or 3xx means the item likely exists) or any other
+      transport error (timeout, body error after the request was sent):
+      `Err` marked ambiguous (a distinct error type or variant the TUI can
+      test for); the item may exist.
   - The classification is a pure function of the error, unit-tested.
   - POST accepted but storing tokens fails: `Ok` with `warning`
     "saving tokens failed: ...".
@@ -182,9 +184,10 @@ must leave room for more types.
     then "add URI"), Folder, Note, Custom fields (each: type, name, value;
     then "add field").
   - Secure note: Name, Folder, Note, Custom fields.
-  - Changing a field's type keeps its typed value; a Boolean shows
-    `true` if the value is "true", else `false`, and switching away keeps
-    the "true"/"false" text.
+    - Changing a field's type keeps its typed value untouched. A Boolean
+      shows `true` if the value is "true", else `false`; the buffer is
+      rewritten to "true"/"false" only when the Boolean is toggled, and a
+      Boolean row's value is sent as its shown state.
 - New `form.rs`: the form state (type, rows, focused row, reveal flag,
   dirty flag, pending discard) and its key handling. `draw.rs` draws it as
   a centred popup over the panes, clipped to the terminal, with a footer
@@ -272,14 +275,18 @@ must leave room for more types.
   - Lock or Ctrl+L with the popup open drops it with the form.
 - Save, so that nothing is posted twice:
   1. If `is_locked`, unlock with `suspended(b, &|| b.unlock())`; on
-     failure the form stays open with the error. `create` never goes
+     failure the form is dropped like any lock ("vault locked: new item
+     discarded: <error>"), since the vault is still locked and the lock
+     poll would drop it anyway. `create` never goes
      through `act` or `ask` (both re-run their closure), and is called
      exactly once per Ctrl+S.
   1. `create` returns `Err`: the form stays open, buffers kept, error in
      the status line. If the error is ambiguous, the TUI runs `sync` and
      `reload` itself and keeps the form open. Before `create`, the TUI
-     snapshots the ids of entries with the draft's name; afterwards
-     "exists" means an entry with that name whose id is not in the
+     snapshots the ids of entries whose list name equals the draft's
+     trimmed name passed through `feed::one_line` (the list's own
+     sanitising, so bidi controls compare equal); afterwards "exists"
+     means an entry with that name whose id is not in the
      snapshot (duplicate names are legal). Three outcomes:
      - sync and reload ok, new id found: "save failed, but X was created:
        Esc to discard this form";
@@ -366,7 +373,7 @@ must leave room for more types.
   - Ctrl+D removes a row; field type change keeps the value;
   - Ctrl+L and lock during the form (and with the popup open) drop it;
   - Ctrl+S while locked: unlock ok then one `create`; unlock fails and the
-    form stays;
+    form is dropped (driven through `handle_key` then `tick`);
   - ambiguous `create` error: sync and reload run, form kept;
   - type chooser: Enter opens the chosen form, Esc closes;
   - a secure note carries its `folder_id`; URI match-type cycling reaches
