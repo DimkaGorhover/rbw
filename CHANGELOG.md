@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-06
+
 After upgrading, run `rbw stop-agent`: a new `rbw` cannot talk to an older
 running agent.
 
