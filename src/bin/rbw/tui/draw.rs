@@ -574,9 +574,9 @@ mod tests {
                 let shown = render(&app, w, h);
                 assert!(shown.contains("click"));
                 assert!(shown.contains("Shift+drag"));
-                assert_eq!(shown.contains("double click: copy"), clipboard);
                 assert_eq!(shown.contains("double click"), clipboard);
-                assert!(shown.contains("quit"), "{w}x{h} {clipboard}");
+                // Last help row; two spaces tell it from the key bar.
+                assert!(shown.contains("^C  quit"), "{w}x{h} {clipboard}");
             }
         }
     }
