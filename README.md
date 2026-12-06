@@ -216,7 +216,8 @@ version of rbw: if `ssh` reports no identities after an upgrade, run
 * Email
 * Authenticator App
 * Yubico OTP security key (https://support.yubico.com/hc/en-us/articles/360013712639-Testing-Yubico-OTP)
-* WebAuthn / FIDO2 security key (default `fido2` feature)
+* WebAuthn / FIDO2 security key (default `fido2` feature; see Installation
+  for the Linux and musl build notes)
 
 Duo security and passkeys are unsupported 2FA mechanisms.
 
@@ -228,7 +229,8 @@ If your account has WebAuthn plus another supported method, `rbw login` tries
 the key first. If no key answers within about 3 seconds (for example over
 SSH), a "Plug in your security key" dialog appears. OK waits for the key
 again. Cancel, or Cancel at the key's PIN prompt, goes on to the next method.
-Any other failure ends the login with its error. The key's relying party is
+Any other failure ends the login with its error, including a dialog that
+cannot be shown (no display) or times out. The key's relying party is
 the host of `ui_url`; on Bitwarden cloud that is `vault.bitwarden.com`.
 
 ## Related projects

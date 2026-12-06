@@ -321,3 +321,12 @@ terminal.
 
 - Exact `deny.toml` skip list and version numbers (from `cargo deny`).
 - Wording of progress messages.
+
+## Changed in the final review (2026-12-06)
+
+Messages only; the outcomes above are unchanged. A failed or timed-out
+plug-in dialog ends the login with "plug-in dialog failed: <cause>" instead
+of `NoKey`; 5 OKs with no key say "no security key found after 5 tries";
+Cancel with no other method says "security key cancelled and no other
+two-step login method is available". `bin/rbw-pinentry-keyring` passes the
+confirm dialog through. See ADR 0008.
