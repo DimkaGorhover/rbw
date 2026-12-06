@@ -147,6 +147,7 @@ pub async fn login(
                 Err(rbw::error::Error::TwoFactorRequired {
                     providers,
                     sso_email_2fa_session_token,
+                    ..
                 }) => {
                     let supported_types = vec![
                         rbw::api::TwoFactorProviderType::Authenticator,

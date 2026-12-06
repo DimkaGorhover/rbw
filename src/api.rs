@@ -340,6 +340,17 @@ struct ConnectTokenRes {
     key: String,
 }
 
+/// Holds a secret-ish value (the WebAuthn challenge) and keeps it out of logs.
+#[derive(serde::Deserialize, Clone)]
+#[serde(transparent)]
+pub struct Redacted<T>(pub T);
+
+impl<T> std::fmt::Debug for Redacted<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Redacted(..)")
+    }
+}
+
 #[derive(serde::Deserialize, Debug)]
 struct ConnectErrorRes {
     error: String,
@@ -348,11 +359,31 @@ struct ConnectErrorRes {
     error_model: Option<ConnectErrorResErrorModel>,
     #[serde(rename = "TwoFactorProviders", alias = "twoFactorProviders")]
     two_factor_providers: Option<Vec<TwoFactorProviderType>>,
+    #[serde(rename = "TwoFactorProviders2", alias = "twoFactorProviders2")]
+    two_factor_providers2: Option<
+        Redacted<std::collections::HashMap<String, serde_json::Value>>,
+    >,
     #[serde(
         rename = "SsoEmail2faSessionToken",
         alias = "ssoEmail2faSessionToken"
     )]
     sso_email_2fa_session_token: Option<String>,
+}
+
+impl ConnectErrorRes {
+    fn provider_types(&self) -> Option<Vec<TwoFactorProviderType>> {
+        if let Some(providers) = &self.two_factor_providers {
+            return Some(providers.clone());
+        }
+        let metadata = self.two_factor_providers2.as_ref()?;
+        let mut providers: Vec<_> = metadata
+            .0
+            .keys()
+            .filter_map(|provider| provider.parse().ok())
+            .collect();
+        providers.sort_by_key(|provider| *provider as u32);
+        Some(providers)
+    }
 }
 
 #[derive(serde::Deserialize, Debug)]
@@ -1691,11 +1722,16 @@ fn classify_login_error(error_res: &ConnectErrorRes, code: u16) -> Error {
                 }
             }
             Some("Two factor required.") => {
-                if let Some(providers) =
-                    error_res.two_factor_providers.as_ref()
-                {
+                if let Some(providers) = error_res.provider_types() {
                     return Error::TwoFactorRequired {
-                        providers: providers.clone(),
+                        providers,
+                        webauthn: error_res
+                            .two_factor_providers2
+                            .as_ref()
+                            .and_then(|providers| providers.0.get("7"))
+                            .filter(|value| !value.is_null())
+                            .cloned()
+                            .map(Redacted),
                         sso_email_2fa_session_token: error_res
                             .sso_email_2fa_session_token
                             .clone(),
@@ -1848,6 +1884,89 @@ mod test {
         for body in ["{}", "", "not json", "[1]"] {
             assert_eq!(added_id(body), None);
         }
+    }
+
+    fn two_factor(
+        body: serde_json::Value,
+    ) -> (
+        Vec<TwoFactorProviderType>,
+        Option<Redacted<serde_json::Value>>,
+    ) {
+        let mut body = body;
+        body["error"] = "invalid_grant".into();
+        body["error_description"] = "Two factor required.".into();
+        let res: ConnectErrorRes = serde_json::from_value(body).unwrap();
+        let Error::TwoFactorRequired {
+            providers,
+            webauthn,
+            ..
+        } = classify_login_error(&res, 400)
+        else {
+            panic!("expected two-factor challenge");
+        };
+        (providers, webauthn)
+    }
+
+    #[test]
+    fn two_factor_keeps_webauthn_challenge() {
+        let challenge = serde_json::json!({"challenge": "AQID", "rpId": "vault.example.com"});
+        let (providers, webauthn) = two_factor(serde_json::json!({
+            "TwoFactorProviders": ["7", "0"],
+            "TwoFactorProviders2": {"7": challenge, "0": null},
+        }));
+        assert_eq!(
+            providers,
+            [
+                TwoFactorProviderType::WebAuthn,
+                TwoFactorProviderType::Authenticator
+            ]
+        );
+        assert_eq!(webauthn.unwrap().0, challenge);
+    }
+
+    #[test]
+    fn two_factor_camel_case_without_legacy_list() {
+        let (providers, webauthn) = two_factor(serde_json::json!({
+            "twoFactorProviders2": {"7": {"challenge": "AQID"}, "0": null, "99": null},
+        }));
+        assert_eq!(
+            providers,
+            [
+                TwoFactorProviderType::Authenticator,
+                TwoFactorProviderType::WebAuthn
+            ]
+        );
+        assert!(webauthn.is_some());
+    }
+
+    #[test]
+    fn two_factor_legacy_list_only() {
+        let (providers, webauthn) =
+            two_factor(serde_json::json!({"TwoFactorProviders": [0, 1, 3]}));
+        assert_eq!(
+            providers,
+            [
+                TwoFactorProviderType::Authenticator,
+                TwoFactorProviderType::Email,
+                TwoFactorProviderType::Yubikey
+            ]
+        );
+        assert!(webauthn.is_none());
+    }
+
+    #[test]
+    fn two_factor_debug_hides_challenge() {
+        let mut body = serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": "Two factor required.",
+            "TwoFactorProviders": ["7"],
+            "TwoFactorProviders2": {"7": {"challenge": "AQID"}},
+        });
+        let res: ConnectErrorRes =
+            serde_json::from_value(body.take()).unwrap();
+        assert!(!format!("{res:?}").contains("AQID"));
+        let err = classify_login_error(&res, 400);
+        assert!(!format!("{err:?}").contains("AQID"));
     }
 
     // rustls panics here, not at compile time, if no crypto provider (or

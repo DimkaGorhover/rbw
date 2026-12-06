@@ -172,6 +172,8 @@ impl Config {
                     let clean_url = url.trim_end_matches('/');
                     if clean_url == "https://api.bitwarden.eu" {
                         "https://vault.bitwarden.eu".to_string()
+                    } else if clean_url == "https://api.bitwarden.com" {
+                        "https://vault.bitwarden.com".to_string()
                     } else {
                         clean_url.to_string()
                     }
@@ -328,5 +330,20 @@ mod tests {
             save_password_generator_at(&file, &Options::default()).is_err()
         );
         assert_eq!(std::fs::read(&file).unwrap(), br#"{"email":"#);
+    }
+
+    #[test]
+    fn ui_url_maps_us_api_to_vault() {
+        for (api, vault) in [
+            ("https://api.bitwarden.com/", "https://vault.bitwarden.com"),
+            ("https://api.bitwarden.com", "https://vault.bitwarden.com"),
+            ("https://api.bitwarden.eu/", "https://vault.bitwarden.eu"),
+        ] {
+            let config = Config {
+                base_url: Some(api.to_string()),
+                ..Config::new()
+            };
+            assert_eq!(config.ui_url(), vault);
+        }
     }
 }
