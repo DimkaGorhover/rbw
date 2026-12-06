@@ -101,6 +101,9 @@ pub enum Error {
     #[error("invalid mac")]
     InvalidMac,
 
+    #[error("security key returned an unusable PRF output")]
+    InvalidPrfOutput,
+
     #[error("invalid two factor provider type: {ty}")]
     InvalidTwoFactorProvider { ty: String },
 

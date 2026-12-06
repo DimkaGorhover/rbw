@@ -110,6 +110,17 @@ pub fn unlock<S: std::hash::BuildHasher>(
         Err(e) => return Err(e),
     };
 
+    unlock_with_user_key(key, protected_private_key, protected_org_keys)
+}
+
+pub fn unlock_with_user_key<S: std::hash::BuildHasher>(
+    key: crate::locked::Keys,
+    protected_private_key: &str,
+    protected_org_keys: &std::collections::HashMap<String, String, S>,
+) -> Result<(
+    crate::locked::Keys,
+    std::collections::HashMap<String, crate::locked::Keys>,
+)> {
     let protected_private_key =
         crate::cipherstring::CipherString::new(protected_private_key)?;
     let private_key = crate::locked::PrivateKey::new(
@@ -132,6 +143,45 @@ pub fn unlock<S: std::hash::BuildHasher>(
     }
 
     Ok((key, org_keys))
+}
+
+pub fn prf_unlock<S: std::hash::BuildHasher>(
+    prf: &crate::locked::Vec,
+    option: &crate::db::PrfOption,
+    protected_private_key: &str,
+    protected_org_keys: &std::collections::HashMap<String, String, S>,
+) -> Result<(
+    crate::locked::Keys,
+    std::collections::HashMap<String, crate::locked::Keys>,
+)> {
+    // an all-zero output means the authenticator did not evaluate PRF
+    if prf.data().len() != 32 || prf.data().iter().all(|&b| b == 0) {
+        return Err(Error::InvalidPrfOutput);
+    }
+
+    let mut prf_key = crate::locked::Vec::new();
+    prf_key.extend(std::iter::repeat_n(0, 64));
+    let hkdf = hkdf::Hkdf::<sha2::Sha256>::from_prk(prf.data())
+        .map_err(|_| Error::HkdfExpand)?;
+    let (enc_key, mac_key) = prf_key.data_mut().split_at_mut(32);
+    hkdf.expand(b"enc", enc_key)
+        .map_err(|_| Error::HkdfExpand)?;
+    hkdf.expand(b"mac", mac_key)
+        .map_err(|_| Error::HkdfExpand)?;
+    let prf_key = crate::locked::Keys::new(prf_key)?;
+
+    let private_key = crate::locked::PrivateKey::new(
+        crate::cipherstring::CipherString::new(
+            &option.encrypted_private_key,
+        )?
+        .decrypt_locked_symmetric(&prf_key)?,
+    );
+    let key = crate::locked::Keys::new(
+        crate::cipherstring::CipherString::new(&option.encrypted_user_key)?
+            .decrypt_locked_asymmetric(&private_key)?,
+    )?;
+
+    unlock_with_user_key(key, protected_private_key, protected_org_keys)
 }
 
 pub async fn sync(
@@ -360,6 +410,139 @@ mod tests {
         let mut v = crate::locked::Vec::new();
         v.extend(bytes);
         v
+    }
+
+    struct PrfFixture {
+        user_key: crate::locked::Keys,
+        option: crate::db::PrfOption,
+        protected_private_key: String,
+        orgs: std::collections::HashMap<String, String>,
+    }
+
+    fn rand_keys() -> crate::locked::Keys {
+        let mut bytes = [0u8; 64];
+        rand::fill(&mut bytes[..]);
+        crate::locked::Keys::new(locked(bytes.into_iter())).unwrap()
+    }
+
+    fn sym(keys: &crate::locked::Keys, plain: &[u8]) -> String {
+        crate::cipherstring::CipherString::encrypt_symmetric(keys, plain)
+            .unwrap()
+            .to_string()
+    }
+
+    fn prf_fixture() -> PrfFixture {
+        use rsa::pkcs8::DecodePrivateKey as _;
+
+        let der = crate::base64::decode(
+            include_str!("testdata/rsa2048.pk8.b64").trim(),
+        )
+        .unwrap();
+        let public = rsa::PrivateKey::from_pkcs8_der(&der)
+            .unwrap()
+            .to_public_key();
+        let wrap = |plain: &[u8]| {
+            let ct = public
+                .encrypt(
+                    &mut rand::rngs::SysRng,
+                    rsa::Oaep::<sha1::Sha1>::new(),
+                    plain,
+                )
+                .unwrap();
+            format!("4.{}", crate::base64::encode(ct))
+        };
+
+        // PRF key per the HKDF rule, computed independently of prf_unlock
+        let hkdf = hkdf::Hkdf::<sha2::Sha256>::from_prk(&[7u8; 32]).unwrap();
+        let mut prf_key = [0u8; 64];
+        hkdf.expand(b"enc", &mut prf_key[..32]).unwrap();
+        hkdf.expand(b"mac", &mut prf_key[32..]).unwrap();
+        let prf_key =
+            crate::locked::Keys::new(locked(prf_key.into_iter())).unwrap();
+
+        let user_key = rand_keys();
+        let user_key_bytes: std::vec::Vec<u8> = user_key
+            .enc_key()
+            .iter()
+            .chain(user_key.mac_key())
+            .copied()
+            .collect();
+        let org_key = rand_keys();
+        let org_key_bytes: std::vec::Vec<u8> = org_key
+            .enc_key()
+            .iter()
+            .chain(org_key.mac_key())
+            .copied()
+            .collect();
+
+        PrfFixture {
+            option: crate::db::PrfOption {
+                credential_id: "cred".to_string(),
+                encrypted_private_key: sym(&prf_key, &der),
+                encrypted_user_key: wrap(&user_key_bytes),
+            },
+            protected_private_key: sym(&user_key, &der),
+            orgs: std::collections::HashMap::from([(
+                "org".to_string(),
+                wrap(&org_key_bytes),
+            )]),
+            user_key,
+        }
+    }
+
+    fn run_prf_unlock(
+        prf: &[u8],
+        f: &PrfFixture,
+        protected_private_key: &str,
+    ) -> Result<(
+        crate::locked::Keys,
+        std::collections::HashMap<String, crate::locked::Keys>,
+    )> {
+        prf_unlock(
+            &locked(prf.iter().copied()),
+            &f.option,
+            protected_private_key,
+            &f.orgs,
+        )
+    }
+
+    #[test]
+    fn prf_unlock_roundtrip() {
+        let f = prf_fixture();
+        let (keys, org_keys) =
+            run_prf_unlock(&[7u8; 32], &f, &f.protected_private_key).unwrap();
+        assert_eq!(keys.enc_key(), f.user_key.enc_key());
+        assert_eq!(keys.mac_key(), f.user_key.mac_key());
+        assert_eq!(org_keys.len(), 1);
+        assert!(org_keys.contains_key("org"));
+    }
+
+    #[test]
+    fn prf_unlock_rejects_zero_output() {
+        let f = prf_fixture();
+        let res = run_prf_unlock(&[0u8; 32], &f, &f.protected_private_key);
+        assert!(matches!(res, Err(Error::InvalidPrfOutput)));
+    }
+
+    #[test]
+    fn prf_unlock_rejects_short_output() {
+        let f = prf_fixture();
+        let res = run_prf_unlock(&[7u8; 31], &f, &f.protected_private_key);
+        assert!(matches!(res, Err(Error::InvalidPrfOutput)));
+    }
+
+    #[test]
+    fn prf_unlock_wrong_prf_fails() {
+        let f = prf_fixture();
+        let res = run_prf_unlock(&[8u8; 32], &f, &f.protected_private_key);
+        assert!(matches!(res, Err(Error::InvalidMac)));
+    }
+
+    #[test]
+    fn prf_unlock_checks_protected_private_key() {
+        let f = prf_fixture();
+        let other = sym(&rand_keys(), b"whatever");
+        assert!(run_prf_unlock(&[7u8; 32], &f, &other).is_err());
     }
 
     #[test]
