@@ -136,19 +136,20 @@ ______________________________________________________________________
 - Produces (in `crate::draft`):
 
   - `#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum DraftKind { Login, SecureNote }`
-  - `#[derive(Clone, Debug)] pub struct DraftUri { pub uri: Zeroizing<String>, pub match_type: Option<rbw::api::UriMatchType> }`
-  - `#[derive(Clone, Debug)] pub struct DraftField { pub ty: rbw::api::FieldType, pub name: Zeroizing<String>, pub value: Zeroizing<String> }` (only Text, Hidden, Boolean are built)
-  - `#[derive(Clone, Debug)] pub struct Draft { pub kind: DraftKind, pub name: Zeroizing<String>, pub username: Zeroizing<String>, pub password: Zeroizing<String>, pub totp: Zeroizing<String>, pub notes: Zeroizing<String>, pub uris: Vec<DraftUri>, pub fields: Vec<DraftField>, pub folder_id: Option<String> }` (`Debug` must print no values: implement it by hand showing only `kind`, counts and `folder_id`)
+    - `#[derive(Clone)] pub struct DraftUri { pub uri: Zeroizing<String>, pub match_type: Option<rbw::api::UriMatchType> }`
+    - `#[derive(Clone)] pub struct DraftField { pub ty: rbw::api::FieldType, pub name: Zeroizing<String>, pub value: Zeroizing<String> }` (only Text, Hidden, Boolean are built)
+    - `#[derive(Clone)] pub struct Draft { pub kind: DraftKind, pub name: Zeroizing<String>, pub username: Zeroizing<String>, pub password: Zeroizing<String>, pub totp: Zeroizing<String>, pub notes: Zeroizing<String>, pub uris: Vec<DraftUri>, pub fields: Vec<DraftField>, pub folder_id: Option<String> }` (hand-written `Debug` showing only `kind`, the URI and field counts and `folder_id`; the row types have no `Debug`)
   - `#[derive(Debug, PartialEq, Eq)] pub struct Created { pub id: Option<String>, pub warning: Option<String> }`
   - `#[derive(Debug)] pub struct MayExist(pub String)`; `Display` = `"{0}: the item may have been created"`; `impl std::error::Error`.
   - `pub struct Encrypted { pub name: String, pub data: rbw::db::EntryData, pub fields: Vec<rbw::db::Field>, pub notes: Option<String> }`
   - `pub fn encrypt_draft(draft: &Draft, encrypt: &dyn Fn(&str) -> anyhow::Result<String>) -> anyhow::Result<Encrypted>` — the spec's "What is sent" rules exactly (trimmed name, error "name is required" if empty; empty single values `None`; URI rows with empty URI dropped; field drop rule; empty name/value part `None`; Boolean value `"true"` if the value is `"true"`, else `"false"`; `login.totp` from `totp`; SecureNote ignores username/password/totp/uris).
+    - `pub fn outcome(post: rbw::error::Result<Option<String>>, store: anyhow::Result<()>) -> anyhow::Result<Created>` — the pure combination `create` returns: POST ok → `Ok(Created { id, warning: store.err().map(|e| format!("saving tokens failed: {e:#}")) })`; POST `Err(e)` with `may_exist(&e)` → `Err(anyhow::Error::new(MayExist(e.to_string())))`; other POST errors → plain `Err` (the POST error wins over a store error).
   - `pub fn may_exist(e: &rbw::error::Error) -> bool` — `Reqwest { source }` → `!source.is_connect()`; `RequestFailed { status }` / `RequestFailedWithMessage { status, .. }` → `!(400..500).contains(status)`; everything else `false`.
 
 - Produces (in `crate::commands`):
 
-  - `pub fn create(draft: &crate::draft::Draft) -> anyhow::Result<crate::draft::Created>` — `load_db`, `encrypt_draft` with `|s| crate::actions::encrypt(s, None)`, `rbw::actions::add`, then `store_tokens` regardless of the POST result. POST `Err(e)` with `may_exist(&e)` → `Err(anyhow::Error::new(MayExist(e.to_string())))`; other POST errors → plain `Err`; POST ok + store error → `Ok(Created { id, warning: Some(format!("saving tokens failed: {e:#}")) })`.
-  - `pub fn folders() -> anyhow::Result<Vec<(String, String)>>` — `(id, encrypted name)` from `rbw::actions::list_folders`, storing refreshed tokens whether the call succeeded or failed (POST/list error wins over a store error).
+  - `pub fn create(draft: &crate::draft::Draft) -> anyhow::Result<crate::draft::Created>` — `load_db`, `encrypt_draft` with `|s| crate::actions::encrypt(s, None)`, `rbw::actions::add`, then `store_tokens` regardless of the POST result, then `outcome(post, store)`. Known deviation (note it in the ADR, Task 10): a token refresh that fails with a 5xx or timeout after a 401 is classified `MayExist` although nothing was posted; safe, only the status is pessimistic.
+  - `pub fn folders() -> anyhow::Result<Vec<(String, String)>>` — `(id, encrypted name)` from `rbw::actions::list_folders`, storing refreshed tokens whether the call succeeded or failed; list error wins over a store error, and list ok + store error is `Err` (the TUI then uses its fallback).
   - Debug subcommand (only `#[cfg(debug_assertions)]`): `Opt::DebugCreate` with `#[command(name = "debug-create", hide = true)]`, no args; reads stdin as `draft::DebugDraft` (a `#[cfg(debug_assertions)] #[derive(serde::Deserialize)]` plain struct: `kind: "login"|"note"`, `name`, `username`, `password`, `totp`, `notes` (all `String`, `#[serde(default)]`), `uris: [{uri, match: Option<u8 repr of UriMatchType>}]`, `fields: [{type: 0|1|2, name, value}]`, `folder_id: Option<String>`), converts to `Draft`, calls `commands::unlock()?`, `commands::create`, prints the id (or nothing) and runs `crate::actions::sync()`. Add its arm to the subcommand-name match the same way.
 
 - [ ] **Step 1: Write failing tests** in `src/bin/rbw/draft.rs`:
@@ -156,14 +157,15 @@ ______________________________________________________________________
   - `test_encrypt_draft_login`: with `encrypt = |s| Ok(format!("enc:{s}"))`, a login with name `"  Bank "`, empty username, password `p`, totp `t`, URIs `["", "https://x"]` (second with `Some(Exact)`), fields `[(Text,"",""), (Text,"n",""), (Hidden,"","v"), (Boolean,"","true"), (Boolean,"b","yes")]`, folder `Some("f")` → name `"enc:Bank"`, `Login { username: None, password: Some("enc:p"), totp: Some("enc:t"), uris: [one, "enc:https://x", Some(Exact)] }`, fields `[("enc:n", None), (None, "enc:v"), ("enc:b", "enc:false")]` with types Text, Hidden, Boolean.
   - `test_encrypt_draft_note`: SecureNote with a username set → `EntryData::SecureNote`, notes `Some("enc:..")`.
   - `test_encrypt_draft_name_required`: name `"   "` → `Err` containing `"name is required"`.
-  - `test_may_exist_classification`: `RequestFailed { status: 400 }` and `404` → false; `500`, `502`, `201`, `302` → true; `RequestFailedWithMessage { status: 422, .. }` → false; `Error::UnsupportedEntryType` → false. (Connect vs timeout `reqwest::Error` cannot be built offline: cover them by a comment on the match arm and the e2e run.)
+  - `test_may_exist_classification`: `RequestFailed { status: 400 }` and `404` → false; `500`, `502`, `201`, `302` → true; `RequestFailedWithMessage { status: 422, .. }` → false; `Error::UnsupportedEntryType` → false; a connect error (blocking `reqwest` POST to a closed `127.0.0.1` port, wrapped in `Error::Reqwest`) → false; a timeout (a `std::net::TcpListener` that accepts and never answers, client timeout 100 ms) → true.
+  - `test_outcome`: ok + store error → `Ok` with warning `"saving tokens failed: …"`; ok + store ok → no warning; `RequestFailed{400}` + store error → plain `Err` mentioning 400 (not `MayExist`); `RequestFailed{502}` → `Err` that `is::<MayExist>()`.
   - `test_draft_debug_hides_values`: `format!("{draft:?}")` does not contain the password.
 
 - [ ] **Step 2: Run** `cargo test --bin rbw draft` — FAIL.
 
 - [ ] **Step 3: Implement** `draft.rs`, `commands::create`, `commands::folders`, the debug subcommand.
 
-- [ ] **Step 4: Run** `mise run lint ::: test` — green; `cargo build --release && ./target/release/rbw --help | grep -c debug-create` prints `0`.
+- [ ] **Step 4: Run** `mise run lint ::: test` — green; `cargo build --release && ./target/release/rbw debug-create </dev/null` fails with clap's unrecognized-subcommand error, while `./target/debug/rbw debug-create </dev/null` gets past argument parsing (fails on the empty JSON instead).
 
 - [ ] **Step 5: Commit** `feat(rbw): create items from a draft, debug-create for e2e`.
 
@@ -182,9 +184,9 @@ ______________________________________________________________________
   - `fn create(&self, draft: &crate::draft::Draft) -> anyhow::Result<crate::draft::Created>;`
   - `fn folders(&self) -> anyhow::Result<Vec<(String, String)>>;` — `(id, decrypted name)`; `Real` decrypts `commands::folders()` names with one `crate::actions::decrypt_many(.., false)` using `feed::folder_item`; any per-item error fails the call.
   - `fn generator(&self) -> anyhow::Result<rbw::pwgen::Options>;` — `Real`: `Config::load()?.password_generator.unwrap_or_default()`.
-  - `fn save_generator(&self, opts: &rbw::pwgen::Options) -> anyhow::Result<()>;` — `Real`: `let mut c = Config::load()?; c.password_generator = Some(*opts); c.save()?` (never `Config::new` on a failed load).
+    - `fn save_generator(&self, opts: &rbw::pwgen::Options) -> anyhow::Result<()>;` — `Real` calls a new `rbw::config::save_password_generator(opts: &Options) -> Result<()>` in `src/config.rs`: `let mut c = Config::load()?; c.password_generator = Some(*opts); c.save()` (never `Config::new` on a failed load). Test it in Task 5 as `test_save_generator_rereads_config`: under a temp `XDG_CONFIG_HOME` (and `RBW_PROFILE` unset; serialise env-var tests with a static `Mutex`), write a config with an email, call it, check email kept and key set; with no config file it errors and writes nothing.
 
-- Produces on `FakeBackend` (new fields, all `Default`): `drafts: RefCell<Vec<Draft>>`; `create_fails: bool` (plain `Err("server said no")`); `create_may_exist: bool` (`Err(MayExist(..))`); `create_warning: Option<String>`; `created_id: Option<String>`; `after_create: Vec<ListEntry>` (appended to what `reload` returns once `drafts` is non-empty); `sync_fails: bool`; `folders: Vec<(String, String)>`; `folders_fail: bool`; `generator_fails: bool`; `saved_generator: RefCell<Option<Options>>`; `save_generator_fails: bool`. `create` records `"create"` in `calls` and pushes a clone; it honours `locked` like `call`.
+- Produces on `FakeBackend` (new fields, all `Default`): `drafts: RefCell<Vec<Draft>>`; `create_fails: bool` (plain `Err("server said no")`); `create_may_exist: bool` (`Err(MayExist(..))`); `create_warning: Option<String>`; `created_id: Option<String>`; and `test_support::db()` sets each entry's `folder_id` to `Some(format!("{folder}-id"))` when its `ListEntry.folder` is `Some(folder)` (so the fallback has ids); `after_create: Vec<ListEntry>` (appended to what `reload` returns once `drafts` is non-empty); `sync_fails: bool`; `folders: Vec<(String, String)>`; `folders_fail: bool`; `generator_fails: bool`; `saved_generator: RefCell<Option<Options>>`; `save_generator_fails: bool`. `create` records `"create"` in `calls` and pushes a clone; it honours `locked` like `call`.
 
 - [ ] **Step 1: Write failing test** `test_fake_backend_create_records` in app.rs tests: `create` twice → two drafts, two `"create"` calls; with `create_may_exist` the error `is::<MayExist>()`.
 
@@ -210,22 +212,22 @@ ______________________________________________________________________
 - Produces (`tui::form`):
 
   - `pub enum FormAction { None, Status(String), Close, Save, OpenGenerator }`
-  - `pub struct FormLine { pub label: String, pub value: String, pub focused: bool }` — `value` already masked (`"••••••••"` for a non-empty masked row unless revealed) and sanitised; multi-line only for the note.
+    - `pub struct FormLine { pub label: String, pub value: Zeroizing<String>, pub focused: bool }` — `value` already masked (`draw::MASK`, made `pub(super)`, for a non-empty masked row unless revealed) and sanitised, built with an exact reserve so no unwiped reallocation is left; multi-line only for the note. Masked rows: Password, TOTP, and the value of a Hidden custom field (a field changed from Hidden to another type is unmasked). Ctrl+R reveals all of them.
   - `pub struct Form` with `pub fn new(kind: DraftKind, folders: Vec<(Option<String>, String)>) -> Self` (folders already sorted with `(None, "No folder")` last; starts on "No folder" and on the Name row), `pub fn handle_key(&mut self, key: KeyEvent) -> FormAction`, `pub fn draft(&self) -> Draft`, `pub fn set_password(&mut self, pw: Zeroizing<String>)` (sets dirty), `pub fn focus_name(&mut self)`, `pub fn is_dirty(&self) -> bool`, `pub fn kind(&self) -> DraftKind`, `pub fn lines(&self) -> Vec<FormLine>`, `pub fn focused_line(&self) -> usize` (index into `lines()`).
   - Keys handled inside: Tab/BackTab, typing/Backspace (append-only; `\n` only in the note; ignore Ctrl/Alt chars except those below), Enter (note newline; "add URI"/"add field" rows add an entry and focus it), Ctrl+D (remove the focused URI/field entry), Left/Right (folder, match type `None` then `Domain..Never`, field type Text→Hidden→Boolean, Boolean value), Space (Boolean value), Ctrl+R (reveal), Ctrl+G on Password → `OpenGenerator`, Ctrl+S → `Save`, Esc (spec's discard confirm; any other key cancels the pending discard and acts). Ctrl+C, Ctrl+L and lock are the App's (Task 7). Dirty rules exactly as the spec lists them.
 
 - Produces (`tui::generator`):
 
   - `pub enum GenAction { None, Status(String), Accept, Close }`
-  - `pub struct Generator { pub opts: Options, pub preview: Zeroizing<String>, pub reveal: bool, focus: usize }`; `pub fn new(opts: Options) -> Self` (normalises, generates a preview); `pub fn handle_key(&mut self, key: KeyEvent) -> GenAction`; `pub fn rows(&self) -> Vec<(String, String, bool)>` (label, value, focused; only the current mode's rows: Mode, then Password: Length, A-Z, a-z, 0-9, Symbols, Avoid ambiguous; Passphrase: Words).
+  - `pub struct Generator { pub opts: Options, pub preview: Zeroizing<String>, pub reveal: bool, focus: usize }`; `pub fn new(opts: Options) -> Self` (normalises, generates a preview); `pub fn handle_key(&mut self, key: KeyEvent) -> GenAction`; `pub fn rows(&self) -> Vec<(String, String, bool)>` (label, value, focused; option rows only, never the password; the preview is drawn from `preview` by reference, masked unless `reveal`; only the current mode's rows: Mode, then Password: Length, A-Z, a-z, 0-9, Symbols, Avoid ambiguous; Passphrase: Words).
   - Keys as the spec says (Up/Down, Left/Right clamped, PageUp/PageDown ±10 on length, Space, Ctrl+G, Ctrl+R, Enter → `Accept`, Esc → `Close`); turning off the last class → `Status("at least one character set is required")`, nothing changes. Every option change regenerates.
 
 - [ ] **Step 1: Write failing tests** (in each file):
 
-  - form: `test_login_draft_from_keys` (type name, Tab to username, …, a URI with match type cycled to `Exact`, Right on folder to `f1` → `draft()` matches, `folder_id == Some("f1")`); `test_note_draft_has_folder`; `test_starts_on_no_folder`; `test_newline_only_in_note`; `test_ctrl_d_removes_row`; `test_field_type_change_keeps_value` (type "abc" in a Text field value, Right ×3 → back to Text, value still "abc"; on Boolean the shown state is false and toggling writes "true"); `test_dirty_rules` (fresh form not dirty; each listed edit makes it dirty); `test_esc_confirm` (clean → `Close`; dirty → `Status("discard? Esc again")` then `Close`; dirty, Esc, then `a` → typed, not closed); `test_masked_lines` (password shows dots, Ctrl+R shows text, note shows text).
-  - generator: `test_preview_on_open`; `test_option_change_regenerates` (preview changes after Right on Length; length now 17); `test_length_clamped` (PageDown from 16 ten times → 5; PageUp → 128 cap); `test_last_class_refused`; `test_mode_rows` (Passphrase shows only Mode and Words); `test_accept_and_close` (Enter → `Accept`, Esc → `Close`).
+  - form: `test_login_draft_from_keys` (type name, Tab to username, …, a URI with match type cycled to `Exact`, Right on folder to `f1` → `draft()` matches, `folder_id == Some("f1")`); `test_note_draft_has_folder`; `test_starts_on_no_folder`; `test_newline_only_in_note`; `test_ctrl_d_removes_row`; `test_field_type_change_keeps_value` (type "abc" in a Text field value, Right ×3 → back to Text, value still "abc"; on Boolean the shown state is false and toggling writes "true"); `test_dirty_rules` (fresh form not dirty; each listed edit makes it dirty); `test_esc_confirm` (clean → `Close`; dirty → `Status("discard? Esc again")` then `Close`; dirty, Esc, then `a` → typed, not closed); `test_masked_lines` (password, TOTP and a Hidden field value show `MASK`; Ctrl+R shows all three; a Text field and the note show text; switching the Hidden field to Text unmasks it).
+  - generator: `test_preview_on_open`; `test_option_change_regenerates` (preview changes after Right on Length; length now 17; Ctrl+G changes it again); `test_length_clamped` (PageDown from 16 ten times → 5; PageUp → 128 cap); `test_last_class_refused`; `test_mode_rows` (Passphrase shows only Mode and Words); `test_accept_and_close` (Enter → `Accept`, Esc → `Close`).
 
-- [ ] **Step 2: Run** `cargo test --bin rbw tui::form tui::generator` — FAIL.
+- [ ] **Step 2: Run** `cargo test --bin rbw -- tui::form tui::generator` — FAIL.
 
 - [ ] **Step 3: Implement.** Keep one `Vec` of rows derived from the kind and the list lengths; store the focus as a row index recomputed after add/remove.
 
@@ -243,9 +245,9 @@ ______________________________________________________________________
 
 - Consumes: Tasks 5–6.
 
-- Produces on `App`: `pub popup: Option<Popup>` with `pub enum Popup { Chooser(usize), Form { form: Box<Form>, generator: Option<Generator> } }`; private `quit_pending: bool`; `fn save(&mut self, b: &dyn Backend) -> anyhow::Result<()>`; `fn folder_choices(&self, b: &dyn Backend) -> Vec<(Option<String>, String)>` (from `b.folders()`, else the fallback the spec describes plus status "folders: offline list"; sorted by name, `(None, "No folder")` last).
+- Produces on `App`: `pub popup: Option<Popup>` with `pub enum Popup { Chooser { selected: usize, folders: Vec<(Option<String>, String)> }, Form { form: Box<Form>, generator: Option<Generator> } }`; private `quit_pending: bool`; `fn save(&mut self, b: &dyn Backend) -> anyhow::Result<()>`; `fn folder_choices(&self, b: &dyn Backend) -> Vec<(Option<String>, String)>` (from `b.folders()`, else the fallback the spec describes plus status "folders: offline list"; sorted by name, `(None, "No folder")` last).
 
-- Behaviour exactly as the spec's TUI section: Ctrl+N → `folder_choices` then `Chooser(0)`; chooser Up/Down/Enter/Esc, Ctrl+C quits, Ctrl+L locks; in a form Ctrl+C asks when dirty (also with the generator open), Ctrl+L drops then locks; F1 inactive while a popup is open; `OpenGenerator` → `Generator::new(b.generator()` or default + status on error`)`; `Accept` → `form.set_password`, `b.save_generator` (status on error, password still set), close popup; save flow steps 1–3 with the ambiguous three outcomes (snapshot by `feed::one_line(name.trim())`); success clears query, `View::All`, refilter, selects the id; `tick` polls `is_locked` also while `Popup::Form` is open and drops it with "vault locked: new item discarded".
+- Behaviour exactly as the spec's TUI section: Ctrl+N → `Chooser { selected: 0, folders: self.folder_choices(b) }`; Enter builds the `Form` from those folders; chooser Up/Down/Enter/Esc, Ctrl+C quits, Ctrl+L locks; in a form Ctrl+C asks when dirty (also with the generator open), Ctrl+L drops then locks; F1 inactive while a popup is open; `OpenGenerator` → `Generator::new(b.generator()` or default + status on error`)`; `Accept` → `form.set_password`, `b.save_generator` (status on error, password still set), close popup; save flow steps 1–3 with the ambiguous three outcomes (snapshot by `feed::one_line(name.trim())`); success clears query, `View::All`, refilter, selects the id; `tick` polls `is_locked` also while `Popup::Form` is open and drops it with "vault locked: new item discarded".
 
 - [ ] **Step 1: Write failing tests** in app.rs tests (use `app_with`, `FakeBackend`, `TestBackend` where drawing matters):
 
@@ -257,13 +259,13 @@ ______________________________________________________________________
   - `test_ambiguous_create_outcomes` (three cases: `after_create` holds a new same-name entry → "save failed, but X was created…"; nothing new → "…was not created: Ctrl+S to retry"; `sync_fails` → "…cannot tell whether X was created…"; plus a pre-existing same-name entry with nothing new → "not created"); form kept in all.
   - `test_ctrl_s_while_locked` (unlock ok → one `create`; `unlock_fails` → form dropped after `handle_key` then `tick`, status starts `"vault locked: new item discarded"`).
   - `test_ctrl_c_confirm` (clean form quits; dirty asks then quits; dirty, Ctrl+C, `x` → not quit and `x` typed; same with the generator open).
-  - `test_lock_during_form_drops_it` (set `locked`, advance past `LOCK_CHECK`, `tick` → popup `None`, status as spec; with the generator open too) and `test_ctrl_l_drops_form`.
+  - `test_lock_during_form_drops_it` (set `locked`, advance past `LOCK_CHECK`, `tick` → popup `None`, status as spec; with the generator open too) and `test_ctrl_l_drops_form` (also with the generator open).
   - `test_generator_flow` (popup opens with `FakeBackend` saved settings via `generator()`; Enter fills password, form dirty, `saved_generator` set; Esc leaves password empty and saves nothing; `generator_fails`/`save_generator_fails` still fill and set a status).
   - `test_folder_choices` (`folders` used, sorted, "No folder" last; `folders_fail` → fallback from entries and status "folders: offline list"; a reload while the form is open keeps the chosen `folder_id`).
 
 - [ ] **Step 2: Run** `cargo test --bin rbw tui::app` — FAIL.
 
-- [ ] **Step 3: Implement.** For tests that need time, make `lock_checked` settable in tests the same way existing lock tests do.
+- [ ] **Step 3: Implement.** Initialise `popup: None` and `quit_pending: false` in `App::new` and in `test_support::app_with`. For tests that need time, make `lock_checked` settable in tests the same way existing lock tests do.
 
 - [ ] **Step 4: Run** `mise run lint ::: test` — green.
 
@@ -307,11 +309,11 @@ ______________________________________________________________________
 
 - Consumes: `rbw debug-create` (Task 4) with JSON on stdin.
 
-- [ ] **Step 1: Add `check_create`** after `check_favorites`: make a folder `Work` (`EDITOR=true rbw add folder-seed --folder Work`; if the editor approach fails, extend `bwtool.py` seeding with a folder instead), read its id with `jq` from `"$(db_file)"` (`.entries[] | select(.name …)` — inspect the db layout first; names in the db are encrypted, so match on the `folder-seed` entry's `folder_id`), then pipe two drafts to `rbw debug-create` (secrets only in the JSON on stdin):
+- [ ] **Step 1: Add `check_create`** after `check_favorites`: make a folder `Work` with `rbw add folder-seed --folder Work </dev/null` (the editor reads stdin when it is not a terminal), then `id="$(rbw get --raw folder-seed | jq -r .id)"` and `fid="$(jq -r --arg id "$id" '.entries[] | select(.id == $id) | .folder_id' "$(db_file)")"`, then pipe two drafts to `rbw debug-create` (secrets only in the JSON on stdin):
 
   - login `made-login`: username `u1`, password `p1`, totp `TOTP_SEED`, URI `https://made.example` with match `3` (Exact), fields `t`=`tv` (0), `h`=`hv` (1), `b`=`true` (2), folder `Work`.
   - note `made-note`: notes `line1`, field `t`=`tv`, folder `Work`.
-    Then `rbw sync` and check: `rbw get made-login` = `p1`; `--field username` = `u1`; `--field t`/`h`/`b` = `tv`/`hv`/`true`; `rbw code made-login` equals the code for `TOTP_SEED` (reuse `check_code`'s approach); `rbw get --raw made-login | jq` shows the URI match type `exact` (or its repr) and the field types; `rbw list --fields name,folder` lists both under `Work`; `rbw get made-note --field notes` (or `--full`) contains `line1`.
+    Then `rbw sync` and check: `rbw get made-login` = `p1`; `--field username` = `u1`; `--field t`/`h`/`b` = `tv`/`hv`/`true`; `rbw code made-login` equals the code for `TOTP_SEED` (reuse `check_code`'s approach); `rbw get --raw made-login | jq -c '[.data.uris[0].match_type, [.fields[].ty]]'` — first print it once by hand, then assert the exact output (Exact and the three field types); `rbw list --fields name,folder` lists both under `Work`; `rbw get made-note --field notes` = `line1`.
 
 - [ ] **Step 2: Run** `mise run e2e` — every check passes (needs docker).
 
@@ -323,7 +325,7 @@ ______________________________________________________________________
 
 - Modify: `docs/adr/0007-tui-port.md`, `docs/superpowers/specs/2026-12-05-tui-port-design.md`, `docs/backports.md` (rylos tui row, line 49), `README.md` (TUI section ~115-134)
 
-- [ ] **Step 1: Edit** each file exactly as the spec's "Docs" section lists (ADR status line, "never holds a secret" sentence, "Dropped: … in-TUI edit form", "Still to port", new section "Create (ahead of stage 2)" with every follow-up the spec names; port-spec notes at the CLI-parity goal, the dropped form, stage 2's generator popup and stage 3's create text; backports row; README manager wording, `^N`, form and generator keys, the Ctrl+C/Ctrl+L/auto-lock sentence, the `password_generator` key). CHANGELOG is done after the final review, not here.
+- [ ] **Step 1: Edit** each file exactly as the spec's "Docs" section lists (ADR status line, "never holds a secret" sentence, "Dropped: … in-TUI edit form", "Still to port", new section "Create (ahead of stage 2)" with every follow-up the spec names; port-spec notes at the CLI-parity goal, the dropped form, stage 2's generator popup and stage 3's create text; backports row; README manager wording, `^N`, form and generator keys, the Ctrl+C/Ctrl+L/auto-lock sentence, the `password_generator` key). The ADR also records the accepted notes from outside the spec's Docs section: `folders()` blocks the TUI on a dead network, older builds' `rbw config set` drops `password_generator`, and Task 4's pessimistic `MayExist` after a failed token refresh. CHANGELOG is done after the final review, not here.
 
 - [ ] **Step 2: Run** `mise run lint ::: test ::: deny ::: doc` — green.
 
