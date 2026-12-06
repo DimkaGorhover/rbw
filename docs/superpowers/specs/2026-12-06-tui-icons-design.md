@@ -174,9 +174,11 @@ Each must be one codepoint.
   none mode; reprompt and TOTP badges have no none-mode text). Truncation
   keeps working on the whole row's width. Drop order: the username/host
   (with its two-space separator) is truncated with `…` first, and dropped
-  whole when fewer than 2 cells of it would show; then the name is truncated
+  whole when fewer than 2 cells of it would show (the `…` counts as a cell);
+  then the name is truncated
   with `…`; the icon and badges stay. In the sidebar the label and count keep
-  at least one space between them. On the selected row the dim span takes the highlight
+  at least one space between them. An empty username counts as none, so the
+  first URI's host shows instead (added in final review). On the selected row the dim span takes the highlight
   style, so it never vanishes on the cyan background.
 - **Details:** each label is `icon label: ` in bold accent colour, the value
   plain. The TOTP line does the same. Labels come from `feed.rs`: fixed
@@ -287,9 +289,10 @@ like any text, never panicking; at 1x1 and 30x8
     the user/host take the row style;
   - chooser rows in emoji and none mode;
   - one nerd-mode draw (a list row);
-  - truncation at 80x24 and 30x8 with a wide-char (CJK/emoji) folder name
-    and a wide-char item name carrying all three badges: count digits and
-    badges intact, row never wider than the pane;
+  - truncation at 80x24 with a wide-char (CJK/emoji) folder name and a
+    wide-char item name carrying all three badges: count digits and badges
+    intact, row never wider than the pane; at 30x8 the panes are too narrow
+    for the fixed parts (floor rule), so only the borders are checked;
   - `truncate()` unit test: never exceeds `width` with two-cell chars.
 - Status classification: the app.rs tests that assert a status also assert
   its kind.
