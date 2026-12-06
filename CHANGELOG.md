@@ -15,6 +15,14 @@ running agent.
   email (pschmitt@fd8248fc, doy#383, [ADR 0008](docs/adr/0008-fido2-2fa.md)).
 * 🔑 A `base_url` of `https://api.bitwarden.com` now uses
   `https://vault.bitwarden.com` as the web vault, as the EU URL already did.
+* 🗝️ With `rbw config set fido2_unlock true`, `rbw login` logs in with a
+  Bitwarden passkey on your security key (touch + PIN, no master password
+  prompt, no 2FA), and `rbw unlock` and SSH-agent unlocks open the vault
+  with the key instead of the master password. The passkey must be
+  registered in the web vault with "use for encryption"; USB and NFC keys
+  only. Any failure or Cancel falls back to the master password (Ctrl+C
+  still stops), and re-prompt entries still ask for it. Off by default
+  (doy#395 as reference, [ADR 0009](docs/adr/0009-passkey-login-prf-unlock.md)).
 
 ## 🔄 Changed
 
