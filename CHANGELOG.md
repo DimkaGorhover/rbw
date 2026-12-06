@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-06
+
 ## ✨ Added
 
 * 🖱️ `rbw tui` works with the mouse. A click picks a pane, an entry, a view
