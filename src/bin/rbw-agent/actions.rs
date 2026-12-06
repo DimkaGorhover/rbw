@@ -185,7 +185,9 @@ pub async fn login(
                                     "server did not provide a WebAuthn challenge",
                                 )?;
                                 let ui_url =
-                                    rbw::config::Config::load()?.ui_url();
+                                    rbw::config::Config::load()
+.context("failed to load config for the security key")?
+.ui_url();
                                 match crate::webauthn::authenticate(
                                     sock,
                                     environment,
@@ -253,6 +255,16 @@ pub async fn login(
                                 if provider
                                     == rbw::api::TwoFactorProviderType::Email
                                 {
+                                    // a hangup after a WebAuthn cancel must not mail a code
+                                    if CLIENT_GONE
+                                        .try_with(|g| *g.borrow())
+                                        .unwrap_or(false)
+                                    {
+                                        return Err(
+                                            rbw::error::Error::PinentryCancelled
+                                                .into(),
+                                        );
+                                    }
                                     if let Some(sso_email_2fa_session_token) =
                                         sso_email_2fa_session_token
                                     {
