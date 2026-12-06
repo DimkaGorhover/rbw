@@ -12,7 +12,7 @@ use super::sidebar;
 
 const ACCENT: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
-const MASK: &str = "••••••";
+pub(super) const MASK: &str = "••••••";
 
 fn unicode_width(s: &str) -> usize {
     Span::raw(s).width()
