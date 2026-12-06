@@ -145,8 +145,9 @@ must leave room for more types.
   non-empty). Other single values are sent as typed, absent when empty.
   URI rows with an empty URI are dropped. Custom field rows with an empty
   name are dropped when their value is empty or the type is Boolean; a
-  row with only a name, or with only a value, is sent as it is (the
-  official clients allow both). Boolean values are `"true"`/`"false"`.
+  row with only a name, or with only a value, is sent with the empty part
+  as `None` (JSON `null`), as the official clients allow and as rbw's
+  readers already handle. Boolean values are `"true"`/`"false"`.
   TOTP is sent as typed, not validated (the official clients accept free
   text; `rbw code` reports a bad one).
 - E2E entry point: a subcommand compiled only under
@@ -172,7 +173,7 @@ must leave room for more types.
   client's timeouts on a dead network: accepted, noted in the ADR). If it fails, the list falls back to the distinct
   `folder_id`s of the listed entries (from `self.db`, joined by entry id,
   since `ListEntry` has only the name) and the status says "folders:
-  offline list". Sorted by name, then "No folder"; one row per id, so two
+  offline list". Sorted by name, then "No folder"; the form opens on "No folder"; one row per id, so two
   folders with the same name both show (accepted). The list is
   snapshotted when the form opens, and the form holds the chosen
   `folder_id`, so a background reload does not change it.
@@ -191,7 +192,9 @@ must leave room for more types.
   the note or the lists outgrow the popup. F1 is not active while the chooser or the form is open
   (the footer replaces it); the main help lists Ctrl+N.
 - Keys in the main view: Ctrl+N opens the type chooser (Up/Down, Enter;
-  Esc closes). Keys in the form:
+  Esc closes). The chooser holds no input: Ctrl+C quits at once and
+  Ctrl+L locks as in the main view; it does not count as an open form for
+  the lock poll. Keys in the form:
   - Tab / Shift+Tab: next / previous row.
   - Text rows are append-only: typing adds at the end, Backspace removes
     the last character (no cursor movement). Pasted text arrives as typed
@@ -239,8 +242,9 @@ must leave room for more types.
     (masked by default, like the password row); Enter puts the preview in
     the password row (replacing it) and closes; Esc closes without
     changing anything.
-  - Every option change regenerates the preview. The preview is a
-    `Zeroizing<String>`, dropped on close.
+    - The popup generates a preview when it opens; every option change
+      regenerates it. The preview is a
+      `Zeroizing<String>`, dropped on close.
   - Library: a new `rbw::pwgen::generate(&Options) -> Zeroizing<String>`
     beside `pwgen`, with `Options { mode, length, upper, lower, digits, symbols, avoid_ambiguous, words }`, serde for the config; `pwgen` and
     the CLI stay as they are. Uses the existing `rand` (`OsRng`-backed
@@ -250,7 +254,11 @@ must leave room for more types.
     so a hand-edited config never yields a short or empty password or a
     panic.
   - Persistence: `Config` gains `password_generator: Option<pwgen::Options>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`, so
-    `rbw config show` is unchanged until the popup saves). Defaults when absent:
+    `rbw config show` is unchanged until the popup saves), with a lenient
+    deserialiser: a value that does not parse becomes `None` (defaults),
+    so a bad key never breaks `Config::load` for the CLI or the agent.
+    `Options` is `#[serde(default)]`, so missing fields take defaults and
+    an older config survives a new field. Defaults when absent:
     Password, 16, all four classes on, avoid ambiguous off, 5 words.
     Enter reloads the config from disk, sets the key and saves (atomic,
     through the existing `Config::save`), so a concurrent `rbw config set`
@@ -269,10 +277,16 @@ must leave room for more types.
      exactly once per Ctrl+S.
   1. `create` returns `Err`: the form stays open, buffers kept, error in
      the status line. If the error is ambiguous, the TUI runs `sync` and
-     `reload` itself, keeps the form open, and the status says whether an
-     entry with the draft's name now exists ("save failed, but an item
-     named X now exists: Esc to discard this form" or "save failed; no
-     item named X found: Ctrl+S to retry").
+     `reload` itself and keeps the form open. Before `create`, the TUI
+     snapshots the ids of entries with the draft's name; afterwards
+     "exists" means an entry with that name whose id is not in the
+     snapshot (duplicate names are legal). Three outcomes:
+     - sync and reload ok, new id found: "save failed, but X was created:
+       Esc to discard this form";
+     - sync and reload ok, none found: "save failed; X was not created:
+       Ctrl+S to retry";
+     - sync or reload failed: "save failed and sync failed: cannot tell
+       whether X was created; retrying may duplicate it".
   1. `create` returns `Ok`: the item exists. The form and its buffers are
      dropped at once. Then `sync` and `reload`; a failure there is only a
      status "created; sync failed: ..." and never posts again. The status
@@ -315,7 +329,8 @@ must leave room for more types.
   present, disabled ones absent, avoid-ambiguous excludes its set) and
   passphrase word count; `Options` serde round trip and the defaults
   when the config has no key; `Options::normalized` for length 2 and
-  5000, words 0, all classes off; `config show` output unchanged when the
+  5000, words 0, all classes off; a partial `password_generator` and an
+  unparsable one both load (defaults); `config show` output unchanged when the
   key is absent; `CiphersPostReq` JSON for a login with fields and for a
   secure note (exact keys above); `Client::add` id parsing (`id`, `Id`,
   absent, unparsable body after 200); Card, Identity and SshKey still
@@ -343,7 +358,10 @@ must leave room for more types.
   - the popup opens with the saved settings; a failed settings load or
     save still fills the password and shows a status; the save path
     re-reads the config;
-  - ambiguous create: the status names whether the item now exists;
+    - ambiguous create: each of the three outcomes, including sync
+      failing and a same-name item that already existed;
+  - the generator popup has a preview on open; the folder row opens on
+    "No folder";
   - Ctrl+R toggles; masked rendering;
   - Ctrl+D removes a row; field type change keeps the value;
   - Ctrl+L and lock during the form (and with the popup open) drop it;
@@ -356,7 +374,10 @@ must leave room for more types.
   - folder list from `folders()`, the fallback on its error, and the
     snapshot surviving a reload;
   - a small terminal keeps the focused row visible.
-- E2E (`tests/vw`, Vaultwarden), through the debug-only subcommand with
+- E2E (`tests/vw`, Vaultwarden), through the debug-only subcommand
+  (its JSON names the folder's id; the test creates the folder with
+  `rbw add --folder` first and reads its id from the db file with `jq`
+  through the harness's `db_file()`) with
   the draft on stdin (secrets never in argv, as the harness requires):
   create a login (username, password, TOTP, a URI with a match type, one
   field of each type, a folder) and a secure note (note, a field, a folder), sync,
