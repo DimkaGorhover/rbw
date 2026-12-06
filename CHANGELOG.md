@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-06
+
 ## ✨ Added
 
 * ➕ `rbw tui` creates items: Ctrl+N, pick Login or Secure note, fill the
