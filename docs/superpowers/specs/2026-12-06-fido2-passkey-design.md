@@ -45,8 +45,8 @@ Research with sources (server `e996b53`, clients `51b9d34`, sdk-internal
 - With `fido2_unlock` on, `rbw login` on Bitwarden cloud US with a YubiKey
   (passkey registered with encryption) completes with touch + PIN, and the
   vault is unlocked without the master password.
-- With `fido2_unlock` on, `rbw unlock` and agent-initiated unlocks (lock
-  timeout, SSH agent) unlock with touch + PIN, whether the session was
+- With `fido2_unlock` on, `rbw unlock` and agent-initiated unlocks (SSH
+  agent) unlock with touch + PIN, whether the session was
   logged in by passkey or by password.
 - Nothing gets worse with the setting off: the code paths are unchanged.
 - The master password always still works: as fallback, for re-prompt, and
@@ -147,12 +147,20 @@ settings in `src/bin/rbw/commands.rs`. Present in every build; with the
     the `options` object (kept as JSON, like release A's challenge) and the
     `token`.
   - A WebAuthn variant of the token request (`token`, `deviceResponse`) and
-    `Client::login_webauthn(token, device_response) -> (access_token, refresh_token, kdf, iterations, memory, parallelism, protected_key, Option<PrfOption>)`. Same device fields and error handling as the
-    password login.
+    `Client::login_webauthn(token, device_response) -> (access_token, refresh_token, protected_key, Option<PrfOption>)`. Same device fields and error handling as the
+    password login. The assertion `token`, the options and the
+    `deviceResponse` are wrapped in release A's `Redacted` (or get a custom
+    `Debug`), so they never reach logs.
+  - The webauthn grant gets its own response struct with `key: Option<String>`; `ConnectTokenRes` (shared by password and SSO) stays
+    as it is. The KDF settings come from `client.prelogin(&email)` after the
+    email check, as `rbw::actions::login` already does, not from the token
+    response.
   - `PrfOption { credential_id, encrypted_private_key, encrypted_user_key }`
     (serde rename + alias for both casings), parsed from the login response
-    and from sync `UserDecryption.WebAuthnPrfOptions`. `SyncRes` gains it.
-  - `ConnectTokenRes` gains the KDF fields if they are not parsed yet.
+    and from sync `UserDecryption.WebAuthnPrfOptions`. `SyncRes` gains it;
+    `rbw::actions::sync`/`sync_once` return it (the tuple grows or becomes
+    a struct), and the agent's `sync` sets `db.prf_options` before
+    `save_db`.
   - A missing `Key` in the passkey login response gives a clear "accounts
     without a master password are not supported" error.
 - `db.rs`: `Db.prf_options: Vec<PrfOption>` (`serde(default, skip_serializing_if = "Vec::is_empty")`), replaced on every sync, seeded
@@ -167,17 +175,27 @@ settings in `src/bin/rbw/commands.rs`. Present in every build; with the
 ### Agent (`src/bin/rbw-agent/`)
 
 - `webauthn.rs`:
-  - A second request builder, `prepare_discoverable(ui_url, options, allow: &[credential ids], challenge override)`: same origin/rpId/AppID
-    checks as release A's `prepare` (rpId must equal the `ui_url` host),
+  - Two request builders sharing one core: `prepare_login(ui_url, options)` from the server options (empty allow list, server challenge,
+    rpId and timeout, same rpId/origin checks as release A's `prepare`: rpId
+    must equal the `ui_url` host), and `prepare_unlock(ui_url, allow: &[credential ids])` with no server options (rpId = `ui_url` host,
+    60 s timeout as release A's default, 32 random bytes of challenge; the
+    web client uses zeros, nothing verifies it, random is no worse). Both:
     UV `Required`, `prf.eval.first = SHA-256("passwordless-login")`, no
-    `hmac_get_secret`. Empty `allow` = discoverable (login); non-empty =
-    unlock. For unlock the challenge is 32 random bytes (the web client uses
-    zeros; nothing verifies it, random is no worse).
+    `hmac_get_secret`.
+  - Response checks: release A's `assertion_token` rejects any credential
+    not in the allow list. Login (empty allow list) instead requires the key
+    to return the credential id and a non-empty `user.id`, and skips the
+    membership check; unlock keeps the check.
   - `authenticate` is generalised rather than copied: it takes the prepared
     request, an `Option<&mut Sock>` (no progress lines without a client:
     SSH agent and agent-initiated unlocks) and the configured email for
-    `SelectResultNotice` (pick the entry whose `name` is the email; none
-    matches → `KeyFailure::Other("no passkey for <email> on this key")`).
+    `SelectResultNotice` (pick the entry whose `name` equals the email,
+    case-insensitively; none matches → `KeyFailure::Other("no passkey for <email> on this key")`). The crate builds that list with `filter_map`
+    over results that may lack a user (`ctap2/mod.rs:688`), so if the entry
+    count differs from the result count rbw answers `None` (cancel) rather
+    than risk an index into the wrong credential.
+  - With no client (SSH agent) there is no "touch your key" line, so the
+    PIN pinentry description says to touch the key after entering the PIN.
     It returns the `SignResult` pieces the caller needs: the assertion for
     the server and the PRF output, kept apart. Release A's 2FA call keeps
     its behaviour (first credential, no PRF).
@@ -187,11 +205,16 @@ settings in `src/bin/rbw/commands.rs`. Present in every build; with the
   - Plug-in dialog, PIN prompt, `CLIENT_GONE` handling and timeouts: release
     A's, unchanged.
 - `actions.rs`:
-  - **Login.** When `fido2_unlock` is on and the db needs login: fetch
+  - **Login.** When `fido2_unlock` is on and the agent's login branch runs
+    (db needs login, or an explicit login after `refresh_token_rejected`,
+    actions.rs:88): fetch
     assertion options, `authenticate` (discoverable), `login_webauthn`.
     Then check the account: the access token's `email` claim (rbw already
     decodes JWT claims, `src/api.rs`) must equal the configured email,
-    case-insensitively; otherwise drop the tokens and fall back. On success
+    case-insensitively; a missing `email` claim or an undecodable token
+    counts as a mismatch (the claim reader, today `sub`-only in
+    `access_token_user_id`, is generalised). Otherwise drop the tokens and
+    fall back. On success
     store tokens, `Key`, KDF and the PRF option (a `login_success` variant
     without the password), sync, then unlock from the PRF output with the
     matching option; if that fails, fall back to the master password unlock
@@ -211,6 +234,11 @@ settings in `src/bin/rbw/commands.rs`. Present in every build; with the
     password prompt, with a one-line progress hint that no
     encryption-enabled passkey is registered.
   - **Re-prompt** (`decrypt_cipher` → `prompt_master_password`) is unchanged.
+  - **Known fallback.** Some keys may not return hmac-secret on
+    GetNextAssertion, so when several credentials match (several accounts
+    at login, several PRF passkeys on one key at unlock) the picked result
+    may carry no PRF output. rbw does not re-assert; it falls back to the
+    master password, and the ADR and README say so.
 
 ### Tests
 
@@ -221,16 +249,20 @@ settings in `src/bin/rbw/commands.rs`. Present in every build; with the
 - `actions.rs` (lib): `prf_unlock` round trip with a fixture built in the
   test (generate an RSA key, wrap it with a PRF-derived key, wrap a user
   key with RSA-OAEP-SHA1, then unlock); all-zero and short PRF rejected;
-  wrong option fails with a decrypt error, not a panic.
+  wrong option fails with a decrypt error, not a panic; a right user key
+  with a `protected_private_key` from another key fails (the MAC check);
+  sync replaces stale `prf_options`.
 - `webauthn.rs`: `prepare_discoverable` sets UV required, the PRF eval
   input `SHA-256("passwordless-login")`, no `hmac_get_secret`, empty vs
   given allow list, and keeps release A's rpId/origin checks; the login
   serialisation uses `clientDataJSON` and includes `userHandle`; release A's
   2FA serialisation test still passes unchanged; select-by-email picks the
-  right index and errors when none matches.
+  right index (case-insensitively), errors when none matches, and answers
+  `None` when the entity and result counts differ.
 - Agent: the fall-back decisions as pure functions (login: which failures
-  fall back; unlock: everything but client gone), unit-tested; the email
-  check against JWT claims.
+  fall back; unlock: everything but client gone; setting off: today's
+  path), unit-tested; the email check against JWT claims, including a
+  missing claim and an undecodable token.
 - Both feature sets keep passing (`mise run lint && mise run test && mise run doc`; `deny` if dependencies change).
 
 Manual check (owner, with release A's): on Bitwarden cloud US with a YubiKey
@@ -244,11 +276,14 @@ the master password; `fido2_unlock` off behaves like release A.
 ### Docs and records
 
 - README: a "Unlock with a security key" section: the setting, the
-  passkey-with-encryption requirement, USB/NFC only, fallbacks, re-prompt.
+  passkey-with-encryption requirement, USB/NFC only, fallbacks (including
+  the multi-credential one), re-prompt; `fido2_unlock` in the Configuration
+  list; a line in "This fork".
 - ADR 0009 "Passkey login and PRF unlock": facts above with sources,
   approaches, the email check, `clientDataJSON` casing, PRF options from
   sync, what was not taken from #395.
-- `docs/backports.md`: doy#395 row becomes "reference" with what was used
+- `docs/backports.md`: the existing `doy#324 | doy PR #395` row becomes
+  "reference" with what was used
   (flow shape) and not (crate, needs_login relaxation, Touch ID,
   multi-account).
 - `CHANGELOG.md` Unreleased (shared with release A; both ship as 1.20.0).
