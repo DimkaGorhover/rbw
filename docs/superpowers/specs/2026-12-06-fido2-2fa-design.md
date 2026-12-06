@@ -22,7 +22,9 @@ passkey PRF. It reuses the FIDO stack chosen here.
   with a YubiKey. Linux is expected to work when libudev is present, but is
   untested ([ADR 0005](../../adr/0005-source-only-distribution.md)).
 - Accounts that also have a supported method (TOTP, email, Yubico OTP) can
-  still log in without the key, as today.
+  still log in without the key: within about 3 s of no key answering, a
+  "Plug in your security key" dialog appears, and Cancel goes on to that
+  method (see Plug-in dialog).
 - The agent tells the user to touch the key; the PIN prompt goes through the
   existing pinentry path (`getpin` in `src/bin/rbw-agent/actions.rs`, which
   ends the prompt when the client goes away).
@@ -55,8 +57,9 @@ passkey PRF. It reuses the FIDO stack chosen here.
 - Server facts (bitwarden/server, read 2026-12-06):
   `ServiceCollectionExtensions.cs` sets the Fido2 `ServerDomain` to the host
   of the vault URI, so the rpId on cloud is `vault.bitwarden.com`, the
-  `ui_url` host. `WebAuthnTokenProvider` sends `userVerification: discouraged` and an `appid` extension of `{vault}/app-id.json` (same
-  origin). The challenge comes in the identity error response as
+  `ui_url` host. `WebAuthnTokenProvider` sends
+  `userVerification: discouraged` and an `appid` extension of
+  `{vault}/app-id.json` (same origin). The challenge comes in the identity error response as
   `TwoFactorProviders2["7"]`.
 - The agent protocol version is derived from the crate version
   (`src/protocol.rs`), so a new `Response` variant needs no extra
@@ -115,6 +118,11 @@ Within approach 1, how the agent tells the user to touch the key:
   in `Debug`): it carries the challenge and credential IDs.
 - `error.rs`: `Error::TwoFactorRequired` gains
   `webauthn: Option<serde_json::Value>`, the non-null value under key `"7"`.
+  `Error` derives `Debug`, so the same rule applies: the field is wrapped so
+  its `Debug` prints a placeholder, never the challenge.
+- `pinentry.rs`: a `confirm(pinentry, title, desc, ok, cancel, environment)` that runs a pinentry `CONFIRM` (with `SETOK`/`SETCANCEL`)
+  and returns OK or Cancel. New code (no source to port); deade1e's
+  per-use SSH confirmation (pending in backports.md) can reuse it later.
 - `protocol.rs`: `Response::Progress { message: String }`, with its arm in
   `Response::kind()`.
 
@@ -133,13 +141,28 @@ Within approach 1, how the agent tells the user to touch the key:
     60 s). The timeout covers the PIN prompt and the touch together, as in
     the source. Client data JSON is built once, hashed, and the same bytes
     are sent back.
-  - `authenticate(sock, environment, challenge)`: runs the sign on
+  - `authenticate(sock, environment, ui_url, challenge)`: `ui_url` comes from
+    `rbw::config::Config::load()?.ui_url()` (the source took an `account`;
+    this tree has none). Runs the sign on
     `AuthenticatorService`, forwards status updates; a Drop guard cancels
-    the device operation on any exit (error, timeout, client gone). The
+    the device operation on any exit (error, timeout, client gone, Cancel). The
     client hangup in this tree only sets `CLIENT_GONE`
     (`src/bin/rbw-agent/agent.rs`), so the touch-wait `select!` also waits
     on `CLIENT_GONE`, as the agent's `getpin` does, and returns an error;
     the guard then cancels the device.
+  - **Plug-in dialog** (owner's decision). If no status update arrives
+    within 3 s of starting the sign (a plugged-in key reports presence or
+    PIN well under that), the agent shows a pinentry `confirm` dialog:
+    "Plug in your security key", OK / Cancel. OK: the agent waits another
+    3 s for the key and shows the dialog again if it still has not
+    answered. Cancel: the device step ends with a `KeyCancelled` outcome,
+    which falls through (below). The sign keeps running while the dialog is
+    open, so a key plugged in at any time is used; the dialog is closed as
+    soon as the key answers. Once the key has answered, the request timeout
+    (server value clamped to 1-120 s, covering PIN and touch) applies; if it
+    expires before the dialog loop ends, the sign is restarted with the same
+    challenge, and a server rejection of a stale challenge is the fatal case
+    below.
   - Status handling: presence/select-device → `Progress` "touch the key";
     PIN required / invalid PIN (with attempts left) → PIN through the
     agent's own `getpin` wrapper (so it ends when the client disconnects);
@@ -156,20 +179,30 @@ Within approach 1, how the agent tells the user to touch the key:
   also rank it above OTP methods). The WebAuthn branch calls
   `webauthn::authenticate`, then `rbw::actions::login` with the token and
   provider 7.
-  - **Fall-through.** If the device step fails before a token exists (no
-    key found, timeout, PIN cancelled, key error), the agent says so in a
-    `Progress` line and moves on to the next supported provider in the
-    list, as if WebAuthn were not offered. Only when no other supported
-    provider is left is the device error returned. Client gone ends the
-    login, no fall-through.
+  - **Client gone first.** After any device-step error the agent checks
+    `CLIENT_GONE` (`*gone.borrow()`) before anything else; if set, it
+    returns at once: no `Progress` line, no fall-through (so Ctrl+C at the
+    PIN prompt never sends an Email 2FA mail). This is needed because the
+    `getpin` wrapper returns `PinentryCancelled` for both a user cancel and
+    a hangup.
+  - **Fall-through.** Otherwise, if the WebAuthn step fails before a token
+    is sent (Cancel in the plug-in dialog, PIN cancelled, timeout, key
+    error, and also the pre-device failures: provider 7 listed with no
+    challenge, or a `prepare` rejection such as an rpId mismatch), the
+    agent sends a `Progress` line with the full error text (so the
+    `rbw config set ui_url` hint is not lost) and moves on to the next
+    supported provider in the list. With none left, the error is returned
+    (Cancel with none left: "no security key").
+  - The next-step decision is a small pure function over (error kind,
+    client gone, remaining providers), unit-tested.
   - A token the server rejects is fatal, with a message to run
     `rbw login` again (the challenge is single-use).
   - Without the feature: when no supported method matched and the list
     contains WebAuthn, the error says rbw was built without the `fido2`
     feature instead of the generic unsupported message. The check is a
     small function so a unit test covers it in the feature-off build.
-  - The PIN zeroization limit (`authenticator::Pin`
-    holds a plain `String`) is noted in a `shortcut:` comment.
+  - The PIN zeroization limit (`authenticator::Pin` holds a plain
+    `String`) is noted in a `shortcut:` comment.
 - `main.rs`: `mod webauthn` behind the feature.
 
 ### CLI (`src/bin/rbw/sock.rs`)
@@ -186,8 +219,13 @@ assertion serialization and credential checks (`webauthn.rs`), and
 `Sock::recv` skipping progress lines. Add a `prepare` case for the cloud
 shape: `ui_url` `https://vault.bitwarden.com`, rpId `vault.bitwarden.com`,
 AppID `https://vault.bitwarden.com/app-id.json`; a case where the rpId
-mismatch error names both hosts; and a feature-off test of the "built
-without `fido2`" message.
+mismatch error names both hosts; a feature-off test of the "built
+without `fido2`" message; and the next-step function: next provider
+chosen, none left returns the device error, client gone gives no
+fall-through, Cancel with none left gives "no security key". The plug-in
+dialog loop is driven by a fake status source in a test (no key for 3 s →
+confirm called; OK → wait again; Cancel → `KeyCancelled`; key answers →
+no dialog).
 
 The feature-off build is checked: the `lint` and `test` mise tasks gain a
 second run with `--no-default-features --features clipboard`, since
@@ -195,8 +233,10 @@ second run with `--no-default-features --features clipboard`, since
 
 Manual check before release: `rbw login` on Bitwarden cloud US with a
 YubiKey, with and without a FIDO2 PIN set; Ctrl+C while waiting for touch
-ends the wait and the key stops blinking; with the key unplugged and TOTP
-also enabled, login falls through to the TOTP prompt.
+ends the wait and the key stops blinking; with the key unplugged, the
+plug-in dialog appears within about 3 s, OK then plugging in the key
+logs in, and Cancel with TOTP also enabled goes to the TOTP prompt; Ctrl+C
+at the PIN prompt with Email 2FA enabled sends no mail.
 
 ### Docs and records
 
@@ -204,7 +244,16 @@ also enabled, login falls through to the TOTP prompt.
   Linux, musl build line); Duo still unsupported. Rewrite the paragraph that
   tells users to add a supported method: it now applies to Duo-only
   accounts, and say that with WebAuthn plus another method, rbw tries the
-  key first and falls back.
+  key first, shows the plug-in dialog when no key answers, and Cancel
+  falls back.
+- README installation (`cargo` section): on Linux a default build needs
+  libudev and pkg-config (`libudev-dev`, `pkg-config`); musl builds use
+  `--no-default-features --features clipboard`. The same applies to
+  `tests/vw/e2e.sh`'s `cargo build`. `[package.metadata.deb]` `depends`
+  gains `libudev1`.
+- ADR 0006 "Skipped" table: a row for `authenticator` 0.5 and the old
+  versions it holds (serde_cbor, aes 0.8, cbc 0.1, hkdf 0.12, base64 0.21,
+  core-foundation 0.9, whatever `cargo deny` lists).
 - ADR 0008 "FIDO2 2FA via `authenticator`": the source, the crate choice,
   the rpId rule, the fall-through, and that release B builds on it. It
   records that pschmitt `fd8248fc` was the port base by decision, although
@@ -219,10 +268,12 @@ also enabled, login falls through to the TOTP prompt.
   `flake.nix`, `justfile`, `kill_on_drop` in pinentry (this fork ends
   pinentry with SIGTERM), `config_pinentry_timeout` (this fork's `getpin`
   has a fixed timeout and no socket argument), and the unrelated clippy
-  hunks in `src/actions.rs`, `daemon.rs`, `commands.rs`, `dirs.rs`.
+  hunks in `src/actions.rs`, `daemon.rs`, `commands.rs`, `dirs.rs`, the
+  `account` parameter and the `async`/`pub` `config_pinentry` change.
 - `LONG_VERSION` already credits Philipp Schmitt; add Frederik Schwan
   (author of doy#383).
-- `CHANGELOG.md` Unreleased entry (released as 1.20.0).
+- `CHANGELOG.md` Unreleased entry (released as 1.20.0), opening with
+  "After upgrading, run `rbw stop-agent`" like 1.19.0 and 1.19.1.
 
 ## Left to the builder
 
