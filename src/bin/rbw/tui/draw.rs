@@ -158,17 +158,25 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ");
         f.render_widget(Paragraph::new(s), status);
     }
-    match &app.popup {
+    // the topmost popup's rows take the clicks
+    let rows = match &app.popup {
         Some(Popup::Chooser { selected, .. }) => {
-            draw_chooser(f, f.area(), *selected);
+            Some(draw_chooser(f, f.area(), *selected))
         }
         Some(Popup::Form { form, generator }) => {
-            draw_form(f, f.area(), form);
-            if let Some(g) = generator {
-                draw_generator(f, f.area(), g);
-            }
+            let rows = draw_form(f, f.area(), form);
+            Some(
+                generator
+                    .as_ref()
+                    .map_or(rows, |g| draw_generator(f, f.area(), g)),
+            )
         }
-        None => {}
+        None => None,
+    };
+    if let Some((area, rows)) = rows {
+        let mut h = app.hits.borrow_mut();
+        h.popup_area = area;
+        h.popup = rows;
     }
     if app.help {
         draw_help(f, f.area(), app.clipboard);
@@ -331,21 +339,7 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
         ]));
     }
     let top = details_top(app, &lines, cursor, area);
-    {
-        let (top, height) = (usize::from(top), usize::from(inner.height));
-        let mut h = app.hits.borrow_mut();
-        for (i, (first, last)) in spans.into_iter().enumerate() {
-            let start = line_rows(&lines[..first], inner.width).max(top);
-            let end =
-                line_rows(&lines[..last], inner.width).min(top + height);
-            if end > start {
-                // both are within `inner.height` of `top`, so fit a u16
-                let at = u16::try_from(start - top).unwrap_or(u16::MAX);
-                let n = u16::try_from(end - start).unwrap_or(u16::MAX);
-                h.fields.push((inner.y + at, n, i));
-            }
-        }
-    }
+    app.hits.borrow_mut().fields = row_hits(&lines, &spans, top, inner);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -353,6 +347,29 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
             .block(block),
         area,
     );
+}
+
+// (first screen row, rows on screen, index into `spans`) of each span of
+// `lines` (first line, past-the-end line) shown in `inner` scrolled by `top`
+fn row_hits(
+    lines: &[Line],
+    spans: &[(usize, usize)],
+    top: u16,
+    inner: Rect,
+) -> Vec<(u16, u16, usize)> {
+    let (top, height) = (usize::from(top), usize::from(inner.height));
+    let mut hits = Vec::new();
+    for (i, &(first, last)) in spans.iter().enumerate() {
+        let start = line_rows(&lines[..first], inner.width).max(top);
+        let end = line_rows(&lines[..last], inner.width).min(top + height);
+        if end > start {
+            // both are within `inner.height` of `top`, so fit a u16
+            let at = u16::try_from(start - top).unwrap_or(u16::MAX);
+            let n = u16::try_from(end - start).unwrap_or(u16::MAX);
+            hits.push((inner.y + at, n, i));
+        }
+    }
+    hits
 }
 
 // the rows `lines` take once wrapped to `width`
@@ -436,7 +453,14 @@ fn footer(f: &mut ratatui::Frame, area: Rect, keys: &str) {
     f.render_widget(Paragraph::new(keys).style(Style::new().fg(DIM)), area);
 }
 
-fn draw_chooser(f: &mut ratatui::Frame, area: Rect, selected: usize) {
+// each draw_* popup returns its body and the screen rows of its choices
+type PopupRows = (Rect, Vec<(u16, u16, usize)>);
+
+fn draw_chooser(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    selected: usize,
+) -> PopupRows {
     let [body, keys] = popup(f, area, (36, 6), 1, "New item");
     let items = ["🔐 Login", "📄 Secure note"].map(ListItem::new);
     let mut state = ListState::default().with_selected(Some(selected));
@@ -449,6 +473,11 @@ fn draw_chooser(f: &mut ratatui::Frame, area: Rect, selected: usize) {
         &mut state,
     );
     footer(f, keys, "↑↓ move  Enter select  Esc close");
+    let rows = (0..2u16)
+        .filter(|&i| i < body.height)
+        .map(|i| (body.y + i, 1, usize::from(i)))
+        .collect();
+    (body, rows)
 }
 
 // the first row to show so that the end of line `focus` is visible
@@ -460,7 +489,11 @@ fn scroll_to(lines: &[Line], focus: usize, body: Rect) -> u16 {
         .unwrap_or(u16::MAX)
 }
 
-fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
+fn draw_form(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    form: &super::form::Form,
+) -> PopupRows {
     let title = match form.kind() {
         crate::draft::DraftKind::Login => "New login",
         crate::draft::DraftKind::SecureNote => "New secure note",
@@ -469,6 +502,7 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
     let form_lines = form.lines();
     let mut lines = Vec::new();
     let mut focus = 0;
+    let mut spans = Vec::new();
     let rule = Line::styled(
         "─".repeat(usize::from(body.width)),
         Style::new().fg(DIM),
@@ -497,6 +531,7 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
         ]);
         // a note's further lines start under its first
         let indent = " ".repeat(head.width() - head.spans[2].width());
+        let first = lines.len();
         lines.push(head);
         for rest in value {
             lines.push(Line::from(vec![
@@ -504,11 +539,13 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
                 Span::styled(rest, style),
             ]));
         }
+        spans.push((first, lines.len()));
         if line.focused {
             focus = lines.len() - 1;
         }
     }
     let top = scroll_to(&lines, focus, body);
+    let rows = row_hits(&lines, &spans, top, body);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -518,15 +555,16 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
     footer(
         f,
         keys,
-        "Tab/S-Tab move  ←→ change  ⏎ add/newline  Spc toggle\n^D del  ^G gen  ^R reveal  ^S save  Esc close",
+        "Tab ↑↓ move  ←→ change  ⏎ add/newline  Spc toggle\n^D del  ^G gen  ^R reveal  ^S save  Esc close",
     );
+    (body, rows)
 }
 
 fn draw_generator(
     f: &mut ratatui::Frame,
     area: Rect,
     g: &super::generator::Generator,
-) {
+) -> PopupRows {
     let [body, keys] = popup(f, area, (48, 14), 2, "Generate password");
     let rows = g.rows();
     let mut lines: Vec<Line> = rows
@@ -559,6 +597,8 @@ fn draw_generator(
         Span::raw(stars),
     ]));
     let top = scroll_to(&lines, focus, body);
+    let spans: Vec<_> = (0..rows.len()).map(|i| (i, i + 1)).collect();
+    let hits = row_hits(&lines, &spans, top, body);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -570,6 +610,7 @@ fn draw_generator(
         keys,
         "↑↓ move  ←→ change  Spc toggle  PgUp/PgDn ±10\n^G again  ^R reveal  Enter use  Esc back",
     );
+    (body, hits)
 }
 
 fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
@@ -872,7 +913,8 @@ mod tests {
         assert!(shown.contains("Password: *******"));
         assert!(!shown.contains("Password: ********"));
         assert!(!shown.contains("hunter2"));
-        for hint in ["Tab/S-Tab", "←→ change", "⏎ add/newline", "Spc toggle"]
+        for hint in
+            ["Tab ↑↓ move", "←→ change", "⏎ add/newline", "Spc toggle"]
         {
             assert!(shown.contains(hint), "{hint}");
         }

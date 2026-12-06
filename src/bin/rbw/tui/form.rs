@@ -298,10 +298,39 @@ impl Form {
                 self.focus = cycle(self.focus, rows.len(), false);
                 false
             }
+            KeyCode::Up => {
+                self.focus = self.focus.saturating_sub(1);
+                false
+            }
+            KeyCode::Down => {
+                self.focus = (self.focus + 1).min(rows.len() - 1);
+                false
+            }
             _ => self.edit(row, key),
         };
         self.dirty |= edited;
         FormAction::None
+    }
+
+    /// A click on line `i` of `lines()` focuses it. Returns the key that
+    /// then acts: Enter on an "add" row, Right on the focused choice.
+    pub fn click(&mut self, i: usize) -> Option<KeyCode> {
+        let row = *self.rows().get(i)?;
+        let again = i == self.focus;
+        self.focus = i;
+        self.pending_discard = false;
+        match row {
+            Row::AddUri | Row::AddField => Some(KeyCode::Enter),
+            Row::Folder | Row::Match(_) | Row::FieldType(_) if again => {
+                Some(KeyCode::Right)
+            }
+            Row::FieldValue(f)
+                if again && self.fields[f].ty == FieldType::Boolean =>
+            {
+                Some(KeyCode::Right)
+            }
+            _ => None,
+        }
     }
 
     pub fn draft(&self) -> Draft {

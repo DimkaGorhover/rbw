@@ -84,6 +84,10 @@ pub struct Hits {
     /// (first screen row, rows on screen, index into `App::details`),
     /// clipped to `details`; fields off screen are absent
     pub fields: Vec<(u16, u16, usize)>,
+    /// the open popup's body, and its rows as `fields`, indexed by choice,
+    /// form line or generator row
+    pub popup_area: Rect,
+    pub popup: Vec<(u16, u16, usize)>,
 }
 
 const FOCUS_ORDER: [Focus; 4] =
@@ -414,6 +418,9 @@ impl App {
         if reloaded {
             return Ok(Outcome::Continue);
         }
+        if self.popup.is_some() {
+            return self.popup_mouse(event.kind, pos, b);
+        }
         // acts on what the first click selected: the pane may have moved
         if left
             && last.is_some_and(|(at, cx, cy)| {
@@ -639,6 +646,58 @@ impl App {
             (_, None) => {}
         }
         Ok(Outcome::Continue)
+    }
+
+    // the popup takes every mouse event: none reaches the panes behind it.
+    // A click focuses a row; on the focused row it acts like the key that
+    // changes it; an "add" row adds at once; the wheel moves the focus.
+    fn popup_mouse(
+        &mut self,
+        kind: MouseEventKind,
+        pos: Position,
+        b: &dyn Backend,
+    ) -> anyhow::Result<Outcome> {
+        let code = match kind {
+            MouseEventKind::ScrollUp => Some(KeyCode::Up),
+            MouseEventKind::ScrollDown => Some(KeyCode::Down),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let hits = self.hits.borrow();
+                let row = hits
+                    .popup
+                    .iter()
+                    .find(|&&(first, n, _)| {
+                        hits.popup_area.contains(pos)
+                            && (first..first.saturating_add(n))
+                                .contains(&pos.y)
+                    })
+                    .map(|&(_, _, i)| i);
+                drop(hits);
+                match (row, &mut self.popup) {
+                    (Some(i), Some(Popup::Chooser { selected, .. })) => {
+                        if *selected == i {
+                            Some(KeyCode::Enter)
+                        } else {
+                            *selected = i;
+                            None
+                        }
+                    }
+                    (
+                        Some(i),
+                        Some(Popup::Form {
+                            generator: Some(g), ..
+                        }),
+                    ) => g.click(i),
+                    (Some(i), Some(Popup::Form { form, .. })) => {
+                        form.click(i)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        code.map_or(Ok(Outcome::Continue), |code| {
+            self.popup_key(KeyEvent::new(code, KeyModifiers::NONE), b)
+        })
     }
 
     fn form_key(
@@ -2758,5 +2817,105 @@ mod tests {
         press(&mut app, &b, &[key(KeyCode::Right)]);
         app.reload(&b).unwrap();
         assert_eq!(form(&app).draft().folder_id.as_deref(), Some("home-id"));
+    }
+
+    // the screen cell of popup row `i`, from the last frame
+    fn popup_cell(app: &App, i: usize) -> (u16, u16) {
+        let h = app.hits.borrow();
+        let &(y, _, _) = h
+            .popup
+            .iter()
+            .find(|r| r.2 == i)
+            .unwrap_or_else(|| panic!("row {i} not on screen"));
+        (h.popup_area.x + 2, y)
+    }
+
+    fn form_row(app: &App, label: &str) -> usize {
+        form(app)
+            .lines()
+            .iter()
+            .position(|l| l.label == label)
+            .unwrap_or_else(|| panic!("{label}"))
+    }
+
+    fn click_row(app: &mut App, b: &FakeBackend, i: usize) {
+        frame(app, 100, 40);
+        let (x, y) = popup_cell(app, i);
+        click(app, b, x, y);
+    }
+
+    #[test]
+    fn test_mouse_chooser() {
+        let mut app = app_with(vec![login("a", "a"), login("b", "b")]);
+        let b = fake();
+        press(&mut app, &b, &[ctrl('n')]);
+        // a click on the list behind the popup reaches nothing
+        frame(&app, 100, 40);
+        let list = app.hits.borrow().list;
+        click(&mut app, &b, list.x + 1, list.y + 1);
+        right(&mut app, &b, list.x + 1, list.y + 1);
+        assert_eq!(app.selected, 0);
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Chooser { selected: 0, .. })
+        ));
+        click_row(&mut app, &b, 1);
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Chooser { selected: 1, .. })
+        ));
+        // a click on the chosen row opens its form
+        click_row(&mut app, &b, 1);
+        assert_eq!(form(&app).kind(), crate::draft::DraftKind::SecureNote);
+        assert!(calls(&b).iter().all(|c| c != "reload"));
+    }
+
+    #[test]
+    fn test_mouse_form() {
+        let mut app = app_with(vec![]);
+        let b = fake();
+        open_form(&mut app, &b, false, "");
+        let pw = form_row(&app, "Password");
+        click_row(&mut app, &b, pw);
+        assert_eq!(form(&app).focused_line(), pw);
+        press(&mut app, &b, &chars("pw"));
+        assert_eq!(*form(&app).draft().password, "pw");
+        // "add URI" adds on the first click
+        let add = form_row(&app, "add URI");
+        click_row(&mut app, &b, add);
+        assert_eq!(form(&app).draft().uris.len(), 1);
+        // a choice changes on a click once focused
+        let folder = form_row(&app, "Folder");
+        click_row(&mut app, &b, folder);
+        let before = form(&app).draft().folder_id;
+        click_row(&mut app, &b, folder);
+        assert_ne!(form(&app).draft().folder_id, before);
+        // the wheel moves the focus and stops at the ends
+        frame(&app, 100, 40);
+        wheel(&mut app, &b, true, 0, 0);
+        assert_eq!(form(&app).focused_line(), folder - 1);
+        for _ in 0..50 {
+            wheel(&mut app, &b, false, 0, 0);
+        }
+        let last = form(&app).lines().len() - 1;
+        assert_eq!(form(&app).focused_line(), last);
+        assert!(app.popup.is_some());
+    }
+
+    #[test]
+    fn test_mouse_generator() {
+        let mut app = app_with(vec![]);
+        let b = fake();
+        open_generator(&mut app, &b, "");
+        let upper = generator(&app).unwrap().opts.upper;
+        // A-Z is the third row: focus, then toggle
+        click_row(&mut app, &b, 2);
+        assert_eq!(generator(&app).unwrap().opts.upper, upper);
+        click_row(&mut app, &b, 2);
+        assert_eq!(generator(&app).unwrap().opts.upper, !upper);
+        // the form under the generator takes no clicks
+        assert_eq!(form(&app).focused_line(), form_row(&app, "Password"));
+        wheel(&mut app, &b, true, 0, 0);
+        assert!(generator(&app).is_some());
     }
 }

@@ -134,6 +134,17 @@ impl Generator {
     }
 
     /// option rows only: the preview is drawn from `preview`
+    /// A click on row `i` focuses it; on the focused row it returns Space,
+    /// which toggles a switch or the mode.
+    pub fn click(&mut self, i: usize) -> Option<KeyCode> {
+        if i >= self.row_list().len() {
+            return None;
+        }
+        let again = i == self.focus;
+        self.focus = i;
+        again.then_some(KeyCode::Char(' '))
+    }
+
     pub fn rows(&self) -> Vec<(String, String, bool)> {
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
         self.row_list()
