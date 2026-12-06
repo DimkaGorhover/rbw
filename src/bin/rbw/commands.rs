@@ -1599,7 +1599,6 @@ pub fn add(
 
 // creates the item as drafted; never prompts (no unlock, no folder lookup
 // that could create folders) and does not sync
-#[allow(dead_code)] // release builds: only `Real::create` calls it, and App calls that from Task 7
 pub fn create(
     draft: &crate::draft::Draft,
 ) -> anyhow::Result<crate::draft::Created> {
@@ -1623,7 +1622,6 @@ pub fn create(
 }
 
 // (id, encrypted name) of every folder
-#[allow(dead_code)] // release builds: as `create`
 pub fn folders() -> anyhow::Result<Vec<(String, String)>> {
     let mut db = load_db()?;
     let (access_token, refresh_token) = logged_in_tokens(&db)?;

@@ -1,9 +1,7 @@
 mod app;
 mod draw;
 mod feed;
-#[allow(dead_code)] // used by Task 7
 mod form;
-#[allow(dead_code)] // used by Task 7
 mod generator;
 mod query;
 mod sidebar;

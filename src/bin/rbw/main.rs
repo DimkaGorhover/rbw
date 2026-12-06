@@ -5,8 +5,6 @@ use clap::{CommandFactory as _, Parser as _};
 
 mod actions;
 mod commands;
-#[allow(dead_code)]
-// release builds: the form that builds drafts comes in Task 7
 mod draft;
 mod sock;
 mod tui;

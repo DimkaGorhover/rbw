@@ -6,14 +6,14 @@ use rbw::protocol::{DecryptItem, MASTER_PASSWORD_REQUIRED};
 use zeroize::Zeroizing;
 
 use super::feed::{self, Field, FieldValue, Kind, ListEntry};
+use super::form::{Form, FormAction};
+use super::generator::{GenAction, Generator};
 use super::query;
 use super::sidebar::{self, View};
 
 /// Everything the TUI asks of the agent and the terminal. `prompt: false`
 /// never opens pinentry: what needs the master password fails with
 /// "master password required" (per item in `decrypt_many`).
-// release builds: App calls create, folders and the generator from Task 7
-#[allow(dead_code)]
 pub trait Backend {
     fn decrypt_many(
         &self,
@@ -112,6 +112,24 @@ pub fn counted(m: MouseEvent) -> bool {
     )
 }
 
+const CHOICES: [crate::draft::DraftKind; 2] = [
+    crate::draft::DraftKind::Login,
+    crate::draft::DraftKind::SecureNote,
+];
+
+/// what Ctrl+N opens over the panes
+pub enum Popup {
+    /// the type chooser; `folders` is snapshotted for the form
+    Chooser {
+        selected: usize,
+        folders: Vec<(Option<String>, String)>,
+    },
+    Form {
+        form: Box<Form>,
+        generator: Option<Generator>,
+    },
+}
+
 pub struct App {
     pub entries: Vec<ListEntry>,
     /// indices into `entries`: the current view, filtered by the query
@@ -139,6 +157,9 @@ pub struct App {
     pub hits: std::cell::RefCell<Hits>,
     /// the list's first visible row, kept across frames
     pub list_offset: std::cell::Cell<usize>,
+    pub popup: Option<Popup>,
+    /// a dirty form asked "quit and discard?"
+    quit_pending: bool,
     /// when `tick` last asked the agent whether it is locked
     lock_checked: std::time::Instant,
     /// a left click that hit a row, view or field: when, and its cell
@@ -236,6 +257,8 @@ impl App {
             clipboard: cfg!(feature = "clipboard"),
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
+            popup: None,
+            quit_pending: false,
             lock_checked: std::time::Instant::now(),
             last_click: None,
             db,
@@ -290,15 +313,18 @@ impl App {
             }
             return Ok(Outcome::Continue);
         }
+        if self.popup.is_some() {
+            return self.popup_key(key, b);
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => return Ok(self.quit()),
-            KeyCode::Char('l') if ctrl => {
-                self.drop_secrets();
-                match b.lock() {
-                    Ok(()) => return Ok(self.quit()),
-                    // stays open: the error says why the vault isn't locked
-                    Err(e) => self.fail(&e),
-                }
+            KeyCode::Char('l') if ctrl => return Ok(self.lock(b)),
+            KeyCode::Char('n') if ctrl => {
+                let folders = self.folder_choices(b);
+                self.popup = Some(Popup::Chooser {
+                    selected: 0,
+                    folders,
+                });
             }
             KeyCode::Char('p') if ctrl => {
                 let value = self.current().and_then(|e| {
@@ -487,19 +513,25 @@ impl App {
         }
     }
 
-    /// Drops shown secrets once the agent has locked, and keeps the live
-    /// TOTP code fresh; never suspends, unlocks or prompts.
+    /// Drops shown secrets and an open form once the agent has locked,
+    /// and keeps the live TOTP code fresh; never suspends, unlocks or
+    /// prompts.
     pub fn tick(&mut self, b: &dyn Backend) {
+        let form_open = matches!(self.popup, Some(Popup::Form { .. }));
         // `CheckLock` does not restart the agent's lock timer
-        if (self.revealed.is_some() || self.totp.is_some())
+        if (self.revealed.is_some() || self.totp.is_some() || form_open)
             && self.lock_checked.elapsed() >= LOCK_CHECK
         {
             self.lock_checked = std::time::Instant::now();
             if b.is_locked() {
                 self.drop_secrets();
                 self.totp_paused = true;
-                self.status =
-                    Some("vault locked: secrets hidden".to_string());
+                self.status = Some(if form_open {
+                    self.popup = None;
+                    "vault locked: new item discarded".to_string()
+                } else {
+                    "vault locked: secrets hidden".to_string()
+                });
             }
         }
         if self.totp_paused {
@@ -546,7 +578,230 @@ impl App {
 
     fn quit(&mut self) -> Outcome {
         self.drop_secrets();
+        self.popup = None;
         Outcome::Quit
+    }
+
+    // Ctrl+L: an open form goes first; stays open when locking fails,
+    // the error saying why the vault isn't locked
+    fn lock(&mut self, b: &dyn Backend) -> Outcome {
+        self.popup = None;
+        self.drop_secrets();
+        match b.lock() {
+            Ok(()) => self.quit(),
+            Err(e) => {
+                self.fail(&e);
+                Outcome::Continue
+            }
+        }
+    }
+
+    // every key while the chooser or the form is open
+    fn popup_key(
+        &mut self,
+        key: KeyEvent,
+        b: &dyn Backend,
+    ) -> anyhow::Result<Outcome> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let quit_pending = std::mem::take(&mut self.quit_pending);
+        match (key.code, &mut self.popup) {
+            (KeyCode::Char('c'), Some(Popup::Form { form, .. }))
+                if ctrl && form.is_dirty() && !quit_pending =>
+            {
+                // the form ignores Ctrl+C, but drops its "discard?"
+                form.handle_key(key);
+                self.quit_pending = true;
+                self.status =
+                    Some("quit and discard? Ctrl+C again".to_string());
+            }
+            (KeyCode::Char('c'), _) if ctrl => return Ok(self.quit()),
+            (KeyCode::Char('l'), _) if ctrl => return Ok(self.lock(b)),
+            (code, Some(Popup::Chooser { selected, folders })) => {
+                match code {
+                    KeyCode::Up => *selected = 0,
+                    KeyCode::Down => *selected = CHOICES.len() - 1,
+                    KeyCode::Esc => self.popup = None,
+                    KeyCode::Enter => {
+                        let form =
+                            Form::new(CHOICES[*selected], folders.clone());
+                        self.popup = Some(Popup::Form {
+                            form: Box::new(form),
+                            generator: None,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            (_, Some(Popup::Form { .. })) => self.form_key(key, b)?,
+            (_, None) => {}
+        }
+        Ok(Outcome::Continue)
+    }
+
+    fn form_key(
+        &mut self,
+        key: KeyEvent,
+        b: &dyn Backend,
+    ) -> anyhow::Result<()> {
+        let Some(Popup::Form { form, generator }) = &mut self.popup else {
+            return Ok(());
+        };
+        if let Some(g) = generator {
+            match g.handle_key(key) {
+                GenAction::None => {}
+                GenAction::Status(s) => self.status = Some(s),
+                GenAction::Accept => {
+                    form.set_password(g.preview.clone());
+                    if let Err(e) = b.save_generator(&g.opts) {
+                        self.status = Some(format!(
+                            "generator settings not saved: {e:#}"
+                        ));
+                    }
+                    *generator = None;
+                }
+                GenAction::Close => *generator = None,
+            }
+            return Ok(());
+        }
+        match form.handle_key(key) {
+            FormAction::None => {}
+            FormAction::Status(s) => self.status = Some(s),
+            FormAction::Close => self.popup = None,
+            FormAction::Save => self.save(b)?,
+            FormAction::OpenGenerator => {
+                let opts = match b.generator() {
+                    Ok(opts) => opts,
+                    Err(e) => {
+                        self.status = Some(format!(
+                            "generator settings not loaded: {e:#}"
+                        ));
+                        rbw::pwgen::Options::default()
+                    }
+                };
+                *generator = Some(Generator::new(opts));
+            }
+        }
+        Ok(())
+    }
+
+    /// Ctrl+S in the form: `create` runs exactly once, never through
+    /// `act` or `ask` (both re-run their closure).
+    fn save(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        let Some(Popup::Form { form, .. }) = &mut self.popup else {
+            return Ok(());
+        };
+        let draft = form.draft();
+        if draft.name.trim().is_empty() {
+            form.focus_name();
+            self.status = Some("name is required".to_string());
+            return Ok(());
+        }
+        if b.is_locked() {
+            if let Err(e) = suspended(b, &|| b.unlock())? {
+                self.popup = None;
+                self.status =
+                    Some(format!("vault locked: new item discarded: {e:#}"));
+                return Ok(());
+            }
+        }
+        // as the list shows it, so bidi controls compare equal
+        let name = feed::one_line(draft.name.trim());
+        let before: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.name == name)
+            .map(|e| e.id.clone())
+            .collect();
+        match b.create(&draft) {
+            Ok(created) => {
+                self.popup = None;
+                drop(draft);
+                self.created(b, created)?;
+            }
+            Err(e) if e.is::<crate::draft::MayExist>() => {
+                let found =
+                    b.sync().and_then(|()| self.reload(b)).map(|()| {
+                        self.entries.iter().any(|e| {
+                            e.name == name && !before.contains(&e.id)
+                        })
+                    });
+                self.status = Some(match found {
+                    Ok(true) => format!(
+                        "save failed, but {name} was created: Esc to \
+                         discard this form"
+                    ),
+                    Ok(false) => format!(
+                        "save failed; {name} was not created: Ctrl+S to retry"
+                    ),
+                    Err(_) => format!(
+                        "save failed and sync failed: cannot tell whether \
+                         {name} was created; retrying may duplicate it"
+                    ),
+                });
+            }
+            Err(e) => self.fail(&e),
+        }
+        Ok(())
+    }
+
+    // the item exists: a failing sync is only reported, never retried
+    fn created(
+        &mut self,
+        b: &dyn Backend,
+        created: crate::draft::Created,
+    ) -> anyhow::Result<()> {
+        let mut status = match b.sync().and_then(|()| self.reload(b)) {
+            Ok(()) => {
+                self.query.clear();
+                self.view = View::All;
+                self.filter();
+                self.selected = created
+                    .id
+                    .and_then(|id| {
+                        self.visible
+                            .iter()
+                            .position(|&i| self.entries[i].id == id)
+                    })
+                    .unwrap_or(0);
+                self.on_select(b)?;
+                "created".to_string()
+            }
+            Err(e) => format!("created; sync failed: {e:#}"),
+        };
+        if let Some(w) = created.warning {
+            status = format!("{status}; {w}");
+        }
+        self.status = Some(status);
+        Ok(())
+    }
+
+    /// The folders the form offers: sorted by name, "No folder" last.
+    /// Offline, the folders of the listed entries.
+    fn folder_choices(
+        &mut self,
+        b: &dyn Backend,
+    ) -> Vec<(Option<String>, String)> {
+        let mut list: Vec<_> = if let Ok(folders) = b.folders() {
+            folders
+                .into_iter()
+                .map(|(id, name)| (Some(id), feed::one_line(&name)))
+                .collect()
+        } else {
+            self.status = Some("folders: offline list".to_string());
+            self.entries
+                .iter()
+                .filter_map(|e| {
+                    let name = e.folder.clone()?;
+                    let entry =
+                        self.db.entries.iter().find(|d| d.id == e.id)?;
+                    Some((Some(entry.folder_id.clone()?), name))
+                })
+                .collect()
+        };
+        list.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+        list.dedup();
+        list.push((None, "No folder".to_string()));
+        list
     }
 
     fn filter(&mut self) {
@@ -1085,6 +1340,8 @@ pub mod test_support {
             clipboard: true,
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
+            popup: None,
+            quit_pending: false,
             lock_checked: std::time::Instant::now(),
             last_click: None,
             usage: rbw::usage::Usage::default(),
@@ -1099,6 +1356,7 @@ pub mod test_support {
 mod tests {
     use super::test_support::{app_with, login, FakeBackend};
     use super::*;
+    use crate::draft::DraftKind;
 
     fn blank_draft() -> crate::draft::Draft {
         use zeroize::Zeroizing;
@@ -1997,5 +2255,465 @@ mod tests {
         for kind in [Up(Left), Drag(Left), Moved, Down(Middle)] {
             assert!(!counted(mouse(kind, 0, 0)), "{kind:?}");
         }
+    }
+
+    fn chars(s: &str) -> Vec<KeyEvent> {
+        s.chars().map(|c| key(KeyCode::Char(c))).collect()
+    }
+
+    // the folder list `Backend::folders` returns (Ruling 1)
+    fn fake() -> FakeBackend {
+        FakeBackend {
+            folders: vec![("f1-id".into(), "f1".into())],
+            ..FakeBackend::default()
+        }
+    }
+
+    fn form(app: &App) -> &Form {
+        match &app.popup {
+            Some(Popup::Form { form, .. }) => form,
+            _ => panic!("no form open"),
+        }
+    }
+
+    fn generator(app: &App) -> Option<&Generator> {
+        match &app.popup {
+            Some(Popup::Form { generator, .. }) => generator.as_ref(),
+            _ => None,
+        }
+    }
+
+    // Ctrl+N, Enter on Login (or on Secure note), then the name typed
+    fn open_form(app: &mut App, b: &FakeBackend, note: bool, name: &str) {
+        press(app, b, &[ctrl('n')]);
+        if note {
+            press(app, b, &[key(KeyCode::Down)]);
+        }
+        press(app, b, &[key(KeyCode::Enter)]);
+        press(app, b, &chars(name));
+    }
+
+    // a login form with the generator open on its password row
+    fn open_generator(app: &mut App, b: &FakeBackend, name: &str) {
+        open_form(app, b, false, name);
+        press(app, b, &[key(KeyCode::Tab), key(KeyCode::Tab), ctrl('g')]);
+        assert!(generator(app).is_some());
+    }
+
+    #[test]
+    fn test_ctrl_n_chooser() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = fake();
+        press(&mut app, &b, &[ctrl('n')]);
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Chooser { selected: 0, .. })
+        ));
+        // F1 is not active while a popup is open
+        press(&mut app, &b, &[key(KeyCode::F(1))]);
+        assert!(!app.help);
+        press(&mut app, &b, &[key(KeyCode::Down), key(KeyCode::Enter)]);
+        assert_eq!(form(&app).kind(), DraftKind::SecureNote);
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert!(app.popup.is_none());
+        press(&mut app, &b, &[ctrl('n'), key(KeyCode::Esc)]);
+        assert!(app.popup.is_none());
+
+        press(&mut app, &b, &[ctrl('n')]);
+        assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
+        assert!(app.popup.is_none());
+
+        let mut app = app_with(vec![login("a", "a")]);
+        press(&mut app, &b, &[ctrl('n')]);
+        assert_eq!(app.handle_key(ctrl('l'), &b).unwrap(), Outcome::Quit);
+        assert!(app.popup.is_none());
+        assert!(calls(&b).contains(&"lock".to_string()));
+    }
+
+    #[test]
+    fn test_save_calls_create_once() {
+        let entries = vec![login("a", "alpha")];
+        let mut app = app_with(entries.clone());
+        let b = FakeBackend {
+            entries,
+            created_id: Some("new".to_string()),
+            after_create: vec![login("new", "acme")],
+            ..fake()
+        };
+        app.query = "zzz".to_string();
+        app.view = View::Favorites;
+        app.refilter(&b).unwrap();
+        open_form(&mut app, &b, false, "acme");
+        // Name, Username, Password, TOTP, add URI, Folder
+        press(&mut app, &b, &[key(KeyCode::Tab); 5]);
+        press(&mut app, &b, &[key(KeyCode::Right), ctrl('s')]);
+        {
+            let drafts = b.drafts.borrow();
+            assert_eq!(drafts.len(), 1);
+            assert_eq!(drafts[0].name.as_str(), "acme");
+            assert_eq!(drafts[0].folder_id.as_deref(), Some("f1-id"));
+        }
+        assert_eq!(calls(&b), ["create", "sync", "reload"]);
+        assert!(app.popup.is_none());
+        assert_eq!(app.status.as_deref(), Some("created"));
+        assert_eq!(app.query, "");
+        assert_eq!(app.view, View::All);
+        assert_eq!(app.current().unwrap().id, "new");
+    }
+
+    #[test]
+    fn test_name_required() {
+        let mut app = app_with(vec![]);
+        let b = fake();
+        open_form(&mut app, &b, false, "  ");
+        press(&mut app, &b, &[key(KeyCode::Tab), ctrl('s')]);
+        assert_eq!(app.status.as_deref(), Some("name is required"));
+        assert_eq!(calls(&b), Vec::<String>::new());
+        assert_eq!(form(&app).focused_line(), 0);
+    }
+
+    #[test]
+    fn test_create_fails_keeps_form() {
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            create_fails: true,
+            ..fake()
+        };
+        open_form(&mut app, &b, true, "acme");
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["create"]);
+        assert_eq!(app.status.as_deref(), Some("server said no"));
+        assert_eq!(form(&app).draft().name.as_str(), "acme");
+    }
+
+    #[test]
+    fn test_created_with_warning_and_sync_fail() {
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            create_warning: Some("saving tokens failed: disk".to_string()),
+            ..fake()
+        };
+        open_form(&mut app, &b, true, "acme");
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["create", "sync", "reload"]);
+        assert!(app.popup.is_none());
+        let status = app.status.clone().unwrap();
+        assert!(status.starts_with("created"), "{status}");
+        assert!(status.contains("saving tokens failed: disk"), "{status}");
+
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            sync_fails: true,
+            ..fake()
+        };
+        open_form(&mut app, &b, true, "acme");
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["create", "sync"]);
+        assert_eq!(b.drafts.borrow().len(), 1);
+        assert!(app.popup.is_none());
+        let status = app.status.clone().unwrap();
+        assert!(status.starts_with("created; sync failed"), "{status}");
+    }
+
+    #[test]
+    fn test_ambiguous_create_outcomes() {
+        let run = |b: FakeBackend, name: &str| {
+            let mut app = app_with(b.entries.clone());
+            open_form(&mut app, &b, false, name);
+            press(&mut app, &b, &[ctrl('s')]);
+            let calls = calls(&b);
+            assert_eq!(calls.iter().filter(|c| *c == "create").count(), 1);
+            assert_eq!(calls[..2], ["create", "sync"]);
+            assert_eq!(form(&app).draft().name.as_str(), name);
+            app.status.unwrap()
+        };
+        let may_exist = || FakeBackend {
+            create_may_exist: true,
+            ..fake()
+        };
+        assert_eq!(
+            run(
+                FakeBackend {
+                    after_create: vec![login("new", "acme")],
+                    ..may_exist()
+                },
+                "acme"
+            ),
+            "save failed, but acme was created: Esc to discard this form"
+        );
+        assert_eq!(
+            run(may_exist(), "acme"),
+            "save failed; acme was not created: Ctrl+S to retry"
+        );
+        assert_eq!(
+            run(
+                FakeBackend {
+                    sync_fails: true,
+                    ..may_exist()
+                },
+                "acme"
+            ),
+            "save failed and sync failed: cannot tell whether acme was \
+             created; retrying may duplicate it"
+        );
+        // a same-name item that was there before is not the new one
+        assert_eq!(
+            run(
+                FakeBackend {
+                    entries: vec![login("old", "acme")],
+                    ..may_exist()
+                },
+                " acme "
+            ),
+            "save failed; acme was not created: Ctrl+S to retry"
+        );
+    }
+
+    #[test]
+    fn test_ctrl_s_while_locked() {
+        let mut app = app_with(vec![]);
+        let b = fake();
+        open_form(&mut app, &b, true, "acme");
+        b.locked.set(true);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(
+            calls(&b),
+            ["suspend", "unlock", "resume", "create", "sync", "reload"]
+        );
+
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..fake()
+        };
+        open_form(&mut app, &b, true, "acme");
+        b.locked.set(true);
+        press(&mut app, &b, &[ctrl('s')]);
+        app.lock_checked -= LOCK_CHECK;
+        app.tick(&b);
+        assert!(app.popup.is_none());
+        assert!(b.drafts.borrow().is_empty());
+        let status = app.status.clone().unwrap();
+        assert!(
+            status.starts_with("vault locked: new item discarded"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn test_ctrl_c_confirm() {
+        let b = fake();
+        let ask = Some("quit and discard? Ctrl+C again");
+
+        let mut app = app_with(vec![]);
+        open_form(&mut app, &b, false, "");
+        assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
+
+        let mut app = app_with(vec![]);
+        open_form(&mut app, &b, false, "x");
+        press(&mut app, &b, &[ctrl('c')]);
+        assert_eq!(app.status.as_deref(), ask);
+        assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
+        assert!(app.popup.is_none());
+
+        // another key cancels the question and acts as usual
+        let mut app = app_with(vec![]);
+        open_form(&mut app, &b, false, "x");
+        press(&mut app, &b, &[ctrl('c'), key(KeyCode::Char('y'))]);
+        assert_eq!(form(&app).draft().name.as_str(), "xy");
+        press(&mut app, &b, &[ctrl('c')]);
+        assert_eq!(app.status.as_deref(), ask);
+
+        // Ctrl+C cancels the form's own "discard?" question
+        let mut app = app_with(vec![]);
+        open_form(&mut app, &b, false, "x");
+        press(&mut app, &b, &[key(KeyCode::Esc), ctrl('c')]);
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert!(app.popup.is_some());
+        assert_eq!(app.status.as_deref(), Some("discard? Esc again"));
+
+        // the same with the generator open over a dirty form
+        let mut app = app_with(vec![]);
+        open_generator(&mut app, &b, "x");
+        press(&mut app, &b, &[ctrl('c'), key(KeyCode::Down)]);
+        press(&mut app, &b, &[ctrl('c')]);
+        assert_eq!(app.status.as_deref(), ask);
+        assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn test_lock_during_form_drops_it() {
+        let b = fake();
+        for with_generator in [false, true] {
+            let mut app = app_with(vec![]);
+            if with_generator {
+                open_generator(&mut app, &b, "x");
+            } else {
+                open_form(&mut app, &b, false, "x");
+            }
+            b.locked.set(true);
+            app.tick(&b);
+            assert!(app.popup.is_some(), "checked at most every LOCK_CHECK");
+            app.lock_checked -= LOCK_CHECK;
+            app.tick(&b);
+            assert!(app.popup.is_none());
+            assert_eq!(
+                app.status.as_deref(),
+                Some("vault locked: new item discarded")
+            );
+            b.locked.set(false);
+        }
+        // the chooser holds no input: not polled for
+        let mut app = app_with(vec![]);
+        press(&mut app, &b, &[ctrl('n')]);
+        b.locked.set(true);
+        app.lock_checked -= LOCK_CHECK;
+        app.tick(&b);
+        assert!(app.popup.is_some());
+    }
+
+    #[test]
+    fn test_ctrl_l_drops_form() {
+        for with_generator in [false, true] {
+            let b = fake();
+            let mut app = app_with(vec![]);
+            if with_generator {
+                open_generator(&mut app, &b, "x");
+            } else {
+                open_form(&mut app, &b, false, "x");
+            }
+            assert_eq!(app.handle_key(ctrl('l'), &b).unwrap(), Outcome::Quit);
+            assert!(app.popup.is_none());
+            assert!(calls(&b).contains(&"lock".to_string()));
+        }
+    }
+
+    #[test]
+    fn test_generator_flow() {
+        let saved = rbw::pwgen::Options {
+            length: 20,
+            ..rbw::pwgen::Options::default()
+        };
+        let b = FakeBackend {
+            generator: saved,
+            ..fake()
+        };
+        let mut app = app_with(vec![]);
+        open_generator(&mut app, &b, "");
+        let g = generator(&app).unwrap();
+        assert_eq!(g.opts.length, 20);
+        let preview = g.preview.clone();
+        assert_eq!(preview.len(), 20);
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert!(generator(&app).is_none());
+        assert_eq!(form(&app).draft().password, preview);
+        assert!(form(&app).is_dirty());
+        assert_eq!(*b.saved_generator.borrow(), Some(saved));
+
+        // Esc changes nothing and saves nothing
+        let b = fake();
+        let mut app = app_with(vec![]);
+        open_generator(&mut app, &b, "");
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert!(generator(&app).is_none());
+        assert!(form(&app).draft().password.is_empty());
+        assert!(!form(&app).is_dirty());
+        assert!(b.saved_generator.borrow().is_none());
+
+        // a failed load or save still fills the password
+        for b in [
+            FakeBackend {
+                generator_fails: true,
+                ..fake()
+            },
+            FakeBackend {
+                save_generator_fails: true,
+                ..fake()
+            },
+        ] {
+            let mut app = app_with(vec![]);
+            open_form(&mut app, &b, false, "");
+            press(&mut app, &b, &[key(KeyCode::Tab), key(KeyCode::Tab)]);
+            press(&mut app, &b, &[ctrl('g')]);
+            if b.generator_fails {
+                assert!(app.status.is_some());
+                assert_eq!(generator(&app).unwrap().opts.length, 16);
+            }
+            press(&mut app, &b, &[key(KeyCode::Enter)]);
+            assert!(!form(&app).draft().password.is_empty());
+            if b.save_generator_fails {
+                assert!(app
+                    .status
+                    .as_deref()
+                    .unwrap()
+                    .contains("save failed"));
+            }
+        }
+    }
+
+    #[test]
+    fn test_folder_choices() {
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            folders: vec![
+                ("z-id".into(), "zeta".into()),
+                ("e-id".into(), "evil\u{1b}[31m\nname".into()),
+                ("a-id".into(), "alpha".into()),
+            ],
+            ..FakeBackend::default()
+        };
+        let got = app.folder_choices(&b);
+        let names: Vec<_> = got.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(
+            names,
+            ["alpha", "evil\u{fffd}[31m name", "zeta", "No folder"]
+        );
+        assert_eq!(got[0].0.as_deref(), Some("a-id"));
+        assert_eq!(got[3].0, None);
+        assert!(app.status.is_none());
+
+        // offline: the folders of the listed entries
+        let entries = vec![
+            ListEntry {
+                folder: Some("work".to_string()),
+                ..login("a", "a")
+            },
+            ListEntry {
+                folder: Some("work".to_string()),
+                ..login("b", "b")
+            },
+            ListEntry {
+                folder: Some("home".to_string()),
+                ..login("c", "c")
+            },
+            login("d", "d"),
+        ];
+        let mut app = app_with(entries.clone());
+        let b = FakeBackend {
+            entries,
+            folders_fail: true,
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[ctrl('n')]);
+        assert_eq!(app.status.as_deref(), Some("folders: offline list"));
+        let Some(Popup::Chooser { folders, .. }) = &app.popup else {
+            panic!("no chooser");
+        };
+        assert_eq!(
+            *folders,
+            [
+                (Some("home-id".to_string()), "home".to_string()),
+                (Some("work-id".to_string()), "work".to_string()),
+                (None, "No folder".to_string()),
+            ]
+        );
+
+        // the form keeps its folder across a reload
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        press(&mut app, &b, &[key(KeyCode::Tab); 5]);
+        press(&mut app, &b, &[key(KeyCode::Right)]);
+        app.reload(&b).unwrap();
+        assert_eq!(form(&app).draft().folder_id.as_deref(), Some("home-id"));
     }
 }
