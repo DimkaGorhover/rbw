@@ -173,7 +173,7 @@ ______________________________________________________________________
 
 **Files:**
 
-- Modify: `src/bin/rbw/tui/app.rs` (`Backend` trait, `test_support::FakeBackend`), `src/bin/rbw/tui/mod.rs` (`Real`), `src/bin/rbw/tui/feed.rs` (make `one_line` and `folder_item` `pub(super)`)
+- Modify: `src/config.rs` (`load_from`, `save_to`, `save_password_generator[_at]`), `src/bin/rbw/tui/app.rs` (`Backend` trait, `test_support::FakeBackend`), `src/bin/rbw/tui/mod.rs` (`Real`), `src/bin/rbw/tui/feed.rs` (make `one_line` and `folder_item` `pub(super)`)
 
 **Interfaces:**
 
@@ -184,15 +184,15 @@ ______________________________________________________________________
   - `fn create(&self, draft: &crate::draft::Draft) -> anyhow::Result<crate::draft::Created>;`
   - `fn folders(&self) -> anyhow::Result<Vec<(String, String)>>;` — `(id, decrypted name)`; `Real` decrypts `commands::folders()` names with one `crate::actions::decrypt_many(.., false)` using `feed::folder_item`; any per-item error fails the call.
   - `fn generator(&self) -> anyhow::Result<rbw::pwgen::Options>;` — `Real`: `Config::load()?.password_generator.unwrap_or_default()`.
-    - `fn save_generator(&self, opts: &rbw::pwgen::Options) -> anyhow::Result<()>;` — `Real` calls a new `rbw::config::save_password_generator(opts: &Options) -> Result<()>` in `src/config.rs`: `let mut c = Config::load()?; c.password_generator = Some(*opts); c.save()` (never `Config::new` on a failed load). Test it in Task 5 as `test_save_generator_rereads_config`: under a temp `XDG_CONFIG_HOME` (and `RBW_PROFILE` unset; serialise env-var tests with a static `Mutex`), write a config with an email, call it, check email kept and key set; with no config file it errors and writes nothing.
+    - `fn save_generator(&self, opts: &rbw::pwgen::Options) -> anyhow::Result<()>;` — `Real` calls a new `rbw::config::save_password_generator(opts: &Options) -> Result<()>` in `src/config.rs`, which is `save_password_generator_at(&crate::dirs::config_file(), opts)`. Split the existing `Config::load`/`save` bodies into `fn load_from(file: &Path) -> Result<Config>` and `fn save_to(&self, file: &Path) -> Result<()>` (`load`/`save` call them with `config_file()`; behaviour unchanged). `pub fn save_password_generator_at(file: &Path, opts: &Options) -> Result<()>`: `let mut c = Config::load_from(file)?; c.password_generator = Some(*opts); c.save_to(file)` (never `Config::new` on a failed load). Test in `src/config.rs`'s test module, `test_save_generator_rereads_config`, with a `tempfile::tempdir()` path only (no env vars, never the real config dir): write `{"email":"a@b","base_url":"https://x"}`, call it, re-read: email and base_url kept, key set; on a missing file it returns `Err` and the file still does not exist.
 
 - Produces on `FakeBackend` (new fields, all `Default`): `drafts: RefCell<Vec<Draft>>`; `create_fails: bool` (plain `Err("server said no")`); `create_may_exist: bool` (`Err(MayExist(..))`); `create_warning: Option<String>`; `created_id: Option<String>`; and `test_support::db()` sets each entry's `folder_id` to `Some(format!("{folder}-id"))` when its `ListEntry.folder` is `Some(folder)` (so the fallback has ids); `after_create: Vec<ListEntry>` (appended to what `reload` returns once `drafts` is non-empty); `sync_fails: bool`; `folders: Vec<(String, String)>`; `folders_fail: bool`; `generator_fails: bool`; `saved_generator: RefCell<Option<Options>>`; `save_generator_fails: bool`. `create` records `"create"` in `calls` and pushes a clone; it honours `locked` like `call`.
 
 - [ ] **Step 1: Write failing test** `test_fake_backend_create_records` in app.rs tests: `create` twice → two drafts, two `"create"` calls; with `create_may_exist` the error `is::<MayExist>()`.
 
-- [ ] **Step 2: Run** `cargo test --bin rbw tui::app` — FAIL.
+- [ ] **Step 2: Run** `cargo test --bin rbw tui::app` and `cargo test --lib config` — FAIL.
 
-- [ ] **Step 3: Implement** trait methods, `Real` and `FakeBackend`.
+- [ ] **Step 3: Implement** the config functions, trait methods, `Real` and `FakeBackend`.
 
 - [ ] **Step 4: Run** `mise run lint ::: test` — green.
 
@@ -203,6 +203,7 @@ ______________________________________________________________________
 **Files:**
 
 - Create: `src/bin/rbw/tui/form.rs`, `src/bin/rbw/tui/generator.rs`
+- Modify: `src/bin/rbw/tui/draw.rs` (`MASK` → `pub(super)`)
 - Modify: `src/bin/rbw/tui/mod.rs` (`mod form; mod generator;`)
 
 **Interfaces:**
@@ -252,8 +253,8 @@ ______________________________________________________________________
 - [ ] **Step 1: Write failing tests** in app.rs tests (use `app_with`, `FakeBackend`, `TestBackend` where drawing matters):
 
   - `test_ctrl_n_chooser` (Enter on row 1 opens a SecureNote form; Esc closes; Ctrl+C quits; Ctrl+L calls `lock`).
-  - `test_save_calls_create_once` (fill name, Ctrl+S → one draft, calls contain `create`, `sync`, `reload`; popup closed; status `"created"`; query cleared, view All, selected entry id == `created_id`).
-  - `test_name_required` (Ctrl+S with `"  "` → status `"name is required"`, no `create`).
+    - `test_save_calls_create_once` (fill name, pick folder `f1` with Right on the Folder row, Ctrl+S → one draft with `folder_id == Some("f1-id")`, calls contain `create`, `sync`, `reload`; popup closed; status `"created"`; query cleared, view All, selected entry id == `created_id`).
+    - `test_name_required` (name `"  "`, focus moved to another row, Ctrl+S → status `"name is required"`, no `create`, `focused_line()` is the Name row).
   - `test_create_fails_keeps_form` (values still in `form.draft()`).
   - `test_created_with_warning_and_sync_fail` (one `create`, form closed, status contains the warning / `"created; sync failed"`).
   - `test_ambiguous_create_outcomes` (three cases: `after_create` holds a new same-name entry → "save failed, but X was created…"; nothing new → "…was not created: Ctrl+S to retry"; `sync_fails` → "…cannot tell whether X was created…"; plus a pre-existing same-name entry with nothing new → "not created"); form kept in all.
@@ -309,13 +310,13 @@ ______________________________________________________________________
 
 - Consumes: `rbw debug-create` (Task 4) with JSON on stdin.
 
-- [ ] **Step 1: Add `check_create`** after `check_favorites`: make a folder `Work` with `rbw add folder-seed --folder Work </dev/null` (the editor reads stdin when it is not a terminal), then `id="$(rbw get --raw folder-seed | jq -r .id)"` and `fid="$(jq -r --arg id "$id" '.entries[] | select(.id == $id) | .folder_id' "$(db_file)")"`, then pipe two drafts to `rbw debug-create` (secrets only in the JSON on stdin):
+- [ ] **Step 1: Add `check_create`** after `check_favorites`, and call it in `main` after `check_favorites`: make a folder `Work` with `rbw add folder-seed --folder Work </dev/null` (the editor reads stdin when it is not a terminal), then `id="$(rbw get --raw folder-seed | jq -r .id)"` and `fid="$(jq -r --arg id "$id" '.entries[] | select(.id == $id) | .folder_id' "$(db_file)")"`, then pipe two drafts to `rbw debug-create` (secrets only in the JSON on stdin):
 
   - login `made-login`: username `u1`, password `p1`, totp `TOTP_SEED`, URI `https://made.example` with match `3` (Exact), fields `t`=`tv` (0), `h`=`hv` (1), `b`=`true` (2), folder `Work`.
   - note `made-note`: notes `line1`, field `t`=`tv`, folder `Work`.
-    Then `rbw sync` and check: `rbw get made-login` = `p1`; `--field username` = `u1`; `--field t`/`h`/`b` = `tv`/`hv`/`true`; `rbw code made-login` equals the code for `TOTP_SEED` (reuse `check_code`'s approach); `rbw get --raw made-login | jq -c '[.data.uris[0].match_type, [.fields[].ty]]'` — first print it once by hand, then assert the exact output (Exact and the three field types); `rbw list --fields name,folder` lists both under `Work`; `rbw get made-note --field notes` = `line1`.
+    Then `rbw sync` and check: `rbw get made-login` = `p1`; `--field username` = `u1`; `--field t`/`h`/`b` = `tv`/`hv`/`true`; `rbw code made-login` equals the code for `TOTP_SEED` (reuse `check_code`'s approach); `rbw get --raw made-login | jq -c '[.data.uris[0].match_type, [.fields[].type]]'` equals `["exact",["text","hidden","boolean"]]` (check the serialised spellings in `commands.rs`'s `DecryptedField`/`DecryptedUri` first and use those exact strings); `rbw list --fields name,folder` lists both under `Work`; `rbw get made-note --field notes` = `line1`.
 
-- [ ] **Step 2: Run** `mise run e2e` — every check passes (needs docker).
+- [ ] **Step 2: Run** `mise run lint ::: test ::: deny ::: doc` and `mise run e2e` — green; every e2e check passes (needs docker).
 
 - [ ] **Step 3: Commit** `test(e2e): create a login and a secure note`.
 
@@ -327,6 +328,6 @@ ______________________________________________________________________
 
 - [ ] **Step 1: Edit** each file exactly as the spec's "Docs" section lists (ADR status line, "never holds a secret" sentence, "Dropped: … in-TUI edit form", "Still to port", new section "Create (ahead of stage 2)" with every follow-up the spec names; port-spec notes at the CLI-parity goal, the dropped form, stage 2's generator popup and stage 3's create text; backports row; README manager wording, `^N`, form and generator keys, the Ctrl+C/Ctrl+L/auto-lock sentence, the `password_generator` key). The ADR also records the accepted notes from outside the spec's Docs section: `folders()` blocks the TUI on a dead network, older builds' `rbw config set` drops `password_generator`, and Task 4's pessimistic `MayExist` after a failed token refresh. CHANGELOG is done after the final review, not here.
 
-- [ ] **Step 2: Run** `mise run lint ::: test ::: deny ::: doc` — green.
+- [ ] **Step 2: Run** `mise run lint ::: test ::: deny ::: doc` and `mise run e2e` — green.
 
 - [ ] **Step 3: Commit** `docs: record creating items in rbw tui`.
