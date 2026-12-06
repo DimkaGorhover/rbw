@@ -116,7 +116,7 @@ Names cover the existing form and generator labels plus:
 | TOTP badge / label | 🕑 | U+F017 clock_o |
 | search | 🔍 | U+F002 search |
 | ok status | ✅ | U+F00C check |
-| warn status | ⚡ | U+F071 warning |
+| warn status | ⚠ (U+26A0, bare) | U+F071 warning |
 | error status | ❌ | U+F00D times |
 | Email | 📧 | U+F0E0 envelope |
 | Phone | 📞 | U+F095 phone |
@@ -127,8 +127,9 @@ Names cover the existing form and generator labels plus:
 | other fixed detail label (generic) | 🔹 | U+F111 circle |
 | custom field (any vault-named field) | 🧩 | (same as form `Field type`) |
 
-`⚡` (U+26A1) stands in for ⚠: U+26A0 needs VS16 to render as emoji, which
-the anti-goals forbid.
+⚠ is used bare, without VS16: terminals then agree it is one cell (text
+presentation), with the yellow colour carrying the emphasis. Only the status
+line uses it, so its narrower width aligns with nothing.
 
 Existing form labels keep their emoji; the builder picks nf-fa glyphs for
 them. Nerd glyphs come from the Font Awesome range (U+F000–U+F2E0), which kept
