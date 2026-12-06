@@ -732,8 +732,8 @@ impl App {
                     });
                 self.status = Some(match found {
                     Ok(true) => format!(
-                        "save failed, but {name} was created: Esc to \
-                         discard this form"
+                        "save failed, but {name} was created: Esc twice \
+                         to discard this form"
                     ),
                     Ok(false) => format!(
                         "save failed; {name} was not created: Ctrl+S to retry"
@@ -2468,7 +2468,7 @@ mod tests {
                 },
                 "acme"
             ),
-            "save failed, but acme was created: Esc to discard this form"
+            "save failed, but acme was created: Esc twice to discard this form"
         );
         assert_eq!(
             run(may_exist(), "acme"),

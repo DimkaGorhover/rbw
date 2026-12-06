@@ -121,6 +121,8 @@ changed to an in-TUI form. Stage order is otherwise unchanged.
   quit. Esc and Ctrl+C ask first on an unsaved form. Ctrl+L, the agent's lock
   timeout and a failed lock poll drop it without asking; so does a cancelled
   unlock on Ctrl+S.
+- Keys typed while a save blocks are discarded once it returns, so a queued
+  Ctrl+S cannot post twice.
 - A save that fails with a timeout or a 5xx may have stored the item. The TUI
   syncs and compares names, then says whether the item was created, was not, or
   cannot be told, and never posts twice on its own.
@@ -152,7 +154,8 @@ Accepted:
 
 Follow-ups: SSH key (next), card, identity, CLI flags for notes, TOTP and
 fields, Linked custom fields, creating empty folders, TOTP validation,
-bracketed paste, and checking the official server.
+bracketed paste, `rbw generate` using the saved generator settings,
+`rbw config set` for `password_generator`, and checking the official server.
 
 Map (ours):
 
@@ -167,3 +170,4 @@ Map (ours):
 | ac26113 | App wiring |
 | 6265d03 | Drawing |
 | 93d5069 | e2e: a login and a secure note |
+| ff83801 | Final review: input flush after create, "created; reload failed" status, tests |

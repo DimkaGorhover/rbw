@@ -1,6 +1,6 @@
 # Create login and secure note items in `rbw tui`
 
-Date: 2026-12-06. Status: draft.
+Date: 2026-12-06. Status: implemented (branch feat/tui-create).
 
 ## Intent
 
@@ -293,7 +293,7 @@ must leave room for more types.
      means an entry with that name whose id is not in the
      snapshot (duplicate names are legal). Three outcomes:
      - sync and reload ok, new id found: "save failed, but X was created:
-       Esc to discard this form";
+       Esc twice to discard this form";
      - sync and reload ok, none found: "save failed; X was not created:
        Ctrl+S to retry";
      - sync or reload failed: "save failed and sync failed: cannot tell

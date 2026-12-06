@@ -345,12 +345,13 @@ fn key_bar(clipboard: bool) -> String {
 }
 
 // a centred, cleared, bordered popup clipped to the frame (the status row
-// stays visible); returns the area inside the border above a one-row
-// footer, and the footer
+// stays visible); returns the area inside the border above a footer of
+// `keys_h` rows, and the footer
 fn popup(
     f: &mut ratatui::Frame,
     area: Rect,
     (w, h): (u16, u16),
+    keys_h: u16,
     title: &str,
 ) -> [Rect; 2] {
     let area = Rect {
@@ -368,7 +369,8 @@ fn popup(
     let block = pane(true, title);
     let inner = block.inner(rect);
     f.render_widget(block, rect);
-    Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner)
+    Layout::vertical([Constraint::Min(0), Constraint::Length(keys_h)])
+        .areas(inner)
 }
 
 fn footer(f: &mut ratatui::Frame, area: Rect, keys: &str) {
@@ -376,7 +378,7 @@ fn footer(f: &mut ratatui::Frame, area: Rect, keys: &str) {
 }
 
 fn draw_chooser(f: &mut ratatui::Frame, area: Rect, selected: usize) {
-    let [body, keys] = popup(f, area, (36, 6), "New item");
+    let [body, keys] = popup(f, area, (36, 6), 1, "New item");
     let items = ["Login", "Secure note"].map(ListItem::new);
     let mut state = ListState::default().with_selected(Some(selected));
     f.render_stateful_widget(
@@ -401,7 +403,7 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
         crate::draft::DraftKind::Login => "New login",
         crate::draft::DraftKind::SecureNote => "New secure note",
     };
-    let [body, keys] = popup(f, area, (72, 26), title);
+    let [body, keys] = popup(f, area, (72, 26), 2, title);
     let form_lines = form.lines();
     let mut lines = Vec::new();
     for line in &form_lines {
@@ -437,7 +439,7 @@ fn draw_form(f: &mut ratatui::Frame, area: Rect, form: &super::form::Form) {
     footer(
         f,
         keys,
-        "Tab next  ^S save  ^G generate  ^R reveal  ^D remove  Esc close",
+        "Tab/S-Tab move  ←→ change  ⏎ add/newline  Spc toggle\n^D del  ^G gen  ^R reveal  ^S save  Esc close",
     );
 }
 
@@ -446,7 +448,7 @@ fn draw_generator(
     area: Rect,
     g: &super::generator::Generator,
 ) {
-    let [body, keys] = popup(f, area, (48, 14), "Generate password");
+    let [body, keys] = popup(f, area, (48, 14), 2, "Generate password");
     let rows = g.rows();
     let mut lines: Vec<Line> = rows
         .iter()
@@ -474,7 +476,7 @@ fn draw_generator(
     footer(
         f,
         keys,
-        "←→ change  ^G again  ^R reveal  Enter use  Esc back",
+        "↑↓ move  ←→ change  Spc toggle  PgUp/PgDn ±10\n^G again  ^R reveal  Enter use  Esc back",
     );
 }
 
@@ -777,6 +779,10 @@ mod tests {
         let shown = render(&app, 80, 24);
         assert!(shown.contains("Password") && shown.contains(MASK));
         assert!(!shown.contains("hunter2"));
+        for hint in ["Tab/S-Tab", "←→ change", "⏎ add/newline", "Spc toggle"]
+        {
+            assert!(shown.contains(hint), "{hint}");
+        }
     }
 
     #[test]
@@ -837,6 +843,9 @@ mod tests {
         };
         g.reveal = true;
         assert!(render(&app, 100, 30).contains(&preview));
+        for hint in ["↑↓ move", "Spc toggle", "PgUp/PgDn"] {
+            assert!(render(&app, 100, 30).contains(hint), "{hint}");
+        }
         render(&app, 12, 5);
     }
 

@@ -142,8 +142,9 @@ starts on its name). Left and Right change the folder, a URI's match type and
 a field's type; on a Boolean field, Left, Right or Space toggles it. Ctrl+D
 removes a URI or field, Ctrl+R shows masked rows. Saving needs the vault
 unlocked and asks for the master password if it is not. Ctrl+L, the agent
-locking (auto-lock) and a cancelled unlock discard an unsaved form without
-asking; Ctrl+C asks first.
+locking (auto-lock), a cancelled unlock and an unreachable agent (a failed
+lock poll counts as locked) discard an unsaved form without asking; Ctrl+C
+asks first.
 
 Ctrl+G on the password row opens a password generator. Up and Down pick an
 option, Left and Right change it (Space toggles), PgUp and PgDn change the
