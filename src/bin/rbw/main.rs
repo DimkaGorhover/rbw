@@ -28,7 +28,7 @@ const LONG_VERSION: &str = concat!(
     "\n🔗 ",
     env!("CARGO_PKG_REPOSITORY"),
     "\n👥 Authors: Jesse Luehrs, Dmytro Horkhover",
-    "\n🍒 Backports from: Thomas Neumann, Philipp Schmitt",
+    "\n🍒 Backports from: Thomas Neumann, Philipp Schmitt, Frederik Schwan",
 );
 
 #[derive(Debug, clap::Parser)]

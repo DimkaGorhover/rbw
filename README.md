@@ -42,6 +42,10 @@ rbw = "cargo:DimkaGorhover/rbw"
 cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.18.0 rbw
 ```
 
+On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
+`pkg-config` on Debian and Ubuntu) for FIDO2 security key support. musl
+builds use `--no-default-features --features clipboard`.
+
 Releases are listed on the
 [releases page](https://github.com/DimkaGorhover/rbw/releases).
 
@@ -212,13 +216,20 @@ version of rbw: if `ssh` reports no identities after an upgrade, run
 * Email
 * Authenticator App
 * Yubico OTP security key (https://support.yubico.com/hc/en-us/articles/360013712639-Testing-Yubico-OTP)
+* WebAuthn / FIDO2 security key (default `fido2` feature)
 
-WebAuthn / Passkey and Duo security are unsupported 2FA mechanisms.
+Duo security and passkeys are unsupported 2FA mechanisms.
 
-If you use only unsupported 2FA mechanism, you need to add a supported 2FA
-mechanism on your bitwarden account to use rbw. It allows you to use rbw
-with a supported mechanism, and use other clients with you preferred
-2FA mechanism.
+If you use only Duo, you need to add a supported 2FA mechanism on your
+bitwarden account to use rbw. It allows you to use rbw with a supported
+mechanism, and use other clients with your preferred 2FA mechanism.
+
+If your account has WebAuthn plus another supported method, `rbw login` tries
+the key first. If no key answers within about 3 seconds (for example over
+SSH), a "Plug in your security key" dialog appears. OK waits for the key
+again. Cancel, or Cancel at the key's PIN prompt, goes on to the next method.
+Any other failure ends the login with its error. The key's relying party is
+the host of `ui_url`; on Bitwarden cloud that is `vault.bitwarden.com`.
 
 ## Related projects
 
