@@ -22,8 +22,9 @@ must leave room for more types.
 - Secure note: name (required), note, folder, custom fields.
 - Custom fields: Text, Hidden, Boolean; each has a name and a value.
 - Folder: Left/Right cycles through the existing folders plus "No folder".
-- Ctrl+G on the password row fills it with a `rbw::pwgen` password: `AllChars`,
-  length 16 (builder's call: `rbw generate` has no default length).
+- Ctrl+G on the password row opens a password generator popup (pulled
+  forward from stage 2) with the web vault's options; its settings
+  persist in `config.json`.
 
 ## Non-goals
 
@@ -34,7 +35,11 @@ must leave room for more types.
 - Linked custom fields.
 - CLI changes: `rbw add` stays as it is. CLI flags for notes, TOTP and
   fields are a recorded follow-up.
-- Stage 2 (trash, archive, favorite, the full generator popup).
+- The rest of stage 2 (trash, archive, favorite).
+- The CLI's `rbw generate` using the saved generator settings, and
+  `rbw config set` for them (follow-ups).
+- Minimum-count options (minimum digits, minimum symbols) and passphrase
+  separator, capitalisation or number options.
 - Favorite and master-password-reprompt toggles on new items.
 
 ## Anti-goals
@@ -49,9 +54,10 @@ must leave room for more types.
   agent (`Action::Encrypt`), as `rbw add` does. No temp file.
 - Losing typed input by accident: Esc on a dirty form asks to confirm.
   A failed save keeps the form open with the error in the status line.
-  Accepted losses, documented in the README: Ctrl+C, Ctrl+L and the
-  agent's lock timeout discard an unsaved form without asking (a long
-  note can outlive the lock timeout, since the form makes no agent calls).
+  Ctrl+C on a dirty form asks too. Accepted losses, documented in the
+  README: Ctrl+L and the agent's lock timeout discard an unsaved form
+  without asking (a long note can outlive the lock timeout, since the
+  form makes no agent calls).
 - Opening pinentry over the alternate screen: `create` runs unsuspended
   and never prompts (`Encrypt` does not open pinentry and `create` does not
   call `unlock()`); only the unlock before it runs `suspended`.
@@ -188,20 +194,55 @@ must leave room for more types.
     field's type cycle the choices (match types: default, then
     `UriMatchType` order; field types: Text, Hidden, Boolean). On a
     Boolean value, Left/Right or Space toggles.
-  - Ctrl+G on the password row replaces its content with a generated
-    password, without asking (pressing it again regenerates).
+  - Ctrl+G on the password row opens the generator popup (below).
   - Ctrl+R toggles reveal of masked rows.
   - Ctrl+S saves (see below). An empty or whitespace-only name: status
     "name is required", focus moves to the name row.
   - Esc: closes the form when it is not dirty; when dirty, the status
     shows "discard? Esc again" and a second Esc discards; any other key
     cancels the question and acts as usual.
-  - Ctrl+C quits the TUI at once, dropping the form (as everywhere else in
-    the TUI; Ctrl+C never asks).
+  - Ctrl+C: quits at once when the form is not dirty; when dirty, the
+    status shows "quit and discard? Ctrl+C again" and a second Ctrl+C
+    quits; any other key cancels the question and acts as usual. The
+    same applies with the generator popup open over a dirty form. Help
+    and README say Ctrl+C asks only for an unsaved new item.
   - Ctrl+L drops the form, then locks like the main view. If locking
     fails the TUI stays open as today, the form already gone.
-  - Every edit sets dirty: typing, Backspace, Ctrl+G, adding or removing a
+  - Every edit sets dirty: typing, Backspace, accepting a generated
+    password, adding or removing a
     row, and changing a folder, match type, field type or Boolean value.
+- Generator popup (Ctrl+G on the password row), drawn over the form:
+  - Mode: Password or Passphrase.
+  - Password: length 5 to 128; toggles A-Z, a-z, 0-9, symbols, and
+    "avoid ambiguous" (drops `0O1lI|` and similar: the builder fixes the
+    set and documents it). At least one class stays on: turning off the
+    last one is refused with a status message. Every enabled class
+    appears at least once in the result (pick one from each, fill the
+    rest from the union, shuffle). Length below the number of enabled
+    classes is not possible since 5 > 4.
+  - Passphrase: 3 to 20 words from the EFF long list, space-separated
+    (the existing diceware).
+  - Keys: Up/Down move between options; Left/Right change the focused
+    option (mode, length by 1, toggles); PageUp/PageDown change the length
+    by 10; Space toggles; Ctrl+G regenerates; Ctrl+R reveals the preview
+    (masked by default, like the password row); Enter puts the preview in
+    the password row (replacing it) and closes; Esc closes without
+    changing anything.
+  - Every option change regenerates the preview. The preview is a
+    `Zeroizing<String>`, dropped on close.
+  - Library: a new `rbw::pwgen::generate(&Options) -> Zeroizing<String>`
+    beside `pwgen`, with `Options { mode, length, upper, lower, digits, symbols, avoid_ambiguous, words }`, serde for the config; `pwgen` and
+    the CLI stay as they are. Uses the existing `rand` (`OsRng`-backed
+    `rand::rng()`).
+  - Persistence: `Config` gains `password_generator: Option<pwgen::Options>` (`#[serde(default)]`). Defaults when absent:
+    Password, 16, all four classes on, avoid ambiguous off, 5 words.
+    Enter reloads the config from disk, sets the key and saves (atomic,
+    through the existing `Config::save`), so a concurrent `rbw config set`
+    is not undone; Esc saves nothing. A failed save is a status message,
+    the password is still filled. Older `rbw` builds ignore the key when
+    loading, but their `rbw config set` drops it (accepted, noted in the
+    ADR). The agent does not read it, so no agent restart.
+  - Lock or Ctrl+L with the popup open drops it with the form.
 - Save, so that nothing is posted twice:
   1. If `is_locked`, unlock with `suspended(b, &|| b.unlock())`; on
      failure the form stays open with the error. `create` never goes
@@ -230,7 +271,8 @@ must leave room for more types.
   `$VISUAL`) and the "Still to port" paragraph. Add a section "Create
   (ahead of stage 2)": what was taken from stage 3, the reorder, that
   this breaks the port spec's CLI-parity goal on purpose (the owner chose
-  TUI only), the 16-character generator default, and the follow-ups (SSH
+  TUI only), the generator popup pulled forward from stage 2 with its
+  config key, Ctrl+C asking on a dirty form, and the follow-ups (SSH
   key, card, identity, CLI flags, Linked fields, empty folders, TOTP
   validation, bracketed paste, the official server accepting the new
   request keys).
@@ -242,12 +284,16 @@ must leave room for more types.
 - README: "vault browser" in the TUI section becomes a vault manager line
   that mentions creating; the key table gets Ctrl+N and a short form-keys
   line; one sentence that Ctrl+C, Ctrl+L and auto-lock discard an unsaved
-  form.
+  form (and that Ctrl+C asks first); the generator popup keys and the
+  `password_generator` config key.
 - CHANGELOG `[Unreleased]`: Added.
 
 ## Tests (required)
 
-- Unit, library: `CiphersPostReq` JSON for a login with fields and for a
+- Unit, library: `pwgen::generate` length, classes (each enabled class
+  present, disabled ones absent, avoid-ambiguous excludes its set) and
+  passphrase word count; `Options` serde round trip and the defaults
+  when the config has no key; `CiphersPostReq` JSON for a login with fields and for a
   secure note (exact keys above); `Client::add` id parsing (`id`, `Id`,
   absent, unparsable body after 200); Card, Identity and SshKey still
   `UnsupportedEntryType`.
@@ -261,9 +307,15 @@ must leave room for more types.
     call, form closed, status as above;
   - success clears the query, sets view All and selects the new id;
   - name required; Esc confirm when dirty and not when clean;
-  - Ctrl+G fills and sets dirty; Ctrl+R toggles; masked rendering;
+  - generator: Enter fills the password row and sets dirty, Esc leaves
+    it untouched; option changes regenerate; the last class cannot be
+    turned off; Enter saves the settings (through a `Backend` method, so
+    `FakeBackend` records it) and Esc does not;
+  - Ctrl+C on a dirty form asks, a second Ctrl+C quits, another key
+    cancels; Ctrl+C on a clean form quits at once;
+  - Ctrl+R toggles; masked rendering;
   - Ctrl+D removes a row; field type change keeps the value;
-  - Ctrl+C, Ctrl+L and lock during the form drop it;
+  - Ctrl+L and lock during the form (and with the popup open) drop it;
   - Ctrl+S while locked: unlock ok then one `create`; unlock fails and the
     form stays;
   - ambiguous `create` error: sync and reload run, form kept;
