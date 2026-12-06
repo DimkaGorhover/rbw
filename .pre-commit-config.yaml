@@ -2,7 +2,8 @@
 #
 # Groups: `modify` = hooks that rewrite files, `validate` = read-only checks.
 # Validate hooks share `priority: 100`: they run concurrently, after every modify hook.
-# cargo test and cargo deny are pre-push hooks (slower; deny needs the network).
+# Pre-push (slower): the clipboard-only clippy pass, cargo test, and cargo deny (needs the network);
+# they skip pushes that touch no Rust or Cargo file, deny skips unless dependencies changed.
 # Everything, as CI runs it: `mise run pre-commit` (both stages).
 #
 # This is a fork: hooks that rewrite files only touch fork-owned paths (FORK_OWNED below),
@@ -46,7 +47,20 @@ repos:
         priority: 100
         name: clippy and format check
         language: system
-        entry: mise run lint
+        entry: mise run lint:main
+        pass_filenames: false
+        types:
+          - rust
+
+      - id: clippy-features
+        groups:
+          - validate
+        priority: 100
+        stages:
+          - pre-push
+        name: clippy, clipboard-only features
+        language: system
+        entry: mise run lint:features
         pass_filenames: false
         types:
           - rust
@@ -61,7 +75,7 @@ repos:
         language: system
         entry: mise run test
         pass_filenames: false
-        always_run: true
+        files: ^(src/|Cargo\.(toml|lock)$)|\.rs$
 
       - id: cargo-deny
         groups:
@@ -73,7 +87,7 @@ repos:
         language: system
         entry: mise run deny
         pass_filenames: false
-        always_run: true
+        files: ^(Cargo\.(toml|lock)|deny\.toml)$
 
       - id: shellcheck
         groups:
