@@ -666,7 +666,104 @@ async fn unlock_guard(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum KeyUnlock {
+    Skip,
+    NotBuilt,
+    NoOptions,
+    Try,
+}
+
+fn key_unlock_decision(
+    setting: bool,
+    fido2_built: bool,
+    options: usize,
+) -> KeyUnlock {
+    match (setting, fido2_built, options) {
+        (false, _, _) => KeyUnlock::Skip,
+        (true, false, _) => KeyUnlock::NotBuilt,
+        (true, true, 0) => KeyUnlock::NoOptions,
+        (true, true, _) => KeyUnlock::Try,
+    }
+}
+
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum UnlockNext {
+    Password,
+    Stop,
+}
+
+// Any failure falls back to the password, unless the client is gone.
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+fn after_unlock_key_failure(
+    kind: KeyFailureKind,
+    client_gone: bool,
+) -> UnlockNext {
+    match kind {
+        _ if client_gone => UnlockNext::Stop,
+        KeyFailureKind::ClientGone => UnlockNext::Stop,
+        KeyFailureKind::KeyCancelled
+        | KeyFailureKind::PinCancelled
+        | KeyFailureKind::Other => UnlockNext::Password,
+    }
+}
+
+fn warn_fido2_not_built() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        log::warn!(
+            "fido2_unlock is set, but rbw was built without the `fido2` feature; using the master password"
+        );
+    });
+}
+
+#[cfg(feature = "fido2")]
+async fn try_key_unlock(
+    sock: Option<&mut crate::sock::Sock>,
+    environment: &rbw::protocol::Environment,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) -> Result<(), crate::webauthn::KeyFailure> {
+    let db = load_db()?;
+    let protected_private_key = db
+        .protected_private_key
+        .as_deref()
+        .context("failed to find protected private key in db")?;
+    let ui_url = rbw::config::Config::load()
+        .context("failed to load config for the security key")?
+        .ui_url();
+    let ids: Vec<String> = db
+        .prf_options
+        .iter()
+        .map(|option| option.credential_id.clone())
+        .collect();
+    let assertion =
+        crate::webauthn::prf_assertion(sock, environment, &ui_url, &ids)
+            .await?;
+    // No index: the key named none of several credentials; try each.
+    let options = match assertion.index {
+        Some(index) => std::slice::from_ref(&db.prf_options[index]),
+        None => &db.prf_options[..],
+    };
+    let (keys, org_keys) = options
+        .iter()
+        .find_map(|option| {
+            rbw::actions::prf_unlock(
+                &assertion.prf,
+                option,
+                protected_private_key,
+                &db.protected_org_keys,
+            )
+            .inspect_err(|e| log::debug!("passkey unlock failed: {e}"))
+            .ok()
+        })
+        .context("the security key could not unlock this vault")?;
+    unlock_success(state, keys, org_keys).await?;
+    Ok(())
+}
+
 async fn unlock_state(
+    sock: Option<&mut crate::sock::Sock>,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
     wait: bool,
@@ -677,6 +774,74 @@ async fn unlock_state(
     // The check below is the re-check: a waiting caller sees the unlocked state.
     let _guard = unlock_guard(wait).await?;
     if state.lock().await.needs_unlock() {
+        let setting = rbw::config::Config::load()
+            .context("failed to load config")?
+            .fido2_unlock;
+        let options = if setting {
+            load_db()?.prf_options.len()
+        } else {
+            0
+        };
+        match key_unlock_decision(setting, cfg!(feature = "fido2"), options) {
+            KeyUnlock::NotBuilt => warn_fido2_not_built(),
+            KeyUnlock::NoOptions => {
+                log::info!("no passkey with encryption is registered for this account");
+                if let Some(sock) = sock {
+                    sock.send(&rbw::protocol::Response::Progress {
+                        message: "no passkey with encryption is registered for this account".to_owned(),
+                    })
+                    .await?;
+                }
+            }
+            #[cfg(feature = "fido2")]
+            KeyUnlock::Try => {
+                let mut sock = sock;
+                match try_key_unlock(
+                    sock.as_deref_mut(),
+                    environment,
+                    state.clone(),
+                )
+                .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(failure) => {
+                        // read after the failure: a failed progress send
+                        // flips it just before
+                        let client_gone = CLIENT_GONE
+                            .try_with(|g| *g.borrow())
+                            .unwrap_or(false);
+                        let message = match &failure {
+                            crate::webauthn::KeyFailure::Other(e) => {
+                                log::warn!("security key unlock failed: {e:#}");
+                                format!("Security key unlock failed: {e}; using the master password.")
+                            }
+                            _ => "No security key used; using the master password.".to_owned(),
+                        };
+                        match after_unlock_key_failure(
+                            KeyFailureKind::from(&failure),
+                            client_gone,
+                        ) {
+                            UnlockNext::Password => {
+                                if let Some(sock) = sock {
+                                    crate::webauthn::progress(sock, &message)
+                                        .await?;
+                                }
+                            }
+                            UnlockNext::Stop => {
+                                return Err(
+                                    rbw::error::Error::PinentryCancelled
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // unreachable without `fido2`: decided NotBuilt instead
+            #[cfg(not(feature = "fido2"))]
+            KeyUnlock::Try => {}
+            KeyUnlock::Skip => {}
+        }
         let (keys, org_keys) = prompt_master_password(
             &format!(
                 "Unlock the local database for '{}'",
@@ -696,7 +861,7 @@ pub async fn unlock(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
 ) -> anyhow::Result<()> {
-    unlock_state(state, environment, false).await?;
+    unlock_state(Some(sock), state, environment, false).await?;
 
     respond_ack(sock).await?;
 
@@ -1479,7 +1644,7 @@ pub async fn get_ssh_public_keys(
         state.set_timeout();
         state.last_environment().clone()
     };
-    unlock_state(state.clone(), &environment, true).await?;
+    unlock_state(None, state.clone(), &environment, true).await?;
     // The lock timer may have fired while the unlock prompt was open.
     state.lock().await.set_timeout();
 
@@ -1524,7 +1689,7 @@ pub async fn find_ssh_private_key(
         state.set_timeout();
         state.last_environment().clone()
     };
-    unlock_state(state.clone(), &environment, true).await?;
+    unlock_state(None, state.clone(), &environment, true).await?;
     // The lock timer may have fired while the unlock prompt was open.
     state.lock().await.set_timeout();
 
@@ -1885,6 +2050,40 @@ mod tests {
         assert_eq!(
             after_key_failure(KeyFailureKind::ClientGone, false, true),
             KeyNext::Stop
+        );
+    }
+
+    #[test]
+    fn key_unlock_decision_cases() {
+        use super::{key_unlock_decision, KeyUnlock};
+        assert_eq!(key_unlock_decision(false, true, 2), KeyUnlock::Skip);
+        assert_eq!(key_unlock_decision(false, false, 2), KeyUnlock::Skip);
+        assert_eq!(key_unlock_decision(true, false, 2), KeyUnlock::NotBuilt);
+        assert_eq!(key_unlock_decision(true, true, 0), KeyUnlock::NoOptions);
+        assert_eq!(key_unlock_decision(true, true, 1), KeyUnlock::Try);
+    }
+
+    #[test]
+    fn unlock_falls_back_on_every_key_failure() {
+        use super::{after_unlock_key_failure, KeyFailureKind, UnlockNext};
+        for kind in [
+            KeyFailureKind::KeyCancelled,
+            KeyFailureKind::PinCancelled,
+            KeyFailureKind::Other,
+        ] {
+            assert_eq!(
+                after_unlock_key_failure(kind, false),
+                UnlockNext::Password
+            );
+        }
+        assert_eq!(
+            after_unlock_key_failure(KeyFailureKind::ClientGone, false),
+            UnlockNext::Stop
+        );
+        // Ctrl+C at the PIN prompt
+        assert_eq!(
+            after_unlock_key_failure(KeyFailureKind::PinCancelled, true),
+            UnlockNext::Stop
         );
     }
 

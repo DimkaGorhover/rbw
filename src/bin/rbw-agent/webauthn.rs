@@ -89,7 +89,6 @@ fn prepare_login(
 }
 
 // PRF unlock against stored credential ids, with a local challenge.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
 fn prepare_unlock(
     ui_url: &str,
     credential_ids: &[String],
@@ -297,7 +296,6 @@ fn select_by_email(
 }
 
 // Copies the PRF output into locked memory and wipes the crate's copy.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
 fn prf_output(result: &mut SignResult) -> anyhow::Result<rbw::locked::Vec> {
     let values = result
         .extensions
@@ -316,7 +314,6 @@ fn prf_output(result: &mut SignResult) -> anyhow::Result<rbw::locked::Vec> {
 
 // Index of the returned credential in `ids`; None if the key named none
 // and several were allowed.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
 fn credential_index(
     result: &SignResult,
     ids: &[String],
@@ -477,13 +474,11 @@ pub async fn passkey_login(
     })
 }
 
-#[expect(dead_code, reason = "wired in Task 5/6")]
 pub struct PrfAssertion {
     pub index: Option<usize>,
     pub prf: rbw::locked::Vec,
 }
 
-#[expect(dead_code, reason = "wired in Task 5/6")]
 pub async fn prf_assertion(
     sock: Option<&mut crate::sock::Sock>,
     environment: &rbw::protocol::Environment,
