@@ -41,7 +41,9 @@ must leave room for more types.
 - A secret on screen or in memory longer than needed: password, TOTP and
   hidden field values are masked until Ctrl+R, every form buffer is
   `Zeroizing<String>`, and the form is dropped on save, cancel, lock and
-  quit.
+  quit. Known limit: plaintext copies outside the form (the `Encrypt`
+  request string, `pwgen`'s `String`, old allocations of a growing
+  buffer) are not zeroized; the same holds for `rbw add` today.
 - Plaintext reaching the server or disk: every value is encrypted by the
   agent (`Action::Encrypt`), as `rbw add` does. No temp file.
 - Losing typed input by accident: Esc on a non-empty form asks to confirm.
@@ -53,7 +55,7 @@ must leave room for more types.
 
 - Project rules: `mise run lint test deny doc` green, e2e green
   (`tests/vw`, Vaultwarden), CHANGELOG `[Unreleased]` updated, ADR 0007
-  updated, `docs/backports.md` if a fork item is affected.
+  updated, `docs/backports.md` row for the rylos TUI updated.
 - MSRV 1.89.0; no new dependencies (ratatui already has what a form needs).
 - The agent protocol is unchanged: `Encrypt` exists.
 - `api::Client::add` today rejects every type but Login
@@ -82,77 +84,129 @@ must leave room for more types.
 
 ### Library (`src/api.rs`, `src/actions.rs`)
 
-- `CiphersPostReq` gains `fields: Option<Vec<CipherField>>` and
-  `secure_note: Option<CipherSecureNote>` (serialised `secureNote`, with a
-  `type: 0` member as the official clients send).
-- `Client::add(.., data, fields, notes, folder_id) -> Result<String>`:
-  `Login` and `SecureNote` accepted, others still
-  `UnsupportedEntryType`. Returns the response's `id`.
+- `CiphersPostReq` gains `fields: Option<Vec<CipherField>>` (key `fields`)
+  and `secure_note: Option<SecureNotePost>` (key `secureNote`).
+  `SecureNotePost` is a new serialise-only struct `{"type": 0}`, so the
+  empty `CipherSecureNote` that sync deserialises stays untouched.
+  `CipherField` reuses its existing serde renames, so each field goes out
+  as `{"Type": 0|1|2, "Name": .., "Value": .., "LinkedId": null}`, the same
+  PascalCase style `CipherLogin` already sends successfully. The e2e test
+  below proves the server accepts both.
+- `Client::add(.., data, fields, notes, folder_id) -> Result<Option<String>>`:
+  `Login` and `SecureNote` accepted (type 1 and 2), others still
+  `UnsupportedEntryType`. Returns the response's id (`id` or `Id`);
+  `None` if the server sent none. The item is created either way.
 - `actions::add` passes `fields` through and returns the id. The existing
   CLI caller (`commands::add_login`) passes `&[]` and ignores the id.
 
 ### Bin (`src/bin/rbw/`)
 
-- A `create` function (in `commands.rs` beside `add_login`, or `actions`):
-  takes the form's plaintext draft, encrypts each non-empty value with
-  `crate::actions::encrypt(_, None)`, posts through `rbw::actions::add`,
-  stores refreshed tokens, then runs `crate::actions::sync()` (the agent's
-  sync, never `commands::sync`, which could log in over the TUI). Returns
-  the new id.
-- Empty optional values are sent as absent, not as encrypted "".
-  Boolean field values are `"true"`/`"false"`.
+- `commands::create(draft) -> anyhow::Result<Option<String>>` beside
+  `add_login`, sharing nothing that prompts: it does not call `unlock()`
+  and does not call `folder_id()` (which can create folders). The draft
+  carries a `folder_id` already chosen. It encrypts each value with
+  `crate::actions::encrypt(_, None)`, posts through
+  `rbw::actions::add`, stores refreshed tokens and returns. It does not
+  sync.
+- What is sent: a name trimmed of surrounding whitespace (must be
+  non-empty). Other single values are sent as typed, absent when empty.
+  URI rows with an empty URI are dropped. Custom field rows with an empty
+  name and an empty value are dropped; a row with only one of the two is
+  sent as it is (the official clients allow both). Boolean values are
+  `"true"`/`"false"`. TOTP is sent as typed, not validated (the official
+  clients accept free text; `rbw code` reports a bad one).
 
 ### TUI (`src/bin/rbw/tui/`)
 
-- New `Backend` methods: `folders() -> Vec<(id, name)>` and
-  `create(draft) -> id`. `FakeBackend` implements both for tests.
-- Folder list: the decrypted folder names of the db's entries, deduplicated
-  by `folder_id`, sorted by name, then "No folder". (Folders with no
-  entries do not show; creating or listing empty folders is stage 4.)
-- New `form.rs`: the form state (type, fields, focused row, reveal flag,
+- New `Backend` method `create(draft) -> Result<Option<String>>`, and
+  the existing `sync()` is reused after it. `FakeBackend` implements
+  `create`, records the drafts it got and can be told to fail sync.
+- Folder list: built in `App` from its db and `entries`: distinct
+  `(folder_id, decrypted name)` pairs of the listed entries (archived and
+  trashed ones are not listed, so their folders do not show), sorted by
+  name, then "No folder". Empty folders do not show; listing them is
+  stage 4.
+- New `form.rs`: the form state (type, rows, focused row, reveal flag,
   dirty flag) and its key handling. `draw.rs` draws it as a centred popup
-  over the panes; the help screen lists the form keys.
+  over the panes, clipped to the terminal; the help screen lists the
+  form keys.
 - Keys in the main view: Ctrl+N opens the type chooser (Up/Down, Enter;
   Esc closes). Keys in the form:
   - Tab / Shift+Tab: next / previous row.
-  - Typing edits the focused row; Backspace deletes.
+  - Typing edits the focused row; Backspace deletes. Pasted text arrives
+    as typed keys; in single-line rows a newline is ignored.
   - Enter: newline in the note row; on a list's "add" row adds an entry.
   - Ctrl+D on a URI or custom field entry removes it.
   - Left/Right on the folder row, on a URI's match type and on a custom
     field's type cycle the choices (match types: default, then
     `UriMatchType` order; field types: Text, Hidden, Boolean). On a
     Boolean value, Left/Right or Space toggles.
-  - Ctrl+G on the password row fills a generated password.
+  - Ctrl+G on the password row replaces its content with a generated
+    password, without asking (pressing it again regenerates).
   - Ctrl+R toggles reveal of masked rows.
-  - Ctrl+S saves: name must be non-empty (status line error otherwise).
-  - Esc cancels; if anything was typed, a second Esc within the prompt
-    "discard? Esc again" discards.
-  - Ctrl+C still quits the TUI (dropping the form).
-- Save runs through `act` (unlocks and retries if the agent locked),
-  then `reload` and selects the new id; status "created".
-- `tick` drops the form's revealed state when the agent locks, as it does
-  for the details pane; typed values stay (they are the user's input, not
-  vault data) but are re-masked.
+  - Ctrl+S saves (see below). An empty or whitespace-only name: status
+    "name is required", focus moves to the name row.
+  - Esc: closes the form when it is not dirty; when dirty, the status
+    shows "discard? Esc again" and a second Esc discards, any other key
+    cancels the question.
+  - Ctrl+C quits the TUI at once, dropping the form (as everywhere else in
+    the TUI; Ctrl+C never asks).
+  - Ctrl+L locks, like the main view, dropping the form first.
+  - Every edit sets dirty: typing, Backspace, Ctrl+G, adding or removing a
+    row, and changing a folder, match type, field type or Boolean value.
+- Save is two steps so that nothing is posted twice:
+  1. First the agent must be unlocked: if `is_locked`, unlock through
+     `act` (suspended, may prompt). Then `create` is called exactly once,
+     never retried. If the POST fails the form stays open with the error
+     and nothing was created. If the POST succeeds but storing refreshed
+     tokens fails, `create` still returns the id together with that
+     error, and the TUI treats it as step 2 with the status
+     "created; saving tokens failed: ...". `commands::create` must keep
+     the POST result and the token-store result apart for this.
+  1. Once `create` returns, the item exists: the form and its buffers are
+     dropped at once. Then `sync` and `reload`; a failure there is only a
+     status "created; sync failed: ..." and never posts again.
+     On success the query is cleared and the view set to All, then the new
+     id is selected (if the server returned one); status "created".
+- Lock while the form is open: `tick` also polls `is_locked` while a form
+  is open. When the agent has locked, the form and its buffers are dropped
+  and the status says "vault locked: new item discarded".
 
 ### Docs
 
-- ADR 0007: a section "Create (ahead of stage 2)": what was taken from
-  stage 3, that the in-TUI form is used for creation (editing stays
-  `$VISUAL`), the reorder, the follow-ups (SSH key, card, identity, CLI
-  flags, Linked fields, empty folders).
-- README: the TUI section lists Ctrl+N if it lists keys.
+- ADR 0007: amend the "Dropped: ... the in-TUI edit form" sentence (the
+  form is used for creating, editing stays `$VISUAL`) and add a section
+  "Create (ahead of stage 2)": what was taken from stage 3, the reorder,
+  the follow-ups (SSH key, card, identity, CLI flags, Linked fields, empty
+  folders, TOTP validation).
+- `docs/superpowers/specs/2026-12-05-tui-port-design.md`: a note at the
+  top of stage 3 and at the dropped in-TUI form (line 47) pointing to this
+  spec.
+- `docs/backports.md`: the rylos TUI row notes create (login and note)
+  done.
+- README: "vault browser" in the TUI section becomes a vault manager line
+  that mentions creating; the key table gets Ctrl+N and a short form-keys
+  line.
 - CHANGELOG `[Unreleased]`: Added.
+
+## Tests (required)
+
+- Unit: `CiphersPostReq` JSON for a login with fields and for a secure
+  note (exact keys above); the draft-to-request mapping (dropped empty
+  rows, trimmed name, Boolean text).
+- `TestBackend`/`FakeBackend` flows: open, fill, save calls `create` with
+  the expected draft; post ok + sync fails gives one `create` call and the
+  "created; sync failed" status; name required; Esc confirm when dirty
+  and not when clean; Ctrl+G fills and sets dirty; masked rendering; lock
+  during the form drops it.
+- E2E (`tests/vw`, Vaultwarden): create a login (username, password, TOTP,
+  a URI with a match type, one field of each type, a folder) and a secure
+  note (note, a field) through the bin's `create` path (a test-only entry
+  point or a hidden debug command is the builder's call), sync, and read
+  every value back with `rbw get`.
 
 ## Left to the builder
 
 - Exact form layout, widget choice, and module split inside `tui/`.
 - How list rows (URI, custom field) are laid out and scrolled.
-- Whether the draft type lives in the bin or the library (bin preferred:
-  the library has no form).
-- Tests: unit tests for the request JSON (`CiphersPostReq` for login with
-  fields, and secure note), the draft-to-`EntryData` encryption mapping,
-  and `TestBackend` flows (open, fill, save calls `create` with the
-  expected draft; Esc confirm; name required; Ctrl+G fills; masked
-  rendering). An e2e case in `tests/vw` creating both types if the
-  harness can drive it without the TUI (call the bin's `create` path or
-  the library add with fields).
+- How the e2e drives `create` without the TUI.
