@@ -44,7 +44,9 @@ Left click:
 
 - **Search box**: focus `Search`. rylos focuses its list here, but this TUI
   has a `Search` focus and decision 1 says the pane under the pointer.
-- **Views (sidebar)**: focus `Sidebar` and select the clicked view (refilter,
+- **Views (sidebar)**: focus `Sidebar` and select the clicked view: index
+  `y - inner.y` into `sidebar::views`. The sidebar does not scroll, so views
+  below the pane cannot be clicked (they can't be seen today either) (refilter,
   as the arrows do).
 - **Items (list)**: focus `List` and select the clicked row (`on_select`, as
   the arrows do).
@@ -54,12 +56,24 @@ Left click:
 - **Details**: focus `Details`, put `field_cursor` on the clicked field and
   reset `details_scroll`, as the arrows do.
 
-No click scrolls a pane. The list's scroll offset is kept across frames: it
-is stored on `App` and seeded into `ListState::with_offset`. Today `draw_list`
-builds a fresh `ListState` each frame, so selecting a row past the first page
-re-scrolls the list under the pointer. The details pane may
-re-scroll after a click, because `details_top` anchors on the cursor field.
-This is safe, since a double click does not hit-test again.
+The list never scrolls on a click. Its scroll offset is kept across
+frames: it is stored on `App` and seeded into `ListState::with_offset`.
+Today `draw_list` builds a fresh `ListState` each frame, so selecting a row
+past the first page re-scrolls the list under the pointer.
+
+Keeping the offset also changes keyboard scrolling, and the change is
+intended: Up inside a page moves the highlight instead of re-pinning the
+selection to the bottom row. It gets a CHANGELOG line.
+
+The details pane may re-scroll after a click, because `details_top` anchors
+on the cursor field. This is safe, since a double click does not hit-test
+again.
+
+Selecting a row whose details need the master password suspends for
+pinentry on the press, as holding Down does today. This is accepted.
+
+A wheel report crossterm has already parsed survives the flush and acts
+after `resume`. This is accepted too.
 
 Double click: a second `Down(Left)` on the same cell within 400 ms (rylos's
 value) of a first one that hit a row, view or field. It runs `enter` on what
@@ -78,7 +92,8 @@ list in Sidebar.
 Wheel over Views, Items or Details: focus that pane and act as Up or Down
 there. Over anything else, nothing happens.
 
-Help popup open: a left or right press closes it, and nothing else happens. The
+Help popup open: a left or right press closes it, whether or not the stale
+reload below ran (closing help needs no hit map), and nothing else happens. The
 wheel does nothing.
 
 Input bookkeeping: counted mouse events clear the status line and run the
@@ -95,8 +110,18 @@ and the restore path discard the kernel's pending input with
 queued report lands in the shell, or in a tty pinentry as passphrase input.
 The flush is best effort: a report still in flight arrives after it. There
 is no crossterm `poll`/`read` drain, because after a SIGHUP crossterm's read
-loop can spin on EOF or EIO. On the restore and panic paths, errors from
-the disable and the flush are ignored, so `ratatui::restore()` always runs.
+loop can spin on EOF or EIO. The flush error is ignored on every path, `suspend` included: with stdin
+not a tty it returns ENOTTY. On the restore and panic paths, a failed
+disable write is ignored too, so `ratatui::restore()` always runs. In
+`suspend`, a failed disable write is an error.
+
+The flush is best effort. Over a slow link, a report still in flight can
+reach a tty pinentry. That is accepted and deliberately left out of the
+README.
+
+Known limit: an external `kill -INT`, `-QUIT` or `-TSTP` leaves reporting
+on, as it already leaves raw mode on. There is no handler for those
+signals.
 
 ## Non-goals
 
@@ -134,7 +159,8 @@ the disable and the flush are ignored, so `ratatui::restore()` always runs.
 
 - `mod.rs`:
   - Enable reporting after `ratatui::try_init`, through the same function
-    `resume` uses. If that fails, call `ratatui::restore()` first, as the
+    `resume` uses. If that fails, call the disable-and-flush function, then
+    `ratatui::restore()`, as the
     `try_init` line does.
   - Disabling reporting and flushing go in one function. The `restore`
     closure calls it inside its raw-mode branch. `Real::suspend` calls it
@@ -146,7 +172,8 @@ the disable and the flush are ignored, so `ratatui::restore()` always runs.
   - `run_with`: `Event::Mouse(m)` of a counted kind goes to
     `app.handle_mouse(m, backend)`, which returns `anyhow::Result<Outcome>`
     like `handle_key`. Other mouse events are skipped in an inner loop that
-    pulls events until it gets a counted one, a non-mouse event or `None`. A
+    pulls events until it gets a counted mouse event, any non-mouse event, a
+    tick (`Some(None)`) or the end of the iterator (return). A
     plain `continue` would redraw, because the loop draws at its top. The end
     of the iterator still returns.
 - `app.rs`: the hit map; `handle_mouse`; the "clear status, maybe reload"
@@ -200,6 +227,27 @@ the disable and the flush are ignored, so `ratatui::restore()` always runs.
 - A click closes help; a quick second click after it copies nothing.
 - `mark_stale`, then a click: it reloads and selects nothing.
 - The enable and disable sequences write the expected bytes.
+- With help open and the db stale, a click closes help. A right press also
+  closes help.
+- Clicking the already-selected view does not refilter.
+- A wheel over the search box, key bar or status line does nothing.
+- If the reload fails, the click still acts.
+- The help text does not promise copying when `clipboard` is off.
+- Clicking a row that needs the master password suspends, resumes and
+  selects the row.
+
+## Manual acceptance
+
+After each of these, clicking and scrolling in the shell or in pinentry
+prints no `^[[<`. After a resume, clicks in the TUI work again.
+
+- quit with Esc
+- Ctrl+C
+- Ctrl+L
+- `kill -TERM`
+- `kill -HUP`
+- a forced panic
+- a pinentry round trip on a protected entry
 
 ## Left to the builder
 
