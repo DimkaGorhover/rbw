@@ -97,6 +97,72 @@ pub async fn login(
 
         let email = config_email()?;
 
+        let setting = rbw::config::Config::load()
+            .context("failed to load config")?
+            .fido2_unlock;
+        match login_key_decision(setting, cfg!(feature = "fido2")) {
+            KeyLogin::NotBuilt => warn_fido2_not_built(),
+            #[cfg(feature = "fido2")]
+            KeyLogin::Try => {
+                match try_passkey_login(
+                    sock,
+                    state.clone(),
+                    environment,
+                    &email,
+                )
+                .await
+                {
+                    // the passkey login stands: no password login after it
+                    Ok(res) => {
+                        res?;
+                        respond_ack(sock).await?;
+                        return Ok(());
+                    }
+                    Err(failure) => {
+                        // read after the failure: a failed progress send
+                        // flips it just before
+                        let client_gone = CLIENT_GONE
+                            .try_with(|g| *g.borrow())
+                            .unwrap_or(false);
+                        let message = match &failure {
+                            crate::webauthn::KeyFailure::Other(e) => {
+                                log::warn!("passkey login failed: {e:#}");
+                                format!("Passkey login failed: {e:#}; using the master password.")
+                            }
+                            _ => {
+                                "No passkey used; using the master password."
+                                    .to_owned()
+                            }
+                        };
+                        match after_login_key_failure(
+                            KeyFailureKind::from(&failure),
+                            client_gone,
+                        ) {
+                            LoginNext::Password => {
+                                crate::webauthn::progress(sock, &message)
+                                    .await?;
+                            }
+                            LoginNext::Stop => {
+                                return Err(match failure {
+                                    crate::webauthn::KeyFailure::Other(e)
+                                        if !client_gone =>
+                                    {
+                                        e
+                                    }
+                                    _ => rbw::error::Error::PinentryCancelled
+                                        .into(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            // unreachable without `fido2`: decided NotBuilt instead
+            #[cfg(not(feature = "fido2"))]
+            KeyLogin::Try => {}
+            KeyLogin::Skip => {}
+        }
+
         let mut err_msg = None;
         'attempts: for i in 1_u8..=3 {
             let err = if i > 1 {
@@ -493,21 +559,21 @@ async fn login_success(
     parallelism: Option<u32>,
     protected_key: String,
     password: rbw::locked::Password,
-    mut db: rbw::db::Db,
+    db: rbw::db::Db,
     email: String,
 ) -> anyhow::Result<()> {
-    db.access_token = Some(access_token.clone());
-    db.refresh_token = Some(refresh_token.clone());
-    db.refresh_token_rejected = false;
-    db.kdf = Some(kdf);
-    db.iterations = Some(iterations);
-    db.memory = memory;
-    db.parallelism = parallelism;
-    db.protected_key = Some(protected_key.clone());
-    save_db(&db).await?;
-
-    sync(None, state.clone()).await?;
-    let db = load_db()?;
+    let db = store_login(
+        state.clone(),
+        access_token,
+        refresh_token,
+        kdf,
+        iterations,
+        memory,
+        parallelism,
+        protected_key.clone(),
+        db,
+    )
+    .await?;
 
     let Some(protected_private_key) = db.protected_private_key else {
         return Err(anyhow::anyhow!(
@@ -537,6 +603,32 @@ async fn login_success(
     }
 
     Ok(())
+}
+
+// Stores a fresh login, then syncs and returns the reloaded db.
+async fn store_login(
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    access_token: String,
+    refresh_token: String,
+    kdf: rbw::api::KdfType,
+    iterations: u32,
+    memory: Option<u32>,
+    parallelism: Option<u32>,
+    protected_key: String,
+    mut db: rbw::db::Db,
+) -> anyhow::Result<rbw::db::Db> {
+    db.access_token = Some(access_token);
+    db.refresh_token = Some(refresh_token);
+    db.refresh_token_rejected = false;
+    db.kdf = Some(kdf);
+    db.iterations = Some(iterations);
+    db.memory = memory;
+    db.parallelism = parallelism;
+    db.protected_key = Some(protected_key);
+    save_db(&db).await?;
+
+    sync(None, state).await?;
+    load_db()
 }
 
 async fn prompt_master_password(
@@ -709,6 +801,52 @@ fn after_unlock_key_failure(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum KeyLogin {
+    Skip,
+    NotBuilt,
+    Try,
+}
+
+fn login_key_decision(setting: bool, fido2_built: bool) -> KeyLogin {
+    match (setting, fido2_built) {
+        (false, _) => KeyLogin::Skip,
+        (true, false) => KeyLogin::NotBuilt,
+        (true, true) => KeyLogin::Try,
+    }
+}
+
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum LoginNext {
+    Password,
+    Stop,
+}
+
+// Any failure falls back to the password login, unless the client is gone
+// (then no email is sent and no 2FA prompt appears).
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+fn after_login_key_failure(
+    kind: KeyFailureKind,
+    client_gone: bool,
+) -> LoginNext {
+    match kind {
+        _ if client_gone => LoginNext::Stop,
+        KeyFailureKind::ClientGone => LoginNext::Stop,
+        KeyFailureKind::KeyCancelled
+        | KeyFailureKind::PinCancelled
+        | KeyFailureKind::Other => LoginNext::Password,
+    }
+}
+
+// Same comparison as the key's user-name check: case-insensitive.
+#[cfg_attr(not(feature = "fido2"), allow(dead_code))]
+fn email_matches(configured: &str, access_token: &str) -> bool {
+    rbw::api::access_token_email(access_token).is_some_and(|email| {
+        email.to_lowercase() == configured.to_lowercase()
+    })
+}
+
 fn warn_fido2_not_built() {
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
@@ -760,6 +898,134 @@ async fn try_key_unlock(
         .context("the security key could not unlock this vault")?;
     unlock_success(state, keys, org_keys).await?;
     Ok(())
+}
+
+// Err: nothing was stored, fall back to the password login.
+// Ok(res): the login is stored and stands; `res` is the unlock after it.
+#[cfg(feature = "fido2")]
+async fn try_passkey_login(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    email: &str,
+) -> Result<anyhow::Result<()>, crate::webauthn::KeyFailure> {
+    let (options, token) = rbw::actions::webauthn_assertion_options()
+        .await
+        .context("failed to get passkey login options")?;
+    let ui_url = rbw::config::Config::load()
+        .context("failed to load config for the security key")?
+        .ui_url();
+    let assertion = crate::webauthn::passkey_login(
+        sock,
+        environment,
+        &ui_url,
+        options.0,
+        email,
+    )
+    .await?;
+    let login =
+        rbw::actions::login_webauthn(&token.0, &assertion.device_response)
+            .await
+            .context("the server rejected the passkey")?;
+    if !email_matches(email, &login.access_token) {
+        // `login` (and its tokens) is dropped unsaved
+        return Err(anyhow::anyhow!(
+            "the passkey belongs to a different account"
+        )
+        .into());
+    }
+    let (kdf, iterations, memory, parallelism) =
+        rbw::actions::prelogin(email)
+            .await
+            .context("failed to get the KDF settings")?;
+    let db = load_db_or_new()?;
+    Ok(finish_passkey_login(
+        sock,
+        state,
+        environment,
+        login,
+        assertion.prf,
+        (kdf, iterations, memory, parallelism),
+        db,
+    )
+    .await)
+}
+
+#[cfg(feature = "fido2")]
+async fn finish_passkey_login(
+    sock: &mut crate::sock::Sock,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+    environment: &rbw::protocol::Environment,
+    login: rbw::api::WebauthnLogin,
+    prf: Option<rbw::locked::Vec>,
+    (kdf, iterations, memory, parallelism): (
+        rbw::api::KdfType,
+        u32,
+        Option<u32>,
+        Option<u32>,
+    ),
+    db: rbw::db::Db,
+) -> anyhow::Result<()> {
+    let mut db = store_login(
+        state.clone(),
+        login.access_token,
+        login.refresh_token,
+        kdf,
+        iterations,
+        memory,
+        parallelism,
+        login.protected_key,
+        db,
+    )
+    .await?;
+    if db.prf_options.is_empty() {
+        if let Some(option) = &login.prf_option {
+            db.prf_options = vec![option.clone()];
+            save_db(&db).await?;
+        }
+    }
+    // the login response's option belongs to the credential just used
+    let unlocked = match (prf, login.prf_option) {
+        (Some(prf), Some(option)) => {
+            let protected_private_key =
+                db.protected_private_key
+                    .as_deref()
+                    .context("failed to find protected private key in db")?;
+            rbw::actions::prf_unlock(
+                &prf,
+                &option,
+                protected_private_key,
+                &db.protected_org_keys,
+            )
+            .context("the passkey could not unlock this vault")
+        }
+        (Some(_), None) => Err(anyhow::anyhow!(
+            "the passkey has no encryption key for this account"
+        )),
+        (None, _) => {
+            Err(anyhow::anyhow!("the passkey returned no encryption key"))
+        }
+    };
+    let (keys, org_keys) = match unlocked {
+        Ok(keys) => keys,
+        Err(e) => {
+            log::info!("passkey unlock after login failed: {e:#}");
+            crate::webauthn::progress(
+                sock,
+                &format!("Logged in with the passkey, but {e:#}; using the master password."),
+            )
+            .await?;
+            prompt_master_password(
+                &format!(
+                    "Unlock the local database for '{}'",
+                    rbw::dirs::profile()
+                ),
+                environment,
+            )
+            .await?
+        }
+    };
+    unlock_success(state, keys, org_keys).await
 }
 
 async fn unlock_state(
@@ -2085,6 +2351,64 @@ mod tests {
             after_unlock_key_failure(KeyFailureKind::PinCancelled, true),
             UnlockNext::Stop
         );
+    }
+
+    #[test]
+    fn email_matches_cases() {
+        use base64::Engine as _;
+        let token = |claims: &str| {
+            format!(
+                "h.{}.s",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(claims)
+            )
+        };
+        assert!(super::email_matches(
+            "me@example.com",
+            &token(r#"{"email":"Me@Example.com"}"#)
+        ));
+        assert!(!super::email_matches(
+            "me@example.com",
+            &token(r#"{"email":"other@example.com"}"#)
+        ));
+        assert!(!super::email_matches(
+            "me@example.com",
+            &token(r#"{"sub":"x"}"#)
+        ));
+        assert!(!super::email_matches("me@example.com", "garbage"));
+    }
+
+    #[test]
+    fn login_falls_back_on_every_key_failure() {
+        use super::{after_login_key_failure, KeyFailureKind, LoginNext};
+        for kind in [
+            KeyFailureKind::KeyCancelled,
+            KeyFailureKind::PinCancelled,
+            KeyFailureKind::Other,
+        ] {
+            assert_eq!(
+                after_login_key_failure(kind, false),
+                LoginNext::Password
+            );
+        }
+        assert_eq!(
+            after_login_key_failure(KeyFailureKind::ClientGone, false),
+            LoginNext::Stop
+        );
+        // Ctrl+C at the PIN prompt: no email, no 2FA prompt
+        assert_eq!(
+            after_login_key_failure(KeyFailureKind::PinCancelled, true),
+            LoginNext::Stop
+        );
+    }
+
+    #[test]
+    fn login_key_decision_cases() {
+        use super::{login_key_decision, KeyLogin};
+        assert_eq!(login_key_decision(false, true), KeyLogin::Skip);
+        assert_eq!(login_key_decision(false, false), KeyLogin::Skip);
+        assert_eq!(login_key_decision(true, false), KeyLogin::NotBuilt);
+        assert_eq!(login_key_decision(true, true), KeyLogin::Try);
     }
 
     #[cfg(not(feature = "fido2"))]

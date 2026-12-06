@@ -76,7 +76,6 @@ fn prepare(
 }
 
 // Passkey login: discoverable credentials allowed, UV and PRF forced.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
 fn prepare_login(
     ui_url: &str,
     options: serde_json::Value,
@@ -329,7 +328,6 @@ fn credential_index(
     Ok(Some(index))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in Task 5/6"))]
 fn check_login_user(result: &SignResult, email: &str) -> anyhow::Result<()> {
     ensure!(
         result.assertion.credentials.is_some(),
@@ -443,13 +441,11 @@ pub async fn authenticate(
     Ok(assertion_token(result, &authentication)?)
 }
 
-#[expect(dead_code, reason = "wired in Task 5/6")]
 pub struct PasskeyAssertion {
     pub device_response: String,
     pub prf: Option<rbw::locked::Vec>,
 }
 
-#[expect(dead_code, reason = "wired in Task 5/6")]
 pub async fn passkey_login(
     sock: &mut crate::sock::Sock,
     environment: &rbw::protocol::Environment,
@@ -499,7 +495,6 @@ pub async fn prf_assertion(
 enum Select {
     // all allowed credentials belong to this account
     First,
-    #[expect(dead_code, reason = "wired in Task 5/6")]
     Email(String),
 }
 
