@@ -115,7 +115,10 @@ Within approach 1, how the agent tells the user to touch the key:
   Provider list = `TwoFactorProviders` when present, else the parsed keys of
   `TwoFactorProviders2` (unknown ids dropped). The new field is kept out of
   the `{error_res:?}` log line at the end of `classify_login_error` (skip it
-  in `Debug`): it carries the challenge and credential IDs.
+  in `Debug`): it carries the challenge and credential IDs. Scope: this
+  covers a successfully parsed response. The existing `warn!("{e}: {body}")`
+  lines on a parse failure (`api.rs` ~953, ~1042, ~1613) are left as they
+  are.
 - `error.rs`: `Error::TwoFactorRequired` gains
   `webauthn: Option<serde_json::Value>`, the non-null value under key `"7"`.
   `Error` derives `Debug`, so the same rule applies: the field is wrapped so
@@ -133,12 +136,21 @@ Within approach 1, how the agent tells the user to touch the key:
   - `prepare(ui_url, challenge)`: origin from `ui_url` (https, or http only
     for localhost); rpId defaults to the host and must equal it exactly,
     and a mismatch names both hosts and suggests `rbw config set ui_url`
-    (e.g. a config with `base_url` `https://api.bitwarden.com` gets that
-    host as `ui_url`, since `config.rs` only special-cases EU);
+    (`Config::ui_url()` in `config.rs` gains a special case for
+    `https://api.bitwarden.com`, mapping it to `https://vault.bitwarden.com`
+    next to the EU case, with a test: README says `base_url` defaults to
+    that URL, so US users may set it explicitly);
     AppID, when present, must be same-origin; non-empty challenge and
     allow-list of `public-key` credentials; user verification mapped from
     the request; timeout from the request clamped to 1-120 s (default
-    60 s). The timeout covers the PIN prompt and the touch together, as in
+    60 s). `use_ctap1_fallback` is **`false`**, unlike both sources: in
+    `authenticator` 0.5 `statemachine.rs` `sign`, `true` calls
+    `dev.downgrade_to_ctap1()` and forces the legacy U2F path, which would
+    make the PIN/UV handling dead code and fail on keys with U2F off. With
+    `false` the CTAP2 path (`ctap2::sign`) runs and sends `PresenceRequired`
+    once a device is in use, which the 3 s plug-in check relies on. Keys
+    registered as U2F in Bitwarden still work through the `appid`
+    extension. The timeout covers the PIN prompt and the touch together, as in
     the source. Client data JSON is built once, hashed, and the same bytes
     are sent back.
   - `authenticate(sock, environment, ui_url, challenge)`: `ui_url` comes from
@@ -158,11 +170,25 @@ Within approach 1, how the agent tells the user to touch the key:
     answered. Cancel: the device step ends with a `KeyCancelled` outcome,
     which falls through (below). The sign keeps running while the dialog is
     open, so a key plugged in at any time is used; the dialog is closed as
-    soon as the key answers. Once the key has answered, the request timeout
-    (server value clamped to 1-120 s, covering PIN and touch) applies; if it
-    expires before the dialog loop ends, the sign is restarted with the same
-    challenge, and a server rejection of a stale challenge is the fatal case
-    below.
+    soon as the key answers. The dialog wait is a `select!` over the key
+    answering, `CLIENT_GONE` and the confirm result. Bounds and failures:
+    - Client gone: the dialog is closed and the login ends (no
+      fall-through).
+    - The dialog itself times out (pinentry's `--timeout 120`) or pinentry
+      fails (no display, spawn error, an error other than cancel): outcome
+      `NoKey`, which ends the login with "no security key" and does **not**
+      fall through, so nothing is sent (no Email 2FA mail) to an absent
+      user.
+    - The OK loop runs at most 5 rounds; after the 5th OK with still no key
+      the outcome is `NoKey`.
+    - A sign that times out while no key has answered is restarted silently
+      with the same challenge. A key that first answers near the end of a
+      sign's timeout gets only the time left for PIN and touch; accepted as
+      rare (the user retries `rbw login`). Once the key has answered, the request timeout
+      (server value clamped to 1-120 s, covering PIN and touch) applies; if it
+      expires before the dialog loop ends, the sign is restarted with the same
+      challenge, and a server rejection of a stale challenge is the fatal case
+      below.
   - Status handling: presence/select-device → `Progress` "touch the key";
     PIN required / invalid PIN (with attempts left) → PIN through the
     agent's own `getpin` wrapper (so it ends when the client disconnects);
@@ -172,8 +198,10 @@ Within approach 1, how the agent tells the user to touch the key:
   - `assertion_token`: the returned credential must be in the allow list
     (or the only one in it); serialize `id`, `rawId`, `type`,
     `response.{authenticatorData, clientDataJson, signature, userHandle}`,
-    `extensions.appid`. The field names are checked against what the
-    Bitwarden web client sends before release.
+    `extensions.appid`. Field names match the Bitwarden web connector
+    (bitwarden/clients `apps/web/src/connectors/common-webauthn.ts` at
+    `51b9d34dd2`, read 2026-12-06: `authenticatorData`, `clientDataJson`,
+    `signature`; it sends no `userHandle`, the port's `null` is kept).
 - `actions.rs` `login`: WebAuthn goes first in the supported provider list
   when the feature is on (it is what the owner uses; Bitwarden's clients
   also rank it above OTP methods). The WebAuthn branch calls
@@ -225,7 +253,8 @@ chosen, none left returns the device error, client gone gives no
 fall-through, Cancel with none left gives "no security key". The plug-in
 dialog loop is driven by a fake status source in a test (no key for 3 s →
 confirm called; OK → wait again; Cancel → `KeyCancelled`; key answers →
-no dialog).
+no dialog; key answers while the dialog is open → dialog closed; client
+gone → login ends; confirm timeout or error → `NoKey`; 5 OKs → `NoKey`).
 
 The feature-off build is checked: the `lint` and `test` mise tasks gain a
 second run with `--no-default-features --features clipboard`, since
@@ -236,7 +265,11 @@ YubiKey, with and without a FIDO2 PIN set; Ctrl+C while waiting for touch
 ends the wait and the key stops blinking; with the key unplugged, the
 plug-in dialog appears within about 3 s, OK then plugging in the key
 logs in, and Cancel with TOTP also enabled goes to the TOTP prompt; Ctrl+C
-at the PIN prompt with Email 2FA enabled sends no mail.
+at the PIN prompt with Email 2FA enabled sends no mail; Ctrl+C at the
+plug-in dialog closes it and ends the login; with the key already plugged
+in, no dialog appears. Not tested: Linux and a tty pinentry
+(`pinentry-curses`), where the dialog and `Progress` lines share the
+terminal.
 
 ### Docs and records
 
@@ -248,8 +281,9 @@ at the PIN prompt with Email 2FA enabled sends no mail.
   falls back.
 - README installation (`cargo` section): on Linux a default build needs
   libudev and pkg-config (`libudev-dev`, `pkg-config`); musl builds use
-  `--no-default-features --features clipboard`. The same applies to
-  `tests/vw/e2e.sh`'s `cargo build`. `[package.metadata.deb]` `depends`
+  `--no-default-features --features clipboard`. `tests/vw/e2e.sh` is not
+  edited: it builds on the host, which on Linux now needs libudev; the
+  README note covers it. `[package.metadata.deb]` `depends`
   gains `libudev1`.
 - ADR 0006 "Skipped" table: a row for `authenticator` 0.5 and the old
   versions it holds (serde_cbor, aes 0.8, cbc 0.1, hkdf 0.12, base64 0.21,
@@ -263,7 +297,8 @@ at the PIN prompt with Email 2FA enabled sends no mail.
   skipped (overlaps, crate not picked); doy#395 pending (reference for
   release B, not to be taken whole); doy#355 skipped (desktop-app
   biometrics, not a YubiKey path). The existing pending row "doy#324 |
-  doy PR #355, #395 | Touch ID unlock" is edited, not duplicated. The
+  doy PR #355, #395 | Touch ID unlock" is split into two rows: #355
+  skipped, #395 pending. The
   ported row lists what was dropped from the sources: workflows,
   `flake.nix`, `justfile`, `kill_on_drop` in pinentry (this fork ends
   pinentry with SIGTERM), `config_pinentry_timeout` (this fork's `getpin`
@@ -271,9 +306,13 @@ at the PIN prompt with Email 2FA enabled sends no mail.
   hunks in `src/actions.rs`, `daemon.rs`, `commands.rs`, `dirs.rs`, the
   `account` parameter and the `async`/`pub` `config_pinentry` change.
 - `LONG_VERSION` already credits Philipp Schmitt; add Frederik Schwan
-  (author of doy#383).
+  (GitHub `freswa`, author of https://github.com/doy/rbw/pull/383, read
+  2026-12-06).
 - `CHANGELOG.md` Unreleased entry (released as 1.20.0), opening with
-  "After upgrading, run `rbw stop-agent`" like 1.19.0 and 1.19.1.
+  "After upgrading, run `rbw stop-agent`" like 1.19.0 and 1.19.1, and with
+  a "Changed" line: accounts with WebAuthn plus another method, logging in
+  without the key (e.g. over SSH), now see the plug-in dialog after 3 s and
+  press Cancel to reach the other method.
 
 ## Left to the builder
 
