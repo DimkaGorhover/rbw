@@ -1,6 +1,6 @@
 # TUI icons and emphasis
 
-Date: 2026-12-06. Status: draft.
+Date: 2026-12-06. Status: approved.
 
 ## Intent
 
@@ -82,7 +82,7 @@ A is the only one that keeps tests deterministic without new machinery.
   (anti-goal above), and so does a wrong-typed value (`3`, `null`).
   `rbw config set tui_icons <bad>` errors and leaves the file unchanged; it
   accepts the three values in lowercase only. The key is always written to
-  the file, so `rbw config show` lists it. *My call; confirm at the gate.*
+  the file, so `rbw config show` lists it. *Confirmed at the spec gate.*
   Lenient means a `deserialize_with` like `lenient_generator`, not a plain
   `#[serde(default)]` (which fails on `3` / `null`). On fallback `load_from`
   logs a warning, as it does for `lock_timeout == 0`; the next save of any
@@ -158,7 +158,7 @@ Each must be one codepoint.
   `Details` gets the selected entry's kind icon, and stays plain when nothing
   is selected. The `rbw` search pane, `Views` and the popup titles stay plain:
   decision 3's "pane titles" is read as the panes whose content changes
-  (Items, Details). *My call; confirm at the gate.* Sidebar and `Items` title
+  (Items, Details). *Confirmed at the spec gate.* Sidebar and `Items` title
   icons are chosen from `sidebar::View`, never from the label string (a
   folder named "Login" gets the folder icon).
 - **Sidebar:** each row is `icon label … count`, the count right-aligned and
