@@ -57,7 +57,8 @@ must leave room for more types.
   Ctrl+C on a dirty form asks too. Accepted losses, documented in the
   README: Ctrl+L and the agent's lock timeout discard an unsaved form
   without asking (a long note can outlive the lock timeout, since the
-  form makes no agent calls).
+  form makes no agent calls), and so does a failed lock poll, since
+  `is_locked` counts any agent socket error as locked.
 - Opening pinentry over the alternate screen: `create` runs unsuspended
   and never prompts (`Encrypt` does not open pinentry and `create` does not
   call `unlock()`); only the unlock before it runs `suspended`.
@@ -115,10 +116,12 @@ must leave room for more types.
 
 ### Bin (`src/bin/rbw/`)
 
-- `Draft`: the plaintext item. It owns `Zeroizing<String>` buffers, is
-  moved (never cloned) from the form into `create`, and is dropped when
-  `create` returns. (`FakeBackend` keeps the drafts it gets: test only.)
-- `commands::create(draft) -> anyhow::Result<Created>`, with
+- `Draft`: the plaintext item, built from the form, owning
+  `Zeroizing<String>` buffers. `create` borrows it (`&Draft`), so on
+  `Err` the form keeps its input; the form and its draft are dropped only
+  on `Ok`, cancel, lock or quit. (`FakeBackend` records a clone: test
+  only.)
+- `commands::create(&Draft) -> anyhow::Result<Created>`, with
   `Created { id: Option<String>, warning: Option<String> }`.
   `Err` means nothing was created; `Ok` means the server accepted the
   item. It sits beside `add_login` but shares nothing that prompts: it does
@@ -129,11 +132,13 @@ must leave room for more types.
   Tokens are stored whether the POST succeeded or failed; a store failure
   never turns `Ok` into `Err` (unlike `add_login`'s `store_tokens(..)?; res?`), and when both fail the POST error wins.
   - Failure before the POST (encryption, token refresh), a connect error
-    (`reqwest::Error::is_connect()`), or an HTTP error status: plain `Err`,
+    (`reqwest::Error::is_connect()`), or an HTTP 4xx status: plain `Err`,
     nothing was created.
-  - Any other transport error (timeout, body error after the request was
-    sent): `Err` marked ambiguous (a distinct error type or variant the
-    TUI can test for); the item may exist.
+  - An HTTP 5xx (a proxy's 502/504 can follow a create) or any other
+    transport error (timeout, body error after the request was sent):
+    `Err` marked ambiguous (a distinct error type or variant the TUI can
+    test for); the item may exist.
+  - The classification is a pure function of the error, unit-tested.
   - POST accepted but storing tokens fails: `Ok` with `warning`
     "saving tokens failed: ...".
 - What is sent: a name trimmed of surrounding whitespace (must be
@@ -153,14 +158,18 @@ must leave room for more types.
 
 ### TUI (`src/bin/rbw/tui/`)
 
-- New `Backend` method `create(draft) -> anyhow::Result<Created>`; the
+- New `Backend` method `create(&Draft) -> anyhow::Result<Created>`; the
   existing `sync()` runs after it. `FakeBackend` implements `create`,
   records the drafts it gets, and can be told to fail `create`, return a
   warning, or fail `sync`.
 - Folder list: a new `Backend::folders() -> anyhow::Result<Vec<(id, name)>>` calls the existing `rbw::actions::list_folders` (every folder,
   empty ones too) and decrypts the names with one `decrypt_many`
-  (`prompt: false`: folder names are not protected). Run when Ctrl+N opens
-  the chooser. If it fails, the list falls back to the distinct
+  (`prompt: false`: folder names are not protected). It loads the db and
+  stores refreshed tokens whether the list call succeeded or failed (a
+  rotated refresh token must not be lost); a store failure only triggers
+  the fallback list. It calls neither `unlock()` nor `folder_id()`. Run
+  when Ctrl+N opens the chooser; the call blocks the TUI (up to the
+  client's timeouts on a dead network: accepted, noted in the ADR). If it fails, the list falls back to the distinct
   `folder_id`s of the listed entries (from `self.db`, joined by entry id,
   since `ListEntry` has only the name) and the status says "folders:
   offline list". Sorted by name, then "No folder"; one row per id, so two
@@ -222,9 +231,11 @@ must leave room for more types.
     classes is not possible since 5 > 4.
   - Passphrase: 3 to 20 words from the EFF long list, space-separated
     (the existing diceware).
+    - Only the rows of the current mode are shown (Password: length and
+      the five toggles; Passphrase: word count).
   - Keys: Up/Down move between options; Left/Right change the focused
-    option (mode, length by 1, toggles); PageUp/PageDown change the length
-    by 10; Space toggles; Ctrl+G regenerates; Ctrl+R reveals the preview
+    option (mode, length or word count by 1, toggles), clamped at the
+    bounds; PageUp/PageDown change the password length by 10, clamped; Space toggles; Ctrl+G regenerates; Ctrl+R reveals the preview
     (masked by default, like the password row); Enter puts the preview in
     the password row (replacing it) and closes; Esc closes without
     changing anything.
@@ -233,13 +244,21 @@ must leave room for more types.
   - Library: a new `rbw::pwgen::generate(&Options) -> Zeroizing<String>`
     beside `pwgen`, with `Options { mode, length, upper, lower, digits, symbols, avoid_ambiguous, words }`, serde for the config; `pwgen` and
     the CLI stay as they are. Uses the existing `rand` (`OsRng`-backed
-    `rand::rng()`).
-  - Persistence: `Config` gains `password_generator: Option<pwgen::Options>` (`#[serde(default)]`). Defaults when absent:
+    `rand::rng()`). `Options::normalized()` clamps length to 5-128 and
+    words to 3-20 and turns all four classes back on if none is; it runs
+    when the options are loaded from config and again inside `generate`,
+    so a hand-edited config never yields a short or empty password or a
+    panic.
+  - Persistence: `Config` gains `password_generator: Option<pwgen::Options>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`, so
+    `rbw config show` is unchanged until the popup saves). Defaults when absent:
     Password, 16, all four classes on, avoid ambiguous off, 5 words.
     Enter reloads the config from disk, sets the key and saves (atomic,
     through the existing `Config::save`), so a concurrent `rbw config set`
-    is not undone; Esc saves nothing. A failed save is a status message,
-    the password is still filled. Older `rbw` builds ignore the key when
+    is not undone; if that load fails nothing is written (never
+    `unwrap_or_else(Config::new)`, which would wipe email and URLs).
+    Esc saves nothing. A failed load or save is a status message; the
+    password is still filled. The popup opens with the saved settings.
+    Saving goes through a `Backend` method so tests can see it. Older `rbw` builds ignore the key when
     loading, but their `rbw config set` drops it (accepted, noted in the
     ADR). The agent does not read it, so no agent restart.
   - Lock or Ctrl+L with the popup open drops it with the form.
@@ -250,8 +269,10 @@ must leave room for more types.
      exactly once per Ctrl+S.
   1. `create` returns `Err`: the form stays open, buffers kept, error in
      the status line. If the error is ambiguous, the TUI runs `sync` and
-     `reload` itself, keeps the form open, and the status says "save
-     failed; the item may exist: check the list before saving again".
+     `reload` itself, keeps the form open, and the status says whether an
+     entry with the draft's name now exists ("save failed, but an item
+     named X now exists: Esc to discard this form" or "save failed; no
+     item named X found: Ctrl+S to retry").
   1. `create` returns `Ok`: the item exists. The form and its buffers are
      dropped at once. Then `sync` and `reload`; a failure there is only a
      status "created; sync failed: ..." and never posts again. The status
@@ -293,11 +314,15 @@ must leave room for more types.
 - Unit, library: `pwgen::generate` length, classes (each enabled class
   present, disabled ones absent, avoid-ambiguous excludes its set) and
   passphrase word count; `Options` serde round trip and the defaults
-  when the config has no key; `CiphersPostReq` JSON for a login with fields and for a
+  when the config has no key; `Options::normalized` for length 2 and
+  5000, words 0, all classes off; `config show` output unchanged when the
+  key is absent; `CiphersPostReq` JSON for a login with fields and for a
   secure note (exact keys above); `Client::add` id parsing (`id`, `Id`,
   absent, unparsable body after 200); Card, Identity and SshKey still
   `UnsupportedEntryType`.
-- Unit, bin: the draft-to-request mapping (dropped empty rows, Boolean
+- Unit, bin: `create`'s error classification (connect, 4xx, 5xx,
+  timeout, token-store failure staying `Ok` with a warning); the
+  draft-to-request mapping (dropped empty rows, Boolean
   rows, trimmed name, Boolean text).
 - `TestBackend`/`FakeBackend` flows:
   - open, fill, save calls `create` once with the expected draft,
@@ -312,7 +337,13 @@ must leave room for more types.
     turned off; Enter saves the settings (through a `Backend` method, so
     `FakeBackend` records it) and Esc does not;
   - Ctrl+C on a dirty form asks, a second Ctrl+C quits, another key
-    cancels; Ctrl+C on a clean form quits at once;
+    cancels; Ctrl+C on a clean form quits at once; the same with the
+    generator popup open over a dirty form; Ctrl+C and Ctrl+L in the type
+    chooser;
+  - the popup opens with the saved settings; a failed settings load or
+    save still fills the password and shows a status; the save path
+    re-reads the config;
+  - ambiguous create: the status names whether the item now exists;
   - Ctrl+R toggles; masked rendering;
   - Ctrl+D removes a row; field type change keeps the value;
   - Ctrl+L and lock during the form (and with the popup open) drop it;
