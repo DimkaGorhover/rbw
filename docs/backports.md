@@ -77,7 +77,7 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | deade1e | feature/confirm_ssh (4c1389e), doy PR #335 | Per-use confirmation for SSH signing | P2 | pending | — | Release 3; also NanShanFish's GUI-pinentry variant |
 | neumannt | 6ae6b8d | Pinentry over ssh: drop `DBUS_SESSION_BUS_ADDRESS`; empty env = unset | P2 | pending | — | Builds on 1af07e7 |
 | NanShanFish | d02e5ae6, f6b51cea, 4c392607 | `edit --field`; keep URI match types on edit | P2 | pending | — |  |
-| doy#324 | doy PR #395 | Touch ID unlock, YubiKey `ctap-hid-fido2` | P2 | pending | — | macOS; reference for release B (hmac-secret), not to be taken whole |
+| doy#324 | doy PR #395 | Touch ID unlock, YubiKey `ctap-hid-fido2` | P2 | reference | — | Flow shape used for release B ([ADR 0009](adr/0009-passkey-login-prf-unlock.md)); `ctap-hid-fido2`, the `needs_login` relaxation, Touch ID and multi-account not taken |
 | doy#349 | neumannt 0b71497 | SSO hangs waiting for the browser callback | P3 | pending | — | No SSO org to test with |
 | neumannt | be534a9 | `rbw show` without secrets | P3 | pending | — |  |
 | nadzyah | — | Man page (doy PR #360) | P3 | pending | — |  |

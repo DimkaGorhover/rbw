@@ -14,7 +14,8 @@ maintaining the necessary state.
 ## This fork
 
 This is a fork of [doy/rbw](https://github.com/doy/rbw), which has had no
-commits or releases since 1.15.0.
+commits or releases since 1.15.0. Besides fixes taken from other forks, it can
+log in and unlock with a security key (see *Unlock with a security key*).
 
 ## Installation
 
@@ -235,6 +236,38 @@ again. Cancel, or Cancel at the key's PIN prompt, goes on to the next method.
 Any other failure ends the login with its error, including a dialog that
 cannot be shown (no display) or times out. The key's relying party is
 the host of `ui_url`; on Bitwarden cloud that is `vault.bitwarden.com`.
+
+### Unlock with a security key
+
+With `rbw config set fido2_unlock true`, `rbw login` and `rbw unlock` try a
+Bitwarden passkey on a security key before the master password. `rbw login`
+logs in with the passkey (no master password, no 2FA); `rbw unlock`, and every
+unlock the agent does by itself (for example for the SSH agent), decrypts the
+vault with the key.
+
+Requirements:
+
+* The passkey is registered in the Bitwarden web vault with "use for
+  encryption".
+* The key is a USB or NFC security key. iCloud, Google and phone passkeys do
+  not work.
+* The account has a master password. Accounts without one (SSO trusted
+  devices, key connector) are not supported.
+
+Everything falls back to the master password:
+
+* Passkey login that fails or is cancelled for any reason goes on with the
+  password login and then 2FA. If the passkey login worked but the unlock did
+  not, rbw asks for the master password and the login stands.
+* `rbw unlock` falls back to the master password on every failure, such as no
+  key, Cancel, or a key without a usable passkey. If the vault has no
+  passkey with encryption, rbw prints a hint first. Several passkeys on one
+  key may return no secret; that also falls back.
+* Only a client hangup (Ctrl+C) stops the attempt.
+* Entries with master password re-prompt still ask for the master password.
+
+When no client is attached (SSH agent), the PIN is asked through pinentry:
+enter the PIN, then touch the key.
 
 ## Related projects
 
