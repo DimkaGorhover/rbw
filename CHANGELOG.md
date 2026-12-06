@@ -14,6 +14,8 @@
   build cache (`mbx`, a mise tool), so a new worktree reuses compiled
   dependencies instead of building them from scratch. `target/` becomes a
   link into the mbx cache.
+* 🛠️ `mise run release` stops when the README's mise and cargo install pins
+  are not the version being released.
 
 ## [1.23.0] - 2026-12-06
 

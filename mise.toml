@@ -161,6 +161,10 @@ if [[ -z "${notes//[[:space:]]/}" ]]; then
   echo "CHANGELOG.md has no '## [${version}]' section" >&2
   exit 1
 fi
+if ! grep -qF "tag:${tag}\"" README.md || ! grep -qF -- "--tag ${tag} " README.md; then
+  echo "README.md install pins are not ${tag}" >&2
+  exit 1
+fi
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   echo "working tree has uncommitted changes" >&2
   exit 1
