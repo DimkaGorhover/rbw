@@ -40,6 +40,8 @@ function getpin() {
     title=""
     prompt=""
     desc=""
+    ok_label=""
+    cancel_label=""
 
     while IFS=' ' read -r command args ; do
         case "$command" in
@@ -54,6 +56,28 @@ function getpin() {
             SETPROMPT)
                 prompt="$args"
                 echo 'OK'
+                ;;
+            SETOK)
+                ok_label="$args"
+                echo 'OK'
+                ;;
+            SETCANCEL)
+                cancel_label="$args"
+                echo 'OK'
+                ;;
+            CONFIRM)
+                cmd="SETTITLE $title\n"
+                cmd+="SETDESC $desc\n"
+                cmd+="SETOK $ok_label\n"
+                cmd+="SETCANCEL $cancel_label\n"
+                cmd+="CONFIRM\n"
+
+                # the last line is the user's answer: OK, or ERR on cancel
+                set +e
+                answer="$(printf '%b' "$cmd" | pinentry "$@" | grep -E "^(OK|ERR)" | tail -n 1)"
+                set -e
+
+                echo "${answer:-ERR Not confirmed}"
                 ;;
             GETPIN)
                 if [[ "$prompt" == "Master Password" ]]; then

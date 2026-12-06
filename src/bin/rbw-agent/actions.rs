@@ -235,7 +235,9 @@ pub async fn login(
                                                 continue;
                                             }
                                             KeyNext::NoSecurityKey => {
-                                                anyhow::bail!("no security key")
+                                                anyhow::bail!(
+                                                    "security key cancelled and no other two-step login method is available"
+                                                )
                                             }
                                             KeyNext::Stop => {
                                                 return Err(match failure {

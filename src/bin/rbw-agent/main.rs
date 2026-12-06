@@ -74,6 +74,7 @@ fn real_main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info"),
     )
+    .filter_module("authenticator", log::LevelFilter::Warn)
     .init();
 
     let no_daemonize = std::env::args()

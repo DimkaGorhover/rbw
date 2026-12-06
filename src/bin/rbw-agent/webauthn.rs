@@ -206,6 +206,7 @@ enum PlugIn<T> {
     Answered(T),
     Cancelled,
     NoKey,
+    DialogFailed(rbw::error::Error),
     ClientGone,
 }
 
@@ -241,7 +242,7 @@ where
             confirmed = confirm() => match confirmed {
                 Ok(true) => {}
                 Ok(false) => return PlugIn::Cancelled,
-                Err(_) => return PlugIn::NoKey,
+                Err(err) => return PlugIn::DialogFailed(err),
             },
         }
     }
@@ -352,7 +353,14 @@ pub async fn authenticate(
         PlugIn::Answered(answer) => answer?,
         PlugIn::Cancelled => return Err(KeyFailure::KeyCancelled),
         PlugIn::NoKey => {
-            return Err(KeyFailure::Other(anyhow::anyhow!("no security key")))
+            return Err(KeyFailure::Other(anyhow::anyhow!(
+                "no security key found after {PLUG_IN_ROUNDS} tries"
+            )))
+        }
+        PlugIn::DialogFailed(err) => {
+            return Err(KeyFailure::Other(
+                anyhow::Error::from(err).context("plug-in dialog failed"),
+            ))
         }
         PlugIn::ClientGone => return Err(KeyFailure::ClientGone),
     };
@@ -816,7 +824,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn plug_in_confirm_error_is_no_key() {
+    async fn plug_in_confirm_error_is_dialog_failed() {
         let calls = std::cell::Cell::new(0);
         let outcome = plug_in_loop(
             std::future::pending::<()>(),
@@ -829,7 +837,7 @@ mod tests {
             WAIT,
         )
         .await;
-        assert!(matches!(outcome, PlugIn::NoKey));
+        assert!(matches!(outcome, PlugIn::DialogFailed(_)));
         assert_eq!(calls.get(), 1);
     }
 

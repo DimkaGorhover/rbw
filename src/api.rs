@@ -1925,6 +1925,30 @@ mod test {
     }
 
     #[test]
+    fn two_factor_keeps_sso_email_session_token() {
+        for key in ["SsoEmail2faSessionToken", "ssoEmail2faSessionToken"] {
+            let mut body = serde_json::json!({
+                "error": "invalid_grant",
+                "error_description": "Two factor required.",
+                "TwoFactorProviders": ["1"],
+            });
+            body[key] = "sso-session".into();
+            let res: ConnectErrorRes = serde_json::from_value(body).unwrap();
+            let Error::TwoFactorRequired {
+                sso_email_2fa_session_token,
+                ..
+            } = classify_login_error(&res, 400)
+            else {
+                panic!("expected two-factor challenge");
+            };
+            assert_eq!(
+                sso_email_2fa_session_token.as_deref(),
+                Some("sso-session")
+            );
+        }
+    }
+
+    #[test]
     fn two_factor_camel_case_without_legacy_list() {
         let (providers, webauthn) = two_factor(serde_json::json!({
             "twoFactorProviders2": {"7": {"challenge": "AQID"}, "0": null, "99": null},
