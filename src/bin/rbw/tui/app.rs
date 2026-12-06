@@ -12,6 +12,8 @@ use super::sidebar::{self, View};
 /// Everything the TUI asks of the agent and the terminal. `prompt: false`
 /// never opens pinentry: what needs the master password fails with
 /// "master password required" (per item in `decrypt_many`).
+// release builds: App calls create, folders and the generator from Task 7
+#[allow(dead_code)]
 pub trait Backend {
     fn decrypt_many(
         &self,
@@ -41,6 +43,19 @@ pub trait Backend {
     fn open_url(&self, url: &str) -> anyhow::Result<()>;
     fn reload(&self) -> anyhow::Result<rbw::db::Db>;
     fn record_usage(&self, id: &str);
+    /// never prompts and never syncs; `Err` means nothing was created,
+    /// unless it is a `MayExist`
+    fn create(
+        &self,
+        draft: &crate::draft::Draft,
+    ) -> anyhow::Result<crate::draft::Created>;
+    /// `(id, decrypted name)` of every folder
+    fn folders(&self) -> anyhow::Result<Vec<(String, String)>>;
+    fn generator(&self) -> anyhow::Result<rbw::pwgen::Options>;
+    fn save_generator(
+        &self,
+        opts: &rbw::pwgen::Options,
+    ) -> anyhow::Result<()>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -825,6 +840,23 @@ pub mod test_support {
         pub totp_fails: bool,
         /// `totp` always fails, as with a seed that isn't base32
         pub bad_seed: bool,
+        /// every draft `create` was given
+        pub drafts: RefCell<Vec<crate::draft::Draft>>,
+        /// `create` fails with a plain error
+        pub create_fails: bool,
+        /// `create` fails with `MayExist`
+        pub create_may_exist: bool,
+        pub create_warning: Option<String>,
+        pub created_id: Option<String>,
+        /// appended to what `reload` returns once a draft was created
+        pub after_create: Vec<ListEntry>,
+        pub sync_fails: bool,
+        pub folders: Vec<(String, String)>,
+        pub folders_fail: bool,
+        pub generator: rbw::pwgen::Options,
+        pub generator_fails: bool,
+        pub saved_generator: RefCell<Option<rbw::pwgen::Options>>,
+        pub save_generator_fails: bool,
     }
 
     impl FakeBackend {
@@ -911,7 +943,9 @@ pub mod test_support {
             Ok(())
         }
         fn sync(&self) -> anyhow::Result<()> {
-            self.call("sync".to_string())
+            self.call("sync".to_string())?;
+            anyhow::ensure!(!self.sync_fails, "sync failed");
+            Ok(())
         }
         fn lock(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("lock".to_string());
@@ -923,10 +957,48 @@ pub mod test_support {
         }
         fn reload(&self) -> anyhow::Result<rbw::db::Db> {
             self.call("reload".to_string())?;
-            Ok(db(&self.entries))
+            let mut entries = self.entries.clone();
+            if !self.drafts.borrow().is_empty() {
+                entries.extend(self.after_create.iter().cloned());
+            }
+            Ok(db(&entries))
         }
         fn record_usage(&self, id: &str) {
             self.calls.borrow_mut().push(format!("record_usage {id}"));
+        }
+        fn create(
+            &self,
+            draft: &crate::draft::Draft,
+        ) -> anyhow::Result<crate::draft::Created> {
+            self.call("create".to_string())?;
+            self.drafts.borrow_mut().push(draft.clone());
+            anyhow::ensure!(!self.create_fails, "server said no");
+            if self.create_may_exist {
+                return Err(
+                    crate::draft::MayExist("timed out".to_string()).into()
+                );
+            }
+            Ok(crate::draft::Created {
+                id: self.created_id.clone(),
+                warning: self.create_warning.clone(),
+            })
+        }
+        fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
+            anyhow::ensure!(!self.folders_fail, "folders failed");
+            Ok(self.folders.clone())
+        }
+        fn generator(&self) -> anyhow::Result<rbw::pwgen::Options> {
+            anyhow::ensure!(!self.generator_fails, "generator failed");
+            Ok(self.generator)
+        }
+        fn save_generator(
+            &self,
+            opts: &rbw::pwgen::Options,
+        ) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("save_generator".to_string());
+            anyhow::ensure!(!self.save_generator_fails, "save failed");
+            *self.saved_generator.borrow_mut() = Some(*opts);
+            Ok(())
         }
     }
 
@@ -955,7 +1027,7 @@ pub mod test_support {
                 id: e.id.clone(),
                 org_id: None,
                 folder: e.folder.clone(),
-                folder_id: None,
+                folder_id: e.folder.as_ref().map(|f| format!("{f}-id")),
                 name: e.name.clone(),
                 data: match e.kind {
                     Kind::Login => rbw::db::EntryData::Login {
@@ -1027,6 +1099,38 @@ pub mod test_support {
 mod tests {
     use super::test_support::{app_with, login, FakeBackend};
     use super::*;
+
+    fn blank_draft() -> crate::draft::Draft {
+        use zeroize::Zeroizing;
+        let z = || Zeroizing::new(String::new());
+        crate::draft::Draft {
+            kind: crate::draft::DraftKind::SecureNote,
+            name: Zeroizing::new("n".to_string()),
+            username: z(),
+            password: z(),
+            totp: z(),
+            notes: z(),
+            uris: vec![],
+            fields: vec![],
+            folder_id: None,
+        }
+    }
+
+    #[test]
+    fn test_fake_backend_create_records() {
+        let b = FakeBackend::default();
+        b.create(&blank_draft()).unwrap();
+        b.create(&blank_draft()).unwrap();
+        assert_eq!(b.drafts.borrow().len(), 2);
+        assert_eq!(*b.calls.borrow(), ["create", "create"]);
+
+        let b = FakeBackend {
+            create_may_exist: true,
+            ..Default::default()
+        };
+        let e = b.create(&blank_draft()).unwrap_err();
+        assert!(e.is::<crate::draft::MayExist>());
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)

@@ -80,7 +80,11 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        let file = crate::dirs::config_file();
+        Self::load_from(&crate::dirs::config_file())
+    }
+
+    pub fn load_from(file: &std::path::Path) -> Result<Self> {
+        let file = file.to_path_buf();
         let mut fh = std::fs::File::open(&file).map_err(|source| {
             Error::LoadConfig {
                 source,
@@ -103,7 +107,11 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        let file = crate::dirs::config_file();
+        self.save_to(&crate::dirs::config_file())
+    }
+
+    pub fn save_to(&self, file: &std::path::Path) -> Result<()> {
+        let file = file.to_path_buf();
         let json = serde_json::to_string(self).map_err(|source| {
             Error::SaveConfigJson {
                 source,
@@ -231,6 +239,21 @@ pub async fn device_id(config: &Config) -> Result<String> {
     }
 }
 
+/// Sets only `password_generator`, keeping the rest of the config. A config
+/// that fails to load is an error: it is never replaced by a fresh one.
+pub fn save_password_generator(opts: &crate::pwgen::Options) -> Result<()> {
+    save_password_generator_at(&crate::dirs::config_file(), opts)
+}
+
+pub fn save_password_generator_at(
+    file: &std::path::Path,
+    opts: &crate::pwgen::Options,
+) -> Result<()> {
+    let mut c = Config::load_from(file)?;
+    c.password_generator = Some(*opts);
+    c.save_to(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +296,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.password_generator.unwrap().length, 5);
+    }
+
+    #[test]
+    fn test_save_generator_rereads_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let opts = Options {
+            length: 30,
+            ..Default::default()
+        };
+
+        assert!(save_password_generator_at(&file, &opts).is_err());
+        assert!(!file.exists());
+
+        std::fs::write(&file, r#"{"email":"a@b","base_url":"https://x"}"#)
+            .unwrap();
+        save_password_generator_at(&file, &opts).unwrap();
+        let c = Config::load_from(&file).unwrap();
+        assert_eq!(c.email.as_deref(), Some("a@b"));
+        assert_eq!(c.base_url.as_deref(), Some("https://x"));
+        assert_eq!(c.password_generator, Some(opts));
     }
 }

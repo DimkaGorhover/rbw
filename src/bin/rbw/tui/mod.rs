@@ -227,6 +227,44 @@ impl Backend for Real {
         crate::actions::copy_totp(item, prompt)
     }
 
+    fn create(
+        &self,
+        draft: &crate::draft::Draft,
+    ) -> anyhow::Result<crate::draft::Created> {
+        crate::commands::create(draft)
+    }
+
+    fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
+        let folders = crate::commands::folders()?;
+        let items =
+            folders.iter().map(|(_, n)| feed::folder_item(n)).collect();
+        let names = crate::actions::decrypt_many(items, false)?;
+        anyhow::ensure!(
+            names.len() == folders.len(),
+            "agent answered wrongly"
+        );
+        folders
+            .into_iter()
+            .zip(names)
+            .map(|((id, _), name)| {
+                name.map(|n| (id, n)).map_err(|e| anyhow::anyhow!(e))
+            })
+            .collect()
+    }
+
+    fn generator(&self) -> anyhow::Result<rbw::pwgen::Options> {
+        Ok(rbw::config::Config::load()?
+            .password_generator
+            .unwrap_or_default())
+    }
+
+    fn save_generator(
+        &self,
+        opts: &rbw::pwgen::Options,
+    ) -> anyhow::Result<()> {
+        Ok(rbw::config::save_password_generator(opts)?)
+    }
+
     fn is_locked(&self) -> bool {
         crate::actions::unlocked().is_err()
     }

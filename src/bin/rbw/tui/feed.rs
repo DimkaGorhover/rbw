@@ -44,13 +44,13 @@ pub enum FieldValue {
 const UNDECRYPTABLE: &str = "<undecryptable>";
 
 // vault text drawn in a single-line cell: no control chars, no line breaks
-fn one_line(s: &str) -> String {
+pub(super) fn one_line(s: &str) -> String {
     crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ")
 }
 
 // folder names always decrypt with the user key: folders belong to the
 // user's vault, not to an organization
-fn folder_item(cipherstring: &str) -> DecryptItem {
+pub(super) fn folder_item(cipherstring: &str) -> DecryptItem {
     DecryptItem {
         cipherstring: cipherstring.to_string(),
         entry_key: None,
