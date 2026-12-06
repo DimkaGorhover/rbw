@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## 🔄 Changed
+
+* 🛠️ Commits are faster. The commit hook runs clippy on all features only;
+  the clipboard-only clippy pass moved to the push hook (`mise run lint`
+  still runs both, now as `lint:main` and `lint:features`).
+* 🛠️ The push hook skips `cargo test` when no Rust or Cargo file changed, and
+  `cargo deny` unless `Cargo.toml`, `Cargo.lock` or `deny.toml` changed.
+  `mise run ci` still runs everything.
+* 🛠️ Builds go through the [mr-boxington](https://github.com/jdx/mr-boxington)
+  build cache (`mbx`, a mise tool), so a new worktree reuses compiled
+  dependencies instead of building them from scratch. `target/` becomes a
+  link into the mbx cache.
+
 ## [1.23.0] - 2026-12-06
 
 ## ✨ Added
