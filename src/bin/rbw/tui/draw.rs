@@ -236,10 +236,11 @@ fn entry_line(
     .filter(|b| b.0)
     .map(|b| b.1)
     .collect();
+    // glyphs carry a trailing space; the user column brings its own two
     let badges = if badges.is_empty() {
         badges
     } else {
-        format!(" {badges}")
+        format!(" {}", badges.trim_end())
     };
     // icon and badges stay; the user or host gives way first, then the name
     let room =
@@ -247,6 +248,7 @@ fn entry_line(
     let sub = e
         .user
         .clone()
+        .filter(|s| !s.is_empty())
         .or_else(|| e.uris.first().map(|u| host(u)))
         .and_then(|s| {
             let fit = room.saturating_sub(unicode_width(&e.name) + 2);
@@ -1045,12 +1047,22 @@ mod tests {
         zed.user = Some("zu".into());
         let app = app_with(vec![badged("g", "GitHub", "me"), zed]);
         let buf = screen(&app, 100, 30);
-        find(&buf, "🔐 GitHub ⭐ 🔒 🕑   me");
+        find(&buf, "🔐 GitHub ⭐ 🔒 🕑  me");
         let (_, _, name) = find(&buf, "GitHub ⭐");
         assert!(name[0].modifier.contains(Modifier::BOLD));
         // Zed is not selected
         let (_, _, user) = find(&buf, "zu");
         assert_eq!(user[0].fg, DIM);
+    }
+
+    #[test]
+    fn test_list_row_empty_user_falls_back_to_host() {
+        let mut e = login("g", "GitHub");
+        e.user = Some(String::new());
+        e.uris = vec!["https://www.example.com/x".into()];
+        let app = app_with(vec![e]);
+        let buf = screen(&app, 100, 30);
+        find(&buf, "GitHub  example.com");
     }
 
     #[test]
@@ -1064,7 +1076,7 @@ mod tests {
         let mut app = app_with(vec![bank, github]);
         app.icons = TuiIcons::None;
         let buf = screen(&app, 100, 30);
-        find(&buf, "GitHub *   me");
+        find(&buf, "GitHub *  me");
         find(&buf, "Bank  me");
         assert!(buf.content().iter().all(|c| unicode_width(c.symbol()) < 2));
     }
@@ -1337,6 +1349,7 @@ mod tests {
     fn test_truncate_wide_chars() {
         assert_eq!(truncate("abc", 0), "");
         assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("日本語", 4), "日…");
         for w in 0..12 {
             for s in [
                 "日本語のフォルダ名",
