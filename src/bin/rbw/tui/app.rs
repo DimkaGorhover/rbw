@@ -104,6 +104,14 @@ const PAGE: usize = 10;
 const PAGE_ROWS: u16 = 10;
 // how often `tick` asks whether the agent locked while secrets are shown
 const LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+/// What a status message reports; picks its icon and colour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusKind {
+    Ok,
+    Warn,
+    Err,
+}
+
 const NO_CLIPBOARD: &str = "built without clipboard support";
 // a second left press on the same cell within this is a double click
 const DOUBLE_CLICK: std::time::Duration =
@@ -158,7 +166,7 @@ pub struct App {
     pub totp: Option<(String, u64, std::time::Instant)>,
     /// `tick` fetches no TOTP until the next ^R/^T or selection change
     pub totp_paused: bool,
-    pub status: Option<String>,
+    pub status: Option<(StatusKind, String)>,
     pub help: bool,
     pub clipboard: bool,
     pub icons: rbw::config::TuiIcons,
@@ -361,7 +369,10 @@ impl App {
             KeyCode::Char('s') if ctrl => {
                 if self.act(b, false, &|_| b.sync())?.is_some() {
                     match self.reload(b) {
-                        Ok(()) => self.status = Some("synced".to_string()),
+                        Ok(()) => {
+                            self.status =
+                                Some((StatusKind::Ok, "synced".to_string()));
+                        }
                         Err(e) => self.fail(&e),
                     }
                 }
@@ -538,12 +549,15 @@ impl App {
             if b.is_locked() {
                 self.drop_secrets();
                 self.totp_paused = true;
-                self.status = Some(if form_open {
-                    self.popup = None;
-                    "vault locked: new item discarded".to_string()
-                } else {
-                    "vault locked: secrets hidden".to_string()
-                });
+                self.status = Some((
+                    StatusKind::Warn,
+                    if form_open {
+                        self.popup = None;
+                        "vault locked: new item discarded".to_string()
+                    } else {
+                        "vault locked: secrets hidden".to_string()
+                    },
+                ));
             }
         }
         if self.totp_paused {
@@ -580,7 +594,7 @@ impl App {
     }
 
     fn fail(&mut self, e: &anyhow::Error) {
-        self.status = Some(format!("{e:#}"));
+        self.status = Some((StatusKind::Err, format!("{e:#}")));
     }
 
     fn drop_secrets(&mut self) {
@@ -623,8 +637,10 @@ impl App {
                 // the form ignores Ctrl+C, but drops its "discard?"
                 form.handle_key(key);
                 self.quit_pending = true;
-                self.status =
-                    Some("quit and discard? Ctrl+C again".to_string());
+                self.status = Some((
+                    StatusKind::Warn,
+                    "quit and discard? Ctrl+C again".to_string(),
+                ));
             }
             (KeyCode::Char('c'), _) if ctrl => return Ok(self.quit()),
             (KeyCode::Char('l'), _) if ctrl => return Ok(self.lock(b)),
@@ -713,12 +729,13 @@ impl App {
         if let Some(g) = generator {
             match g.handle_key(key) {
                 GenAction::None => {}
-                GenAction::Status(s) => self.status = Some(s),
+                GenAction::Status(k, s) => self.status = Some((k, s)),
                 GenAction::Accept => {
                     form.set_password(g.preview.clone());
                     if let Err(e) = b.save_generator(&g.opts) {
-                        self.status = Some(format!(
-                            "generator settings not saved: {e:#}"
+                        self.status = Some((
+                            StatusKind::Warn,
+                            format!("generator settings not saved: {e:#}"),
                         ));
                     }
                     *generator = None;
@@ -729,15 +746,16 @@ impl App {
         }
         match form.handle_key(key) {
             FormAction::None => {}
-            FormAction::Status(s) => self.status = Some(s),
+            FormAction::Status(k, s) => self.status = Some((k, s)),
             FormAction::Close => self.popup = None,
             FormAction::Save => self.save(b)?,
             FormAction::OpenGenerator => {
                 let opts = match b.generator() {
                     Ok(opts) => opts,
                     Err(e) => {
-                        self.status = Some(format!(
-                            "generator settings not loaded: {e:#}"
+                        self.status = Some((
+                            StatusKind::Warn,
+                            format!("generator settings not loaded: {e:#}"),
                         ));
                         rbw::pwgen::Options::default()
                     }
@@ -757,14 +775,17 @@ impl App {
         let draft = form.draft();
         if draft.name.trim().is_empty() {
             form.focus_name();
-            self.status = Some("name is required".to_string());
+            self.status =
+                Some((StatusKind::Err, "name is required".to_string()));
             return Ok(());
         }
         if b.is_locked() {
             if let Err(e) = suspended(b, &|| b.unlock())? {
                 self.popup = None;
-                self.status =
-                    Some(format!("vault locked: new item discarded: {e:#}"));
+                self.status = Some((
+                    StatusKind::Err,
+                    format!("vault locked: new item discarded: {e:#}"),
+                ));
                 return Ok(());
             }
         }
@@ -792,16 +813,26 @@ impl App {
                         })
                     });
                 self.status = Some(match found {
-                    Ok(true) => format!(
-                        "save failed, but {name} was created: Esc twice \
-                         to discard this form"
+                    Ok(true) => (
+                        StatusKind::Warn,
+                        format!(
+                            "save failed, but {name} was created: Esc twice \
+                             to discard this form"
+                        ),
                     ),
-                    Ok(false) => format!(
-                        "save failed; {name} was not created: Ctrl+S to retry"
+                    Ok(false) => (
+                        StatusKind::Err,
+                        format!(
+                            "save failed; {name} was not created: Ctrl+S to \
+                             retry"
+                        ),
                     ),
-                    Err(_) => format!(
-                        "save failed and sync failed: cannot tell whether \
-                         {name} was created; retrying may duplicate it"
+                    Err(_) => (
+                        StatusKind::Err,
+                        format!(
+                            "save failed and sync failed: cannot tell whether \
+                             {name} was created; retrying may duplicate it"
+                        ),
                     ),
                 });
             }
@@ -816,6 +847,7 @@ impl App {
         b: &dyn Backend,
         created: crate::draft::Created,
     ) -> anyhow::Result<()> {
+        let mut kind = StatusKind::Ok;
         let mut status = match b
             .sync()
             .map_err(|e| format!("sync failed: {e:#}"))
@@ -837,12 +869,16 @@ impl App {
                 self.on_select(b)?;
                 "created".to_string()
             }
-            Err(e) => format!("created; {e}"),
+            Err(e) => {
+                kind = StatusKind::Warn;
+                format!("created; {e}")
+            }
         };
         if let Some(w) = created.warning {
+            kind = StatusKind::Warn;
             status = format!("{status}; {w}");
         }
-        self.status = Some(status);
+        self.status = Some((kind, status));
         Ok(())
     }
 
@@ -858,7 +894,8 @@ impl App {
                 .map(|(id, name)| (Some(id), feed::one_line(&name)))
                 .collect()
         } else {
-            self.status = Some("folders: offline list".to_string());
+            self.status =
+                Some((StatusKind::Warn, "folders: offline list".to_string()));
             self.entries
                 .iter()
                 .filter_map(|e| {
@@ -1031,13 +1068,13 @@ impl App {
         missing: &str,
     ) -> anyhow::Result<()> {
         if !self.clipboard {
-            self.status = Some(NO_CLIPBOARD.to_string());
+            self.status = Some((StatusKind::Err, NO_CLIPBOARD.to_string()));
             return Ok(());
         }
         let (Some(id), Some((what, value))) =
             (self.current().map(|e| e.id.clone()), value)
         else {
-            self.status = Some(missing.to_string());
+            self.status = Some((StatusKind::Err, missing.to_string()));
             return Ok(());
         };
         let done = match value {
@@ -1050,20 +1087,20 @@ impl App {
         };
         if done.is_some() {
             b.record_usage(&id);
-            self.status = Some(format!("copied {what}"));
+            self.status = Some((StatusKind::Ok, format!("copied {what}")));
         }
         Ok(())
     }
 
     fn copy_totp(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         if !self.clipboard {
-            self.status = Some(NO_CLIPBOARD.to_string());
+            self.status = Some((StatusKind::Err, NO_CLIPBOARD.to_string()));
             return Ok(());
         }
         let Some((id, item)) = self.current().and_then(|e| {
             feed::totp_item(&self.db, &e.id).map(|i| (e.id.clone(), i))
         }) else {
-            self.status = Some("no TOTP".to_string());
+            self.status = Some((StatusKind::Err, "no TOTP".to_string()));
             return Ok(());
         };
         self.totp_paused = false;
@@ -1072,7 +1109,8 @@ impl App {
             .is_some()
         {
             b.record_usage(&id);
-            self.status = Some("copied TOTP code".to_string());
+            self.status =
+                Some((StatusKind::Ok, "copied TOTP code".to_string()));
         }
         Ok(())
     }
@@ -1133,11 +1171,12 @@ impl App {
                 .cloned()
         });
         let Some(uri) = uri else {
-            self.status = Some("no web address".to_string());
+            self.status =
+                Some((StatusKind::Err, "no web address".to_string()));
             return Ok(());
         };
         if self.act(b, false, &|_| b.open_url(&uri))?.is_some() {
-            self.status = Some(format!("opened {uri}"));
+            self.status = Some((StatusKind::Ok, format!("opened {uri}")));
         }
         Ok(())
     }
@@ -1475,6 +1514,10 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
     }
 
+    fn status(app: &App) -> Option<(StatusKind, &str)> {
+        app.status.as_ref().map(|(k, s)| (*k, s.as_str()))
+    }
+
     fn press(app: &mut App, b: &FakeBackend, keys: &[KeyEvent]) {
         for k in keys {
             assert_eq!(app.handle_key(*k, b).unwrap(), Outcome::Continue);
@@ -1622,7 +1665,7 @@ mod tests {
         };
         b.locked.set(true);
         press(&mut app, &b, &[ctrl('s')]);
-        assert_eq!(app.status.as_deref(), Some("agent is locked"));
+        assert_eq!(status(&app), Some((StatusKind::Err, "agent is locked")));
         assert_eq!(
             calls(&b),
             ["sync", "suspend", "unlock", "resume", "sync"]
@@ -1642,7 +1685,10 @@ mod tests {
             calls(&b),
             ["copy a-password(false)", "suspend", "unlock", "resume"]
         );
-        assert_eq!(app.status.as_deref(), Some("pinentry cancelled"));
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Err, "pinentry cancelled"))
+        );
     }
 
     #[test]
@@ -1734,7 +1780,7 @@ mod tests {
         app.on_select(&b).unwrap();
         press(&mut app, &b, &[ctrl('p')]);
         assert_eq!(calls(&b), Vec::<String>::new());
-        assert_eq!(app.status.as_deref(), Some("no password"));
+        assert_eq!(status(&app), Some((StatusKind::Err, "no password")));
     }
 
     #[test]
@@ -1744,7 +1790,7 @@ mod tests {
         let b = FakeBackend::default();
         press(&mut app, &b, &[key(KeyCode::Enter), ctrl('p')]);
         assert_eq!(calls(&b), Vec::<String>::new());
-        assert_eq!(app.status.as_deref(), Some(NO_CLIPBOARD));
+        assert_eq!(status(&app), Some((StatusKind::Err, NO_CLIPBOARD)));
     }
 
     #[test]
@@ -1813,7 +1859,10 @@ mod tests {
         };
         press(&mut app, &b, &[ctrl('r')]);
         assert!(app.revealed.is_some() && app.totp.is_none());
-        assert_eq!(app.status.as_deref(), Some("TOTP: invalid base32"));
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Err, "TOTP: invalid base32"))
+        );
         assert!(app.totp_paused);
     }
 
@@ -2028,7 +2077,10 @@ mod tests {
         assert_eq!(app.field_cursor, f.2);
         assert_eq!(copies(&b).len(), 1);
         let label = app.details[f.2].label.to_lowercase();
-        assert_eq!(app.status, Some(format!("copied {label}")));
+        assert_eq!(
+            app.status,
+            Some((StatusKind::Ok, format!("copied {label}")))
+        );
     }
 
     #[test]
@@ -2432,7 +2484,7 @@ mod tests {
         }
         assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
         assert!(app.popup.is_none());
-        assert_eq!(app.status.as_deref(), Some("created"));
+        assert_eq!(status(&app), Some((StatusKind::Ok, "created")));
         assert_eq!(app.query, "");
         assert_eq!(app.view, View::All);
         assert_eq!(app.current().unwrap().id, "new");
@@ -2444,7 +2496,7 @@ mod tests {
         let b = fake();
         open_form(&mut app, &b, false, "  ");
         press(&mut app, &b, &[key(KeyCode::Tab), ctrl('s')]);
-        assert_eq!(app.status.as_deref(), Some("name is required"));
+        assert_eq!(status(&app), Some((StatusKind::Err, "name is required")));
         assert_eq!(calls(&b), Vec::<String>::new());
         assert_eq!(form(&app).focused_line(), 0);
     }
@@ -2459,7 +2511,7 @@ mod tests {
         open_form(&mut app, &b, true, "acme");
         press(&mut app, &b, &[ctrl('s')]);
         assert_eq!(calls(&b), ["create", "flush_input"]);
-        assert_eq!(app.status.as_deref(), Some("server said no"));
+        assert_eq!(status(&app), Some((StatusKind::Err, "server said no")));
         assert_eq!(form(&app).draft().name.as_str(), "acme");
     }
 
@@ -2474,9 +2526,10 @@ mod tests {
         press(&mut app, &b, &[ctrl('s')]);
         assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
         assert!(app.popup.is_none());
-        let status = app.status.clone().unwrap();
-        assert!(status.starts_with("created"), "{status}");
-        assert!(status.contains("saving tokens failed: disk"), "{status}");
+        let (kind, text) = app.status.clone().unwrap();
+        assert_eq!(kind, StatusKind::Warn);
+        assert!(text.starts_with("created"), "{text}");
+        assert!(text.contains("saving tokens failed: disk"), "{text}");
 
         let mut app = app_with(vec![]);
         let b = FakeBackend {
@@ -2488,8 +2541,9 @@ mod tests {
         assert_eq!(calls(&b), ["create", "flush_input", "sync"]);
         assert_eq!(b.drafts.borrow().len(), 1);
         assert!(app.popup.is_none());
-        let status = app.status.clone().unwrap();
-        assert!(status.starts_with("created; sync failed"), "{status}");
+        let (kind, text) = app.status.clone().unwrap();
+        assert_eq!(kind, StatusKind::Warn);
+        assert!(text.starts_with("created; sync failed"), "{text}");
 
         let mut app = app_with(vec![]);
         let b = FakeBackend {
@@ -2501,8 +2555,8 @@ mod tests {
         assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
         assert!(app.popup.is_none());
         assert_eq!(
-            app.status.as_deref(),
-            Some("created; reload failed: disk")
+            status(&app),
+            Some((StatusKind::Warn, "created; reload failed: disk"))
         );
     }
 
@@ -2530,11 +2584,15 @@ mod tests {
                 },
                 "acme"
             ),
-            "save failed, but acme was created: Esc twice to discard this form"
+            (StatusKind::Warn, "save failed, but acme was created: Esc twice to discard this form".to_string())
         );
         assert_eq!(
             run(may_exist(), "acme"),
-            "save failed; acme was not created: Ctrl+S to retry"
+            (
+                StatusKind::Err,
+                "save failed; acme was not created: Ctrl+S to retry"
+                    .to_string()
+            )
         );
         assert_eq!(
             run(
@@ -2544,8 +2602,12 @@ mod tests {
                 },
                 "acme"
             ),
-            "save failed and sync failed: cannot tell whether acme was \
-             created; retrying may duplicate it"
+            (
+                StatusKind::Err,
+                "save failed and sync failed: cannot tell whether acme was \
+                 created; retrying may duplicate it"
+                    .to_string()
+            )
         );
         // a same-name item that was there before is not the new one
         assert_eq!(
@@ -2556,7 +2618,11 @@ mod tests {
                 },
                 " acme "
             ),
-            "save failed; acme was not created: Ctrl+S to retry"
+            (
+                StatusKind::Err,
+                "save failed; acme was not created: Ctrl+S to retry"
+                    .to_string()
+            )
         );
     }
 
@@ -2590,7 +2656,8 @@ mod tests {
         press(&mut app, &b, &[ctrl('s')]);
         // save() drops the form itself, before any tick
         assert!(app.popup.is_none());
-        let status = app.status.clone().unwrap();
+        let (kind, status) = app.status.clone().unwrap();
+        assert_eq!(kind, StatusKind::Err);
         assert!(
             status.starts_with("vault locked: new item discarded: "),
             "{status}"
@@ -2604,7 +2671,7 @@ mod tests {
     #[test]
     fn test_ctrl_c_confirm() {
         let b = fake();
-        let ask = Some("quit and discard? Ctrl+C again");
+        let ask = Some((StatusKind::Warn, "quit and discard? Ctrl+C again"));
 
         let mut app = app_with(vec![]);
         open_form(&mut app, &b, false, "");
@@ -2613,7 +2680,7 @@ mod tests {
         let mut app = app_with(vec![]);
         open_form(&mut app, &b, false, "x");
         press(&mut app, &b, &[ctrl('c')]);
-        assert_eq!(app.status.as_deref(), ask);
+        assert_eq!(status(&app), ask);
         assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
         assert!(app.popup.is_none());
 
@@ -2623,7 +2690,7 @@ mod tests {
         press(&mut app, &b, &[ctrl('c'), key(KeyCode::Char('y'))]);
         assert_eq!(form(&app).draft().name.as_str(), "xy");
         press(&mut app, &b, &[ctrl('c')]);
-        assert_eq!(app.status.as_deref(), ask);
+        assert_eq!(status(&app), ask);
 
         // Ctrl+C cancels the form's own "discard?" question
         let mut app = app_with(vec![]);
@@ -2631,14 +2698,17 @@ mod tests {
         press(&mut app, &b, &[key(KeyCode::Esc), ctrl('c')]);
         press(&mut app, &b, &[key(KeyCode::Esc)]);
         assert!(app.popup.is_some());
-        assert_eq!(app.status.as_deref(), Some("discard? Esc again"));
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "discard? Esc again"))
+        );
 
         // the same with the generator open over a dirty form
         let mut app = app_with(vec![]);
         open_generator(&mut app, &b, "x");
         press(&mut app, &b, &[ctrl('c'), key(KeyCode::Down)]);
         press(&mut app, &b, &[ctrl('c')]);
-        assert_eq!(app.status.as_deref(), ask);
+        assert_eq!(status(&app), ask);
         assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
         assert!(app.popup.is_none());
     }
@@ -2660,8 +2730,8 @@ mod tests {
             app.tick(&b);
             assert!(app.popup.is_none());
             assert_eq!(
-                app.status.as_deref(),
-                Some("vault locked: new item discarded")
+                status(&app),
+                Some((StatusKind::Warn, "vault locked: new item discarded"))
             );
             b.locked.set(false);
         }
@@ -2738,7 +2808,8 @@ mod tests {
             press(&mut app, &b, &[key(KeyCode::Tab), key(KeyCode::Tab)]);
             press(&mut app, &b, &[ctrl('g')]);
             if b.generator_fails {
-                let status = app.status.as_deref().unwrap();
+                let (kind, status) = status(&app).unwrap();
+                assert_eq!(kind, StatusKind::Warn);
                 assert!(
                     status.starts_with("generator settings not loaded"),
                     "{status}"
@@ -2748,7 +2819,8 @@ mod tests {
             press(&mut app, &b, &[key(KeyCode::Enter)]);
             assert!(!form(&app).draft().password.is_empty());
             if b.save_generator_fails {
-                let status = app.status.as_deref().unwrap();
+                let (kind, status) = status(&app).unwrap();
+                assert_eq!(kind, StatusKind::Warn);
                 assert!(
                     status.starts_with("generator settings not saved"),
                     "{status}"
@@ -2801,7 +2873,10 @@ mod tests {
             ..FakeBackend::default()
         };
         press(&mut app, &b, &[ctrl('n')]);
-        assert_eq!(app.status.as_deref(), Some("folders: offline list"));
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "folders: offline list"))
+        );
         let Some(Popup::Chooser { folders, .. }) = &app.popup else {
             panic!("no chooser");
         };

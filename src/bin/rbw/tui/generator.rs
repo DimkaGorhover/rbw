@@ -3,10 +3,12 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rbw::pwgen::{generate, Mode, Options, LENGTH, WORDS};
 use zeroize::Zeroizing;
 
+use super::app::StatusKind;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum GenAction {
     None,
-    Status(String),
+    Status(StatusKind, String),
     Accept,
     Close,
 }
@@ -123,6 +125,7 @@ impl Generator {
         }
         if !(opts.upper || opts.lower || opts.digits || opts.symbols) {
             return GenAction::Status(
+                StatusKind::Err,
                 "at least one character set is required".to_string(),
             );
         }
@@ -246,6 +249,7 @@ mod tests {
         assert_eq!(
             g.handle_key(key(KeyCode::Char(' '))),
             GenAction::Status(
+                StatusKind::Err,
                 "at least one character set is required".to_string()
             )
         );

@@ -4,12 +4,13 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rbw::api::{FieldType, UriMatchType};
 use zeroize::Zeroizing;
 
+use super::app::StatusKind;
 use crate::draft::{Draft, DraftField, DraftKind, DraftUri};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FormAction {
     None,
-    Status(String),
+    Status(StatusKind, String),
     Close,
     Save,
     OpenGenerator,
@@ -268,7 +269,10 @@ impl Form {
                 return FormAction::Close;
             }
             self.pending_discard = true;
-            return FormAction::Status("discard? Esc again".to_string());
+            return FormAction::Status(
+                StatusKind::Warn,
+                "discard? Esc again".to_string(),
+            );
         }
         self.pending_discard = false;
         let rows = self.rows();
@@ -716,7 +720,10 @@ mod tests {
 
         let mut f = Form::new(DraftKind::Login, folders());
         typ(&mut f, "x");
-        let ask = FormAction::Status("discard? Esc again".to_string());
+        let ask = FormAction::Status(
+            StatusKind::Warn,
+            "discard? Esc again".to_string(),
+        );
         assert_eq!(f.handle_key(key(KeyCode::Esc)), ask);
         assert_eq!(f.handle_key(key(KeyCode::Esc)), FormAction::Close);
 

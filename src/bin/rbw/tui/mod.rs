@@ -504,7 +504,9 @@ mod tests {
             Some(mouse(MouseEventKind::Down(MouseButton::Middle), 0, 0)),
         ];
         run_with(&mut term, &mut app, &b, events.into_iter(), || {}).unwrap();
-        assert!(app.status.as_deref().unwrap().starts_with("copied"));
+        let (kind, status) = app.status.as_ref().unwrap();
+        assert_eq!(*kind, super::app::StatusKind::Ok);
+        assert!(status.starts_with("copied"));
         // one frame before the key, one after it
         assert_eq!(term.get_frame().count(), 2);
     }

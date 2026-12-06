@@ -6,7 +6,7 @@ use ratatui::widgets::{
     Wrap,
 };
 
-use super::app::{App, Focus, Hits, Popup};
+use super::app::{App, Focus, Hits, Popup, StatusKind};
 use super::feed::{FieldValue, Kind, ListEntry};
 use super::icons;
 use super::sidebar;
@@ -130,10 +130,20 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         Paragraph::new(key_bar(app.clipboard)).style(Style::new().fg(DIM)),
         keys,
     );
-    if let Some(s) = &app.status {
+    if let Some((kind, s)) = &app.status {
         let s =
             crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ");
-        f.render_widget(Paragraph::new(s), status);
+        let (name, prefix, color) = match kind {
+            StatusKind::Ok => ("ok", "", None),
+            StatusKind::Warn => ("warn", "warning: ", Some(Color::Yellow)),
+            StatusKind::Err => ("err", "error: ", Some(Color::Red)),
+        };
+        let icon = icons::icon(name, app.icons);
+        // none mode has no glyph: a prefix says what the icon would have
+        let lead = if icon.is_empty() { prefix } else { icon };
+        let line = format!("{lead}{s}");
+        let style = color.map_or_else(Style::new, |c| Style::new().fg(c));
+        f.render_widget(Paragraph::new(line).style(style), status);
     }
     // the topmost popup's rows take the clicks
     let rows =
@@ -800,9 +810,67 @@ mod tests {
     #[test]
     fn test_draw_status_is_neutralised() {
         let mut app = app_with(vec![login("a", "github")]);
-        app.status = Some("bad\x1b[2Jline\nnext".into());
+        app.status = Some((StatusKind::Err, "bad\x1b[2Jline\nnext".into()));
         let shown = render(&app, 100, 30);
         assert!(!shown.contains('\x1b') && shown.contains("line next"));
+        assert_eq!(status_row(&app)[0].symbol(), "❌");
+    }
+
+    fn status_row(app: &App) -> Vec<ratatui::buffer::Cell> {
+        let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        t.backend().buffer().content()[29 * 100..].to_vec()
+    }
+
+    fn status_text(app: &App) -> String {
+        status_row(app)
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    #[test]
+    fn test_status_err_red() {
+        let mut app = app_with(vec![login("a", "github")]);
+        app.status = Some((StatusKind::Err, "boom".into()));
+        let r = status_row(&app);
+        assert_eq!(r[0].symbol(), "❌");
+        assert_eq!(r[3].symbol(), "b");
+        assert_eq!(r[3].fg, Color::Red);
+    }
+
+    #[test]
+    fn test_status_warn_yellow() {
+        let mut app = app_with(vec![login("a", "github")]);
+        app.status = Some((StatusKind::Warn, "careful".into()));
+        let r = status_row(&app);
+        assert_eq!(r[0].symbol(), "⚠");
+        assert_eq!(r[2].symbol(), "c");
+        assert_eq!(r[2].fg, Color::Yellow);
+    }
+
+    #[test]
+    fn test_status_ok_icon() {
+        let mut app = app_with(vec![login("a", "github")]);
+        app.status = Some((StatusKind::Ok, "done".into()));
+        let r = status_row(&app);
+        assert_eq!(r[0].symbol(), "✅");
+        assert_eq!(r[3].symbol(), "d");
+        assert_eq!(r[3].fg, Color::Reset);
+    }
+
+    #[test]
+    fn test_status_none_mode_prefix() {
+        let mut app = app_with(vec![login("a", "github")]);
+        app.icons = TuiIcons::None;
+        for (kind, want) in [
+            (StatusKind::Err, "error: boom"),
+            (StatusKind::Warn, "warning: boom"),
+            (StatusKind::Ok, "boom"),
+        ] {
+            app.status = Some((kind, "boom".into()));
+            assert!(status_text(&app).starts_with(want), "{want}");
+        }
     }
 
     #[test]
