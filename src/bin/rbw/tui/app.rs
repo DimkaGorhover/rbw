@@ -11,6 +11,7 @@ use super::form::{Form, FormAction};
 use super::generator::{GenAction, Generator};
 use super::query;
 use super::sidebar::{self, View};
+use super::sort;
 
 /// Everything the TUI asks of the agent and the terminal. `prompt: false`
 /// never opens pinentry: what needs the master password fails with
@@ -198,6 +199,7 @@ pub struct App {
     pub help: bool,
     pub clipboard: bool,
     pub icons: rbw::config::TuiIcons,
+    pub sort: rbw::config::TuiSort,
     pub hits: std::cell::RefCell<Hits>,
     /// the list's first visible row, kept across frames
     pub list_offset: std::cell::Cell<usize>,
@@ -288,10 +290,12 @@ impl App {
     pub fn new(
         db: rbw::db::Db,
         usage: rbw::usage::Usage,
+        sort: rbw::config::TuiSort,
         b: &dyn Backend,
     ) -> anyhow::Result<Self> {
-        let entries =
-            ask(b, &|p| feed::entries(&db, &usage, &decrypt_with(b, p)))??;
+        let mut entries =
+            ask(b, &|p| feed::entries(&db, &decrypt_with(b, p)))??;
+        sort::sort(&mut entries, sort, &usage);
         let mut app = Self {
             entries,
             visible: vec![],
@@ -310,6 +314,7 @@ impl App {
             help: false,
             clipboard: cfg!(feature = "clipboard"),
             icons: rbw::config::TuiIcons::default(),
+            sort,
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
             popup: None,
@@ -336,8 +341,9 @@ impl App {
         let usage = rbw::usage::Usage::load();
         #[cfg(test)]
         let usage = rbw::usage::Usage::default();
-        let entries =
-            ask(b, &|p| feed::entries(&db, &usage, &decrypt_with(b, p)))??;
+        let mut entries =
+            ask(b, &|p| feed::entries(&db, &decrypt_with(b, p)))??;
+        sort::sort(&mut entries, self.sort, &usage);
         (self.db, self.usage, self.entries) = (db, usage, entries);
         self.filter();
         self.selected = id
@@ -374,6 +380,7 @@ impl App {
             KeyCode::Char('c') if ctrl => return Ok(self.quit()),
             KeyCode::Char('l') if ctrl => return Ok(self.lock(b)),
             KeyCode::F(2) => self.open_edit(b)?,
+            KeyCode::F(3) => self.cycle_sort(),
             KeyCode::Char('n') if ctrl => {
                 let folders = self.folder_choices(b);
                 self.popup = Some(Popup::Chooser {
@@ -1095,6 +1102,20 @@ impl App {
             .collect();
     }
 
+    // reorders without touching the agent: the selection, its details and
+    // any revealed secrets stay
+    fn cycle_sort(&mut self) {
+        let id = self.current().map(|e| e.id.clone());
+        self.sort = self.sort.next();
+        sort::sort(&mut self.entries, self.sort, &self.usage);
+        self.filter();
+        self.selected = id
+            .and_then(|id| {
+                self.visible.iter().position(|&i| self.entries[i].id == id)
+            })
+            .unwrap_or(0);
+    }
+
     fn refilter(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         self.filter();
         self.selected = 0;
@@ -1416,6 +1437,8 @@ pub mod test_support {
         pub update_stale: bool,
         pub update_unchanged: bool,
         pub update_warning: Option<String>,
+        /// how many `decrypt_many` calls were made
+        pub decrypts: Cell<usize>,
     }
 
     impl FakeBackend {
@@ -1441,6 +1464,7 @@ pub mod test_support {
             items: Vec<DecryptItem>,
             prompt: bool,
         ) -> anyhow::Result<Vec<Result<String, String>>> {
+            self.decrypts.set(self.decrypts.get() + 1);
             anyhow::ensure!(!self.locked.get(), "agent is locked");
             let refuse = !prompt && self.needs_master_password;
             Ok(items
@@ -1615,6 +1639,8 @@ pub mod test_support {
             favorite: false,
             reprompt: false,
             has_totp: false,
+            field_names: vec![],
+            modified: None,
         }
     }
 
@@ -1645,7 +1671,16 @@ pub mod test_support {
                     },
                     _ => rbw::db::EntryData::SecureNote,
                 },
-                fields: vec![],
+                fields: e
+                    .field_names
+                    .iter()
+                    .map(|name| rbw::db::Field {
+                        ty: Some(rbw::api::FieldType::Text),
+                        name: Some(name.clone()),
+                        value: Some(format!("{}-{name}-value", e.id)),
+                        linked_id: None,
+                    })
+                    .collect(),
                 notes: Some(format!("{}-notes", e.id)),
                 history: vec![],
                 key: None,
@@ -1655,6 +1690,9 @@ pub mod test_support {
                     rbw::api::CipherRepromptType::None
                 },
                 archived_date: None,
+                revision_date: e
+                    .modified
+                    .map(|t| humantime::format_rfc3339(t).to_string()),
                 favorite: e.favorite,
             })
             .collect();
@@ -1685,6 +1723,7 @@ pub mod test_support {
             help: false,
             clipboard: true,
             icons: rbw::config::TuiIcons::default(),
+            sort: rbw::config::TuiSort::default(),
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
             popup: None,
@@ -1901,6 +1940,154 @@ mod tests {
             calls(&b),
             ["sync", "suspend", "unlock", "resume", "sync"]
         );
+    }
+
+    // a oldest, c newest; b the most used
+    fn dated() -> (Vec<ListEntry>, rbw::usage::Usage) {
+        let at = |secs| {
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        };
+        let entries = vec![
+            ListEntry {
+                modified: at(1),
+                ..login("a", "a")
+            },
+            ListEntry {
+                modified: at(2),
+                ..login("b", "b")
+            },
+            ListEntry {
+                modified: at(3),
+                ..login("c", "c")
+            },
+        ];
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let usage = serde_json::from_str(&format!(
+            r#"{{"entries":{{"b":[3.0,{now}],"c":[1.0,{now}]}}}}"#
+        ))
+        .unwrap();
+        (entries, usage)
+    }
+
+    fn names(app: &App) -> Vec<&str> {
+        app.visible
+            .iter()
+            .map(|&i| app.entries[i].name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn test_initial_sort_mode() {
+        use rbw::config::TuiSort;
+        for (mode, first) in [
+            (TuiSort::Name, "a"),
+            (TuiSort::Usage, "b"),
+            (TuiSort::Modified, "c"),
+        ] {
+            let (entries, usage) = dated();
+            let b = FakeBackend::default();
+            let app = App::new(test_support::db(&entries), usage, mode, &b)
+                .unwrap();
+            assert_eq!(app.sort, mode);
+            assert_eq!(names(&app)[0], first, "{mode:?}");
+            assert!(
+                matches!(&app.details[0].value, FieldValue::Plain(v) if v == first),
+                "{mode:?}"
+            );
+        }
+    }
+
+    fn sorted(mode: rbw::config::TuiSort) -> (App, FakeBackend) {
+        let (entries, usage) = dated();
+        let b = FakeBackend::default();
+        let app =
+            App::new(test_support::db(&entries), usage, mode, &b).unwrap();
+        (app, b)
+    }
+
+    #[test]
+    fn test_f3_cycles_and_keeps_state() {
+        use rbw::config::TuiSort;
+        let (mut app, b) = sorted(TuiSort::Name);
+        press(&mut app, &b, &[key(KeyCode::Down), ctrl('r')]);
+        assert_eq!(app.current().unwrap().id, "b");
+        assert!(app.revealed.is_some());
+        app.field_cursor = 1;
+        let labels =
+            |app: &App| app.details.iter().map(|f| f.label.clone()).collect();
+        let before: Vec<String> = labels(&app);
+        let decrypts = b.decrypts.get();
+        calls(&b);
+        for (mode, order) in [
+            (TuiSort::Usage, ["b", "c", "a"]),
+            (TuiSort::Modified, ["c", "b", "a"]),
+            (TuiSort::Name, ["a", "b", "c"]),
+        ] {
+            press(&mut app, &b, &[key(KeyCode::F(3))]);
+            assert_eq!(app.sort, mode);
+            assert_eq!(names(&app), order, "{mode:?}");
+            assert_eq!(app.current().unwrap().id, "b", "{mode:?}");
+            assert!(app.revealed.is_some());
+            assert_eq!(app.field_cursor, 1);
+            assert_eq!(labels(&app), before);
+            assert_eq!(b.decrypts.get(), decrypts);
+            assert_eq!(calls(&b), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn test_f3_in_search_box() {
+        use rbw::config::TuiSort;
+        let (mut app, b) = sorted(TuiSort::Name);
+        typed(&mut app, &b, "!^b");
+        assert_eq!(app.focus, Focus::Search);
+        assert_eq!(names(&app), ["a", "c"]);
+        press(&mut app, &b, &[key(KeyCode::F(3))]);
+        assert_eq!(app.query.as_str(), "!^b");
+        assert_eq!(app.sort, TuiSort::Usage);
+        assert_eq!(names(&app), ["c", "a"]);
+    }
+
+    #[test]
+    fn test_f3_ignored_under_help() {
+        use rbw::config::TuiSort;
+        let (mut app, b) = sorted(TuiSort::Name);
+        app.help = true;
+        press(&mut app, &b, &[key(KeyCode::F(3))]);
+        assert_eq!(app.sort, TuiSort::Name);
+        app.help = false;
+        press(&mut app, &b, &[ctrl('n'), key(KeyCode::F(3))]);
+        assert!(matches!(app.popup, Some(Popup::Chooser { .. })));
+        assert_eq!(app.sort, TuiSort::Name);
+        press(&mut app, &b, &[key(KeyCode::Enter), key(KeyCode::F(3))]);
+        assert!(matches!(app.popup, Some(Popup::Form { .. })));
+        assert_eq!(app.sort, TuiSort::Name);
+    }
+
+    #[test]
+    fn test_reload_keeps_sort() {
+        let (entries, usage) = dated();
+        let b = FakeBackend {
+            entries: entries.clone(),
+            ..FakeBackend::default()
+        };
+        let mut app = App::new(
+            test_support::db(&entries),
+            usage,
+            rbw::config::TuiSort::Modified,
+            &b,
+        )
+        .unwrap();
+        assert_eq!(names(&app), ["c", "b", "a"]);
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        assert_eq!(app.current().unwrap().id, "b");
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["sync", "reload"]);
+        assert_eq!(names(&app), ["c", "b", "a"]);
+        assert_eq!(app.current().unwrap().id, "b");
     }
 
     #[test]

@@ -68,6 +68,8 @@ mod tests {
             favorite,
             reprompt: false,
             has_totp: false,
+            field_names: vec![],
+            modified: None,
         }
     }
 

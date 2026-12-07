@@ -582,6 +582,8 @@ struct SyncResCipher {
     deleted_date: Option<String>,
     #[serde(rename = "ArchivedDate", alias = "archivedDate", default)]
     archived_date: Option<String>,
+    #[serde(rename = "RevisionDate", alias = "revisionDate", default)]
+    revision_date: Option<String>,
     #[serde(rename = "Favorite", alias = "favorite", default)]
     favorite: bool,
     #[serde(rename = "Key", alias = "key")]
@@ -712,6 +714,7 @@ impl SyncResCipher {
             key: self.key.clone(),
             master_password_reprompt: self.reprompt,
             archived_date: self.archived_date.clone(),
+            revision_date: self.revision_date.clone(),
             favorite: self.favorite,
         })
     }
@@ -2401,6 +2404,22 @@ mod test {
         assert!(!cipher.to_entry(&[]).unwrap().is_archived());
         let cipher = sync_cipher("");
         assert!(!cipher.to_entry(&[]).unwrap().is_archived());
+    }
+
+    #[test]
+    fn test_revision_date_parsed() {
+        let want = Some("2024-01-02T03:04:05.123Z".to_string());
+        for json in [
+            r#","RevisionDate":"2024-01-02T03:04:05.123Z""#,
+            r#","revisionDate":"2024-01-02T03:04:05.123Z""#,
+        ] {
+            let entry = sync_cipher(json).to_entry(&[]).unwrap();
+            assert_eq!(entry.revision_date, want);
+        }
+        for json in [r#","revisionDate":null"#, ""] {
+            let entry = sync_cipher(json).to_entry(&[]).unwrap();
+            assert_eq!(entry.revision_date, None);
+        }
     }
 
     #[test]

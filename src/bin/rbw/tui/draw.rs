@@ -10,7 +10,7 @@ use super::app::{App, Focus, Hits, Popup, StatusKind};
 use super::feed::{FieldValue, Kind, ListEntry};
 use super::icons;
 use super::sidebar;
-use rbw::config::TuiIcons;
+use rbw::config::{TuiIcons, TuiSort};
 
 const ACCENT: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
@@ -205,7 +205,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     draw_sidebar(f, side, app);
     draw_list(f, list, app);
     draw_details(f, details, app);
-    f.render_widget(Paragraph::new(key_bar(app.clipboard)), keys);
+    f.render_widget(Paragraph::new(key_bar(app.clipboard, app.sort)), keys);
     if let Some((kind, s)) = &app.status {
         let s =
             crate::commands::strip_unprintable(s).replace(['\n', '\t'], " ");
@@ -355,9 +355,10 @@ fn entry_line(
 fn draw_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::List;
     let title = format!(
-        "{}Items ({})",
+        "{}Items ({}) · {}",
         icons::view_icon(&app.view, app.icons),
-        app.visible.len()
+        app.visible.len(),
+        sort_label(app.sort)
     );
     let block = pane(focused, &title);
     let inner = block.inner(area);
@@ -574,7 +575,23 @@ fn details_top(
     u16::try_from(top).unwrap_or(u16::MAX)
 }
 
-fn key_bar(clipboard: bool) -> Line<'static> {
+fn sort_label(mode: TuiSort) -> &'static str {
+    match mode {
+        TuiSort::Name => "A–Z",
+        TuiSort::Usage => "Used",
+        TuiSort::Modified => "Modified",
+    }
+}
+
+fn sort_key(mode: TuiSort) -> &'static str {
+    match mode {
+        TuiSort::Name => "F3 A–Z",
+        TuiSort::Usage => "F3 used",
+        TuiSort::Modified => "F3 modified",
+    }
+}
+
+fn key_bar(clipboard: bool, sort: TuiSort) -> Line<'static> {
     let mut keys = vec!["Tab focus", "↑↓ move"];
     if clipboard {
         keys.extend(["Enter copy", "^P pass", "^Y user", "^T totp"]);
@@ -587,6 +604,7 @@ fn key_bar(clipboard: bool) -> Line<'static> {
         "^L lock",
         "F1 help",
         "Esc quit",
+        sort_key(sort),
     ]);
     let mut spans = Vec::new();
     for (i, k) in keys.into_iter().enumerate() {
@@ -848,6 +866,7 @@ fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
         ("^O", "open the web address"),
         ("^N", "new item"),
         ("F2", "edit the selected item (login, secure note)"),
+        ("F3", "sort: name, usage, last modified"),
         ("^S", "sync"),
         ("^L", "lock and quit"),
         ("F1", "close this help"),
@@ -1333,6 +1352,40 @@ mod tests {
         let buf = screen(&app, 100, 30);
         let d = app.hits.borrow().details_area;
         assert!(row_text(&buf, d.y).contains("╭ Details "));
+    }
+
+    #[test]
+    fn test_sort_title_and_key_bar() {
+        use rbw::config::TuiSort;
+        let mut app =
+            app_with(vec![login("a", "a"), login("b", "b"), login("c", "c")]);
+        for (mode, title, item) in [
+            (TuiSort::Name, "A–Z", "A–Z"),
+            (TuiSort::Usage, "Used", "used"),
+            (TuiSort::Modified, "Modified", "modified"),
+        ] {
+            app.sort = mode;
+            let buf = screen(&app, 160, 20);
+            let list = app.hits.borrow().list_area;
+            let shown = row_text(&buf, list.y);
+            assert!(
+                shown.contains(&format!("Items (3) · {title}")),
+                "{shown}"
+            );
+            let keys = row_text(&buf, list.y + list.height);
+            assert!(keys.contains(&format!("F3 {item}")), "{keys}");
+            let buf = screen(&app, 120, 20);
+            let keys = row_text(&buf, list.y + list.height);
+            assert!(keys.contains("F1 help"), "{keys}");
+        }
+    }
+
+    #[test]
+    fn test_help_lists_f3() {
+        let mut app = app_with(vec![]);
+        app.help = true;
+        let shown = render(&app, 100, 40);
+        assert!(shown.contains("F3") && shown.contains("sort: name, usage"));
     }
 
     #[test]

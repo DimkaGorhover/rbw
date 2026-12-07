@@ -1130,9 +1130,10 @@ pub fn config_show() -> anyhow::Result<()> {
     Ok(())
 }
 
-// tui_icons is display-only, so changing it must not lock the vault
+// tui_icons and tui_sort are display-only, so changing them must not lock
+// the vault
 fn stops_agent(key: &str) -> bool {
-    key != "tui_icons"
+    !matches!(key, "tui_icons" | "tui_sort")
 }
 
 pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
@@ -1178,6 +1179,11 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
                 .parse()
                 .context("failed to parse value for tui_icons")?;
         }
+        "tui_sort" => {
+            config.tui_sort = value
+                .parse()
+                .context("failed to parse value for tui_sort")?;
+        }
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
     }
     config.save()?;
@@ -1211,6 +1217,7 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
         "pinentry" => config.pinentry = rbw::config::default_pinentry(),
         "fido2_unlock" => config.fido2_unlock = false,
         "tui_icons" => config.tui_icons = rbw::config::TuiIcons::default(),
+        "tui_sort" => config.tui_sort = rbw::config::TuiSort::default(),
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
     }
     config.save()?;
@@ -2894,6 +2901,7 @@ mod test {
     #[test]
     fn test_stops_agent() {
         assert!(!stops_agent("tui_icons"));
+        assert!(!stops_agent("tui_sort"));
         for k in [
             "email",
             "sso_id",
@@ -4532,6 +4540,7 @@ mod test {
                 key: None,
                 master_password_reprompt: rbw::api::CipherRepromptType::None,
                 archived_date: None,
+                revision_date: None,
                 favorite: false,
             },
             DecryptedSearchCipher {

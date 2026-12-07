@@ -29,6 +29,8 @@ pub struct Config {
     pub fido2_unlock: bool,
     #[serde(default, deserialize_with = "lenient_tui_icons")]
     pub tui_icons: TuiIcons,
+    #[serde(default, deserialize_with = "lenient_tui_sort")]
+    pub tui_sort: TuiSort,
     // backcompat, no longer generated in new configs
     #[serde(skip_serializing)]
     pub device_id: Option<String>,
@@ -50,6 +52,7 @@ impl Default for Config {
             password_generator: None,
             fido2_unlock: false,
             tui_icons: TuiIcons::default(),
+            tui_sort: TuiSort::default(),
             device_id: None,
         }
     }
@@ -103,6 +106,65 @@ where
             log::warn!("invalid tui_icons in config, using emoji");
         });
         TuiIcons::default()
+    }))
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TuiSort {
+    #[default]
+    Name,
+    Usage,
+    Modified,
+}
+
+impl TuiSort {
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Usage,
+            Self::Usage => Self::Modified,
+            Self::Modified => Self::Name,
+        }
+    }
+}
+
+impl std::str::FromStr for TuiSort {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "name" => Ok(Self::Name),
+            "usage" => Ok(Self::Usage),
+            "modified" => Ok(Self::Modified),
+            _ => Err(anyhow::anyhow!(
+                "tui_sort must be name, usage or modified"
+            )),
+        }
+    }
+}
+
+// same leniency and once-per-process warning as lenient_tui_icons
+fn lenient_tui_sort<'de, D>(d: D) -> std::result::Result<TuiSort, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    static WARN: std::sync::Once = std::sync::Once::new();
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_else(|_| {
+        WARN.call_once(|| {
+            log::warn!("invalid tui_sort in config, using name");
+        });
+        TuiSort::default()
     }))
 }
 
@@ -457,5 +519,62 @@ mod tests {
     fn test_tui_icons_serialized() {
         let json = serde_json::to_string(&Config::new()).unwrap();
         assert!(json.contains(r#""tui_icons":"emoji""#));
+    }
+
+    #[test]
+    fn test_tui_sort_parse() {
+        assert_eq!("name".parse::<TuiSort>().unwrap(), TuiSort::Name);
+        assert_eq!("usage".parse::<TuiSort>().unwrap(), TuiSort::Usage);
+        assert_eq!("modified".parse::<TuiSort>().unwrap(), TuiSort::Modified);
+        assert!("bogus".parse::<TuiSort>().is_err());
+        assert!("Name".parse::<TuiSort>().is_err());
+        assert_eq!(TuiSort::default(), TuiSort::Name);
+    }
+
+    #[test]
+    fn test_tui_sort_next() {
+        let s = TuiSort::Name;
+        assert_eq!(s.next(), TuiSort::Usage);
+        assert_eq!(s.next().next(), TuiSort::Modified);
+        assert_eq!(s.next().next().next(), TuiSort::Name);
+    }
+
+    #[test]
+    fn test_tui_sort_lenient_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let load = |json: &str| {
+            std::fs::write(&file, json).unwrap();
+            Config::load_from(&file).unwrap()
+        };
+        for bad in [r#""junk""#, "3", "null"] {
+            let c = load(&format!(r#"{{"email":"a@b","tui_sort":{bad}}}"#));
+            assert_eq!(c.tui_sort, TuiSort::Name, "{bad}");
+            assert_eq!(c.email.as_deref(), Some("a@b"));
+        }
+        assert_eq!(
+            load(r#"{"email":"a@b","tui_sort":"usage"}"#).tui_sort,
+            TuiSort::Usage
+        );
+        assert_eq!(load(r#"{"email":"a@b"}"#).tui_sort, TuiSort::Name);
+    }
+
+    #[test]
+    fn test_tui_sort_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let mut c = Config::new();
+        c.tui_sort = TuiSort::Modified;
+        c.save_to(&file).unwrap();
+        assert_eq!(
+            Config::load_from(&file).unwrap().tui_sort,
+            TuiSort::Modified
+        );
+    }
+
+    #[test]
+    fn test_tui_sort_serialized() {
+        let json = serde_json::to_string(&Config::new()).unwrap();
+        assert!(json.contains(r#""tui_sort":"name""#));
     }
 }

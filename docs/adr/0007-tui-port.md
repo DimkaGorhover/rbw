@@ -182,6 +182,7 @@ Map (ours):
 | 1fcccdd | Form look: stars per character, emoji labels, group rules, note indent, no background on focus; folders prefetched |
 | cc2c6ef | Mouse in the chooser, form and generator |
 | 4a6a087 | Icon modes (`tui_icons`: emoji, nerd, none) and ok/warn/err status; no new ADR |
+| dc6df5c | Sort modes (F3, `tui_sort`) and substring search replace Stage 1's fuzzy search and recent-use order; the list also decrypts custom field names, never values; no new ADR |
 
 ## Edit (ahead of stage 2)
 

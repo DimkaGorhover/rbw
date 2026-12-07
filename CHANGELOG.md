@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-07
+
+## ✨ Added
+
+* 🔃 `rbw tui` lists items A–Z by name, like Bitwarden, instead of most used
+  first. F3 switches between A–Z, most used first and last modified first;
+  the Items title and the footer show the current order. The new
+  `tui_sort` config key (`name`, `usage` or `modified`) sets the order the
+  TUI starts with; changing it does not lock the vault
+  ([ADR 0007](docs/adr/0007-tui-port.md)).
+* 🔃 rbw now keeps each item's last-modified date from sync. Restart the
+  agent (`rbw stop-agent`) and sync once after upgrading; until then the
+  last-modified order lists every item by name.
+
+## 🐛 Fixed
+
+* 🔍 `rbw tui` search no longer lists items that do not contain what you
+  typed: "gitlab" found `github.com` because its letters appeared in order
+  across the name, username and web address. Every word you type must now
+  appear in the name, username, folder, a custom field's name or a web
+  address host. Case and accents are ignored ("zurich" finds "Zürich"), and
+  `^prefix`, `suffix$` and `!not` still work. Results keep the chosen
+  order. Custom field values are never searched.
+
 ## [1.25.1] - 2026-12-07
 
 ## 🐛 Fixed

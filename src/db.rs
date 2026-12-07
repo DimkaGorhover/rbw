@@ -20,6 +20,9 @@ pub struct Entry {
     // set when the item is in the user's Bitwarden archive
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_date: Option<String>,
+    // raw RFC 3339 string from the server
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_date: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
 }
@@ -358,8 +361,18 @@ mod test {
             master_password_reprompt: crate::api::CipherRepromptType::None,
             archived_date: archived_date
                 .map(std::string::ToString::to_string),
+            revision_date: None,
             favorite: false,
         }
+    }
+
+    #[test]
+    fn test_entry_without_revision_date_loads() {
+        let entry = ssh_entry("a", None);
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(!json.contains("revision_date"));
+        let loaded: Entry = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.revision_date, None);
     }
 
     #[cfg(unix)]

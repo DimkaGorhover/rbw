@@ -7,6 +7,7 @@ mod generator;
 mod icons;
 mod query;
 mod sidebar;
+mod sort;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,9 +32,15 @@ extern "C" fn on_signal(_: libc::c_int) {
 
 // a bad or missing config is not worth failing the tui over
 fn icons_mode<E>(
-    cfg: Result<rbw::config::Config, E>,
+    cfg: Result<&rbw::config::Config, E>,
 ) -> rbw::config::TuiIcons {
     cfg.map_or_else(|_| rbw::config::TuiIcons::default(), |c| c.tui_icons)
+}
+
+fn sort_mode<E>(
+    cfg: Result<&rbw::config::Config, E>,
+) -> rbw::config::TuiSort {
+    cfg.map_or_else(|_| rbw::config::TuiSort::default(), |c| c.tui_sort)
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -47,10 +54,16 @@ pub fn run() -> anyhow::Result<()> {
         screen: Cell::new(false),
         folders: RefCell::new(None),
     };
-    // feed decryption may prompt: it runs on the normal screen
-    let mut app = App::new(db, rbw::usage::Usage::load(), &real)?;
     // before the alternate screen: a config warning shows on the normal one
-    app.icons = icons_mode(rbw::config::Config::load());
+    let cfg = rbw::config::Config::load();
+    // feed decryption may prompt: it runs on the normal screen
+    let mut app = App::new(
+        db,
+        rbw::usage::Usage::load(),
+        sort_mode(cfg.as_ref()),
+        &real,
+    )?;
+    app.icons = icons_mode(cfg.as_ref());
     // fetched now so that ^N opens at once
     real.prefetch_folders();
 
@@ -422,7 +435,21 @@ mod tests {
             tui_icons: TuiIcons::Nerd,
             ..Config::default()
         };
-        assert_eq!(icons_mode(Ok::<_, anyhow::Error>(cfg)), TuiIcons::Nerd);
+        assert_eq!(icons_mode(Ok::<_, anyhow::Error>(&cfg)), TuiIcons::Nerd);
+    }
+
+    #[test]
+    fn test_sort_mode() {
+        use rbw::config::{Config, TuiSort};
+        assert_eq!(sort_mode(Err(anyhow::anyhow!("x"))), TuiSort::Name);
+        let cfg = Config {
+            tui_sort: TuiSort::Modified,
+            ..Config::default()
+        };
+        assert_eq!(
+            sort_mode(Ok::<_, anyhow::Error>(&cfg)),
+            TuiSort::Modified
+        );
     }
 
     fn run_events(

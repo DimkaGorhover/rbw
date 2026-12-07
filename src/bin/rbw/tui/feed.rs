@@ -17,6 +17,9 @@ pub struct ListEntry {
     pub user: Option<String>,
     pub folder: Option<String>,
     pub uris: Vec<String>,
+    /// names of the custom fields that have a value; never the values
+    pub field_names: Vec<String>,
+    pub modified: Option<std::time::SystemTime>,
     pub kind: Kind,
     pub favorite: bool,
     pub reprompt: bool,
@@ -89,7 +92,7 @@ fn kind(data: &rbw::db::EntryData) -> Kind {
 }
 
 // the list's encrypted cells, decrypted per entry in this order: name,
-// then username, folder and uris when present
+// then username, folder, uris and custom field names when present
 fn list_items(entry: &rbw::db::Entry) -> Vec<DecryptItem> {
     let item = |s: &str| crate::commands::entry_item(entry, s);
     let mut items = vec![item(&entry.name)];
@@ -104,12 +107,22 @@ fn list_items(entry: &rbw::db::Entry) -> Vec<DecryptItem> {
     if let rbw::db::EntryData::Login { uris, .. } = &entry.data {
         items.extend(uris.iter().map(|uri| item(&uri.uri)));
     }
+    items.extend(named_fields(entry).map(item));
     items
 }
 
+// the names of the fields `details` shows with a value
+fn named_fields(entry: &rbw::db::Entry) -> impl Iterator<Item = &str> {
+    entry
+        .fields
+        .iter()
+        .filter(|f| f.value.is_some())
+        .filter_map(|f| f.name.as_deref())
+}
+
+/// The unarchived entries, in db order.
 pub fn entries(
     db: &rbw::db::Db,
-    usage: &rbw::usage::Usage,
     decrypt: DecryptFn,
 ) -> anyhow::Result<Vec<ListEntry>> {
     let active: Vec<_> =
@@ -119,7 +132,7 @@ pub fn entries(
     // an undecryptable cell reads as None; the name has a placeholder
     let mut next = || plain.next().and_then(Result::ok).map(|s| one_line(&s));
 
-    let list: Vec<_> = active
+    Ok(active
         .into_iter()
         .map(|entry| {
             // same order as list_items
@@ -139,27 +152,27 @@ pub fn entries(
             };
             let folder = entry.folder.as_ref().and_then(|_| next());
             let uris = (0..uris).filter_map(|_| next()).collect();
+            let field_names =
+                named_fields(entry).filter_map(|_| next()).collect();
             ListEntry {
                 id: entry.id.clone(),
                 name,
                 user,
                 folder,
                 uris,
+                field_names,
+                // an unparseable date reads as undated
+                modified: entry
+                    .revision_date
+                    .as_deref()
+                    .and_then(|d| humantime::parse_rfc3339(d).ok()),
                 kind: kind(&entry.data),
                 favorite: entry.favorite,
                 reprompt: entry.master_password_reprompt(),
                 has_totp,
             }
         })
-        .collect();
-    // score reads the clock, so each entry's key is computed once to keep
-    // the comparisons consistent
-    let mut keyed: Vec<_> = list
-        .into_iter()
-        .map(|e| (usage.score(&e.id), e.name.to_lowercase(), e))
-        .collect();
-    keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(keyed.into_iter().map(|(_, _, e)| e).collect())
+        .collect())
 }
 
 fn find<'a>(db: &'a rbw::db::Db, id: &str) -> Option<&'a rbw::db::Entry> {
@@ -415,6 +428,7 @@ mod test {
             key: None,
             master_password_reprompt: rbw::api::CipherRepromptType::None,
             archived_date: None,
+            revision_date: None,
             favorite: false,
         }
     }
@@ -444,8 +458,7 @@ mod test {
         archived.archived_date = Some("2026-01-01T00:00:00Z".to_string());
         let db = db(vec![login("a", "kept"), archived]);
         let log = std::cell::RefCell::new(vec![]);
-        let list =
-            entries(&db, &rbw::usage::Usage::default(), &echo(&log)).unwrap();
+        let list = entries(&db, &echo(&log)).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "kept");
         assert_eq!(list[0].user.as_deref(), Some("a-user"));
@@ -459,28 +472,93 @@ mod test {
     }
 
     #[test]
-    fn test_entries_usage_order() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let usage: rbw::usage::Usage = serde_json::from_str(&format!(
-            r#"{{"entries":{{"c":[3.0,{now}],"b":[1.0,{now}]}}}}"#
-        ))
-        .unwrap();
+    fn test_entries_keep_db_order() {
         let db = db(vec![
             login("a", "zeta"),
             login("b", "beta"),
             login("c", "gamma"),
-            login("d", "alpha"),
         ]);
         let log = std::cell::RefCell::new(vec![]);
-        let names: Vec<_> = entries(&db, &usage, &echo(&log))
+        let names: Vec<_> = entries(&db, &echo(&log))
             .unwrap()
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(names, ["gamma", "beta", "alpha", "zeta"]);
+        assert_eq!(names, ["zeta", "beta", "gamma"]);
+    }
+
+    fn field(name: Option<&str>, value: Option<&str>) -> rbw::db::Field {
+        rbw::db::Field {
+            ty: Some(rbw::api::FieldType::Text),
+            name: name.map(str::to_string),
+            value: value.map(str::to_string),
+            linked_id: None,
+        }
+    }
+
+    #[test]
+    fn test_entries_field_names() {
+        let mut entry = login("a", "name");
+        entry.fields = vec![
+            field(Some("api"), Some("api-value")),
+            field(Some("linked"), None),
+            field(None, Some("anon-value")),
+        ];
+        let db = db(vec![entry]);
+        let log = std::cell::RefCell::new(vec![]);
+        let list = entries(&db, &echo(&log)).unwrap();
+        assert_eq!(list[0].field_names, ["api"]);
+        assert!(!log.borrow()[0].iter().any(|s| s.contains("value")));
+    }
+
+    #[test]
+    fn test_entries_undecryptable_field_name() {
+        let mut first = login("a", "first");
+        first.fields = vec![
+            field(Some("bad"), Some("v1")),
+            field(Some("good"), Some("v2")),
+        ];
+        let mut second = login("b", "second");
+        second.fields = vec![field(Some("other"), Some("v3"))];
+        let db = db(vec![first, second]);
+        let fake = |items: Vec<DecryptItem>| {
+            Ok(items
+                .into_iter()
+                .map(|i| {
+                    if i.cipherstring == "bad" {
+                        Err("nope".to_string())
+                    } else {
+                        Ok(i.cipherstring)
+                    }
+                })
+                .collect())
+        };
+        let list = entries(&db, &fake).unwrap();
+        assert_eq!(list[0].field_names, ["good"]);
+        assert_eq!(list[1].name, "second");
+        assert_eq!(list[1].user.as_deref(), Some("b-user"));
+        assert_eq!(list[1].field_names, ["other"]);
+    }
+
+    #[test]
+    fn test_entries_modified() {
+        let mut dated = login("a", "a");
+        dated.revision_date =
+            Some("2024-01-02T03:04:05.1234567Z".to_string());
+        let mut garbage = login("b", "b");
+        garbage.revision_date = Some("garbage".to_string());
+        let db = db(vec![dated, garbage, login("c", "c")]);
+        let log = std::cell::RefCell::new(vec![]);
+        let list = entries(&db, &echo(&log)).unwrap();
+        assert_eq!(
+            list[0].modified,
+            Some(
+                std::time::UNIX_EPOCH
+                    + std::time::Duration::new(1_704_164_645, 123_456_700)
+            )
+        );
+        assert_eq!(list[1].modified, None);
+        assert_eq!(list[2].modified, None);
     }
 
     #[test]
@@ -498,8 +576,7 @@ mod test {
                 })
                 .collect())
         };
-        let list =
-            entries(&db, &rbw::usage::Usage::default(), &fake).unwrap();
+        let list = entries(&db, &fake).unwrap();
         assert_eq!(list[0].name, "<undecryptable>");
     }
 
@@ -645,8 +722,7 @@ mod test {
     fn test_feed_neutralises_control_chars() {
         let db = db(vec![login("a", "a\x1b[2J\nb")]);
         let log = std::cell::RefCell::new(vec![]);
-        let list =
-            entries(&db, &rbw::usage::Usage::default(), &echo(&log)).unwrap();
+        let list = entries(&db, &echo(&log)).unwrap();
         assert_eq!(list[0].name, "a\u{fffd}[2J b");
         let fields = details(&db, "a", &echo(&log)).unwrap();
         assert!(matches!(

@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.25.1"
+rbw = "tag:v1.26.0"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.25.1 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.0 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -84,6 +84,10 @@ configuration options:
   [Nerd Font](https://www.nerdfonts.com/) in the terminal) or `none` (plain
   text). Changing it does not lock the vault. Older builds ignore it, and
   their `rbw config set` drops it.
+* `tui_sort`: Order of the list in `rbw tui`: `name` (default, A–Z),
+  `usage` (most used first) or `modified` (last changed first). F3
+  switches it for the session. Changing it does not lock the vault. Older
+  builds ignore it, and their `rbw config set` drops it.
 
 ### Profiles
 
@@ -124,10 +128,11 @@ UUID passed to `rbw get` finds the item whether it is archived or not.
 
 ### Terminal UI
 
-`rbw tui` opens a full-screen vault manager: type to filter (fuzzy; `'exact`,
-`^prefix`, `suffix$` and `!not` work), pick an entry, copy a value, or create
-or edit a login or secure note. Entries you use most come first, and a sidebar
-shows favorites, types and folders. Archived items are hidden. Icons follow
+`rbw tui` opens a full-screen vault manager: type to filter (every word must
+appear, case and accents ignored; `^prefix`, `suffix$` and `!not` work), pick
+an entry, copy a value, or create or edit a login or secure note. The list is
+sorted A–Z; F3 switches to most used or last modified first. A sidebar shows
+favorites, types and folders. Archived items are hidden. Icons follow
 `tui_icons` (emoji, Nerd Font or none).
 
 | Key | Action |
@@ -142,6 +147,7 @@ shows favorites, types and folders. Archived items are hidden. Icons follow
 | Ctrl+O | open the entry's web address |
 | Ctrl+N | new item: pick Login or Secure note, then fill the form |
 | F2 | edit the selected login or secure note |
+| F3 | sort the list: A–Z, most used, last modified (default from `tui_sort`) |
 | Ctrl+S | sync |
 | Ctrl+L | lock and quit |
 | F1 | help (other keys do nothing while it is open) |
