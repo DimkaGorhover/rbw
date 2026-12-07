@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## ✨ Added
+
+* ✏️ `rbw tui` edits logins and secure notes: F2 on the selected item fetches
+  it from the server and opens the new-item form filled in (name, username,
+  password, TOTP, URIs with match types, folder, note, custom fields).
+  Ctrl+S sends only what you changed, so values you did not touch, and
+  anything the form does not show (passkeys, attachments, Linked fields),
+  stay as they are. A save is rejected if the item changed elsewhere while
+  the form was open. The note and every Text or Hidden field value stay
+  masked until Ctrl+R. Cards, identities, SSH keys, read-only and
+  hidden-password items are refused
+  ([ADR 0007](docs/adr/0007-tui-port.md)).
+* 🎲 Ctrl+G in the `rbw tui` forms also opens the password generator on a
+  Hidden custom field's value.
+
+## 🔄 Changed
+
+* ✏️ `rbw edit` and `rbw tui` set the item's password revision date when the
+  password changes, so the web vault shows when it last changed
+  ([ADR 0003](docs/adr/0003-raw-cipher-edit.md)).
+
 ## [1.24.0] - 2026-12-07
 
 ## 💥 Breaking

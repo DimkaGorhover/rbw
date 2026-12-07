@@ -281,6 +281,24 @@ impl Backend for Real {
         crate::commands::create(draft)
     }
 
+    fn edit_open(
+        &self,
+        id: &str,
+        prompt: bool,
+    ) -> anyhow::Result<crate::draft::Opened> {
+        crate::commands::edit_open(id, prompt)
+    }
+
+    fn update(
+        &self,
+        id: &str,
+        cipher: &serde_json::Value,
+        old: &crate::draft::Draft,
+        new: &crate::draft::Draft,
+    ) -> anyhow::Result<crate::draft::Updated> {
+        crate::commands::update(id, cipher, old, new)
+    }
+
     fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
         let mut slot = self.folders.borrow_mut();
         // a failed fetch is not kept: the next ^N tries again

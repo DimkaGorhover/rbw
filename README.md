@@ -126,8 +126,8 @@ UUID passed to `rbw get` finds the item whether it is archived or not.
 
 `rbw tui` opens a full-screen vault manager: type to filter (fuzzy; `'exact`,
 `^prefix`, `suffix$` and `!not` work), pick an entry, copy a value, or create
-a login or secure note. Entries you use most come first, and a sidebar shows
-favorites, types and folders. Archived items are hidden. Icons follow
+or edit a login or secure note. Entries you use most come first, and a sidebar
+shows favorites, types and folders. Archived items are hidden. Icons follow
 `tui_icons` (emoji, Nerd Font or none).
 
 | Key | Action |
@@ -141,13 +141,14 @@ favorites, types and folders. Archived items are hidden. Icons follow
 | Ctrl+R | show or hide secrets |
 | Ctrl+O | open the entry's web address |
 | Ctrl+N | new item: pick Login or Secure note, then fill the form |
+| F2 | edit the selected login or secure note |
 | Ctrl+S | sync |
 | Ctrl+L | lock and quit |
 | F1 | help (other keys do nothing while it is open) |
 | Esc | close help, clear the filter, then quit |
-| Ctrl+C | quit (asks first only for an unsaved new item) |
+| Ctrl+C | quit (asks first only for an unsaved form) |
 
-In the new item form, Tab and Shift+Tab move between rows, Ctrl+S saves and
+In the new item and edit forms, Tab and Shift+Tab move between rows, Ctrl+S saves and
 Esc closes (it asks first when something was typed). Text rows have a
 cursor and the editing keys below; Home and End also work there. Enter
 adds a line in the note, or a row on "add URI" and "add field" (a new field
@@ -159,9 +160,18 @@ locking (auto-lock), a cancelled unlock and an unreachable agent (a failed
 lock poll counts as locked) discard an unsaved form without asking; Ctrl+C
 asks first.
 
+F2 fetches the selected item from the server and fills the same form; it asks
+for the master password once for a protected item. In the edit form the
+password, TOTP, the note and every Text or Hidden field value stays masked until Ctrl+R.
+Ctrl+S sends only what changed; a changed password goes to the password
+history. Cards, identities, SSH keys, read-only items and items whose
+password is hidden from you are refused, and so is a protected item changed
+elsewhere since the last sync, until you sync (Ctrl+S). If the item changed on the server,
+the save fails: discard the form (Esc twice) and press F2 again.
+
 ### Editing keys
 
-These work in the search box and in the text rows of the new item form.
+These work in the search box and in the text rows of the item forms.
 
 | Keys | Action |
 | -- | -- |
@@ -188,10 +198,10 @@ default. Ctrl+Backspace works where the terminal reports it or sends Ctrl+H;
 otherwise use Ctrl+W. If your terminal's plain Backspace sends Ctrl+H, it
 deletes a word; set it to send DEL (0x7f).
 
-Ctrl+G on the password row opens a password generator. Up and Down pick an
-option, Left and Right change it (Space toggles), PgUp and PgDn change the
+Ctrl+G on the password row or a Hidden field's value opens a password
+generator. Up and Down pick an option, Left and Right change it (Space toggles), PgUp and PgDn change the
 length by 10, Ctrl+G makes a new one, Ctrl+R shows it, Enter uses it and Esc
-leaves the password alone. Password mode: length 5 to 128, A-Z, a-z, 0-9,
+leaves the row alone. Password mode: length 5 to 128, A-Z, a-z, 0-9,
 symbols, and avoid ambiguous (leaves out `IOl01|`). Passphrase mode: 3 to 20
 words. Enter also saves the settings in `config.json` under
 `password_generator` (defaults: password, 16, all classes, 5 words). `rbw

@@ -227,7 +227,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         Some(Popup::Chooser { selected, .. }) => {
             Some(draw_chooser(f, f.area(), *selected, app.icons))
         }
-        Some(Popup::Form { form, generator }) => {
+        Some(Popup::Form {
+            form, generator, ..
+        }) => {
             let (rows, at) = draw_form(f, f.area(), form, app.icons);
             Some(generator.as_ref().map_or_else(
                 || {
@@ -676,9 +678,11 @@ fn draw_form(
     form: &super::form::Form,
     mode: TuiIcons,
 ) -> (PopupRows, Option<Position>) {
-    let title = match form.kind() {
-        crate::draft::DraftKind::Login => "New login",
-        crate::draft::DraftKind::SecureNote => "New secure note",
+    let title = match (form.is_edit(), form.kind()) {
+        (false, crate::draft::DraftKind::Login) => "New login",
+        (false, crate::draft::DraftKind::SecureNote) => "New secure note",
+        (true, crate::draft::DraftKind::Login) => "Edit login",
+        (true, crate::draft::DraftKind::SecureNote) => "Edit secure note",
     };
     let [body, keys] = popup(f, area, (72, 26), 2, title);
     let form_lines = form.lines();
@@ -843,11 +847,12 @@ fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
         ("^R", "show or hide secrets"),
         ("^O", "open the web address"),
         ("^N", "new item"),
+        ("F2", "edit the selected item (login, secure note)"),
         ("^S", "sync"),
         ("^L", "lock and quit"),
         ("F1", "close this help"),
         ("Esc", "clear the filter, then quit"),
-        ("^C", "quit; asks first only for an unsaved new item"),
+        ("^C", "quit; asks first only for an unsaved form"),
     ]);
     let lines: Vec<Line> = rows
         .iter()
@@ -1429,6 +1434,7 @@ mod tests {
         app.popup = Some(Popup::Form {
             form: Box::new(Form::new(DraftKind::Login, vec![])),
             generator: None,
+            edit: None,
         });
     }
 
@@ -1501,6 +1507,7 @@ mod tests {
         app.popup = Some(Popup::Form {
             form: Box::new(Form::new(DraftKind::SecureNote, vec![])),
             generator: None,
+            edit: None,
         });
         // Name, Folder, Note
         key(&mut app, KeyCode::Tab);
@@ -1580,6 +1587,7 @@ mod tests {
         app.popup = Some(Popup::Form {
             form: Box::new(Form::new(DraftKind::Login, vec![])),
             generator: Some(g),
+            edit: None,
         });
         let shown = render(&app, 100, 30);
         assert!(shown.contains("Length") && shown.contains("Symbols"));
@@ -1597,6 +1605,74 @@ mod tests {
             assert!(render(&app, 100, 30).contains(hint), "{hint}");
         }
         render(&app, 12, 5);
+    }
+
+    fn edit_popup(app: &mut App, kind: DraftKind) {
+        let z = |s: &str| zeroize::Zeroizing::new(s.to_string());
+        let d = crate::draft::Draft {
+            kind,
+            name: z("site"),
+            username: z("u"),
+            password: z("p"),
+            totp: z(""),
+            notes: z("secretnote"),
+            uris: vec![],
+            fields: vec![crate::draft::DraftField {
+                ty: rbw::api::FieldType::Text,
+                name: z("fname"),
+                value: z("fieldsecret"),
+                origin: Some(0),
+            }],
+            folder_id: None,
+        };
+        app.popup = Some(Popup::Form {
+            form: Box::new(Form::edit(&d, vec![])),
+            generator: None,
+            edit: None,
+        });
+    }
+
+    #[test]
+    fn test_edit_form_title() {
+        let mut app = app_with(vec![]);
+        edit_popup(&mut app, DraftKind::Login);
+        assert!(render(&app, 100, 30).contains("Edit login"));
+        edit_popup(&mut app, DraftKind::SecureNote);
+        assert!(render(&app, 100, 30).contains("Edit secure note"));
+        open_form(&mut app);
+        let shown = render(&app, 100, 30);
+        assert!(shown.contains("New login") && !shown.contains("Edit login"));
+    }
+
+    #[test]
+    fn test_edit_form_masks_note() {
+        let mut app = app_with(vec![]);
+        edit_popup(&mut app, DraftKind::Login);
+        let shown = render(&app, 100, 40);
+        assert!(
+            !shown.contains("secretnote") && !shown.contains("fieldsecret")
+        );
+        let Some(Popup::Form { form, .. }) = &mut app.popup else {
+            panic!()
+        };
+        form.handle_key(KeyEvent::new(
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        ));
+        let shown = render(&app, 100, 40);
+        assert!(
+            shown.contains("secretnote") && shown.contains("fieldsecret")
+        );
+    }
+
+    #[test]
+    fn test_help_lists_f2() {
+        let mut app = app_with(vec![]);
+        app.help = true;
+        let shown = render(&app, 100, 40);
+        assert!(
+            shown.contains("F2") && shown.contains("edit the selected item")
+        );
     }
 
     #[test]
@@ -1624,9 +1700,7 @@ mod tests {
         ] {
             assert_eq!(shown.matches(r).count(), 1, "{r}");
         }
-        assert!(
-            shown.contains("quit; asks first only for an unsaved new item")
-        );
+        assert!(shown.contains("quit; asks first only for an unsaved form"));
     }
 
     fn term(app: &App, w: u16, h: u16) -> Terminal<TestBackend> {

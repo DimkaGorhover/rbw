@@ -268,6 +268,10 @@ enum Opt {
     #[cfg(debug_assertions)]
     #[command(name = "debug-create", hide = true)]
     DebugCreate,
+
+    #[cfg(debug_assertions)]
+    #[command(name = "debug-edit", hide = true)]
+    DebugEdit { id: String },
 }
 
 impl Opt {
@@ -297,6 +301,8 @@ impl Opt {
             Self::GenCompletions { .. } => "gen-completions".to_string(),
             #[cfg(debug_assertions)]
             Self::DebugCreate => "debug-create".to_string(),
+            #[cfg(debug_assertions)]
+            Self::DebugEdit { .. } => "debug-edit".to_string(),
         }
     }
 }
@@ -507,6 +513,8 @@ fn main() {
         Opt::StopAgent => commands::stop_agent(),
         #[cfg(debug_assertions)]
         Opt::DebugCreate => debug_create(),
+        #[cfg(debug_assertions)]
+        Opt::DebugEdit { id } => debug_edit(&id),
         Opt::GenCompletions { shell } => {
             match shell {
                 CompletionShell::Bash => {
@@ -593,5 +601,31 @@ fn debug_create() -> anyhow::Result<()> {
     if let Some(id) = created.id {
         println!("{id}");
     }
+    actions::sync()
+}
+
+#[cfg(debug_assertions)]
+fn debug_edit(id: &str) -> anyhow::Result<()> {
+    let debug: draft::DebugDraft = serde_json::from_reader(std::io::stdin())
+        .context("failed to parse the draft from stdin")?;
+    let new = draft::Draft::try_from(debug)?;
+    commands::unlock()?;
+    let opened = commands::edit_open(id, false)?;
+    anyhow::ensure!(
+        new.kind == opened.draft.kind,
+        "the draft's kind does not match the item's"
+    );
+    let updated = commands::update(id, &opened.cipher, &opened.draft, &new)?;
+    if let Some(warning) = updated.warning {
+        eprintln!("{warning}");
+    }
+    println!(
+        "{}",
+        if updated.changed {
+            "saved"
+        } else {
+            "no changes"
+        }
+    );
     actions::sync()
 }

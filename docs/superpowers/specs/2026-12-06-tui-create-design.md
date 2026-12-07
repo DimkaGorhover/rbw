@@ -29,7 +29,8 @@ must leave room for more types.
 ## Non-goals
 
 - Card, identity, SSH key (SSH key is the next feature).
-- Editing existing items in the TUI: editing stays `rbw edit`.
+- Editing existing items in the TUI: editing stays `rbw edit` (superseded: see
+  2026-12-07-tui-edit-design.md).
 - Creating folders; choosing an organisation or collection (personal vault
   only, as the port spec says for stages 2 and 3).
 - Linked custom fields.

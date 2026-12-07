@@ -103,6 +103,7 @@ pub struct Form {
     reveal: bool,
     dirty: bool,
     pending_discard: bool,
+    editing: bool,
 }
 
 impl Form {
@@ -135,7 +136,40 @@ impl Form {
             reveal: false,
             dirty: false,
             pending_discard: false,
+            editing: false,
         }
+    }
+
+    /// filled from `draft`, which the caller made sure `folders` holds
+    /// the folder of; clean, on the name row
+    pub fn edit(
+        draft: &Draft,
+        folders: Vec<(Option<String>, String)>,
+    ) -> Self {
+        let base = Self::new(draft.kind, folders);
+        let folder = base
+            .folders
+            .iter()
+            .position(|x| x.0 == draft.folder_id)
+            .unwrap_or(base.folder);
+        let mut f = Self {
+            name: draft.name.clone(),
+            username: draft.username.clone(),
+            password: draft.password.clone(),
+            totp: draft.totp.clone(),
+            notes: draft.notes.clone(),
+            uris: draft.uris.clone(),
+            fields: draft.fields.clone(),
+            folder,
+            ..base
+        };
+        f.editing = true;
+        f.set_focus(0);
+        f
+    }
+
+    pub fn is_edit(&self) -> bool {
+        self.editing
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -176,7 +210,12 @@ impl Form {
             Row::Password | Row::Totp => true,
             Row::FieldValue(i) => self.fields[i].ty == FieldType::Hidden,
             _ => false,
-        };
+        } || (self.editing
+            && match row {
+                Row::Note => true,
+                Row::FieldValue(i) => self.fields[i].ty != FieldType::Boolean,
+                _ => false,
+            });
         hidden && !self.reveal
     }
 
@@ -218,13 +257,14 @@ impl Form {
     }
 
     // returns whether the row was edited
-    fn edit(&mut self, row: Row, key: KeyEvent) -> bool {
+    fn edit_row(&mut self, row: Row, key: KeyEvent) -> bool {
         let right = key.code == KeyCode::Right;
         match (key.code, row) {
             (KeyCode::Enter, Row::AddUri) => {
                 self.uris.push(DraftUri {
                     uri: empty(),
                     match_type: None,
+                    origin: None,
                 });
                 self.focus_row(Row::Uri(self.uris.len() - 1));
             }
@@ -233,6 +273,7 @@ impl Form {
                     ty: FieldType::Text,
                     name: empty(),
                     value: empty(),
+                    origin: None,
                 });
                 self.focus_row(Row::FieldName(self.fields.len() - 1));
             }
@@ -321,7 +362,7 @@ impl Form {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let edited = match key.code {
             KeyCode::Char('s') if ctrl => return FormAction::Save,
-            KeyCode::Char('g') if ctrl && row == Row::Password => {
+            KeyCode::Char('g') if ctrl && self.takes_generated(row) => {
                 return FormAction::OpenGenerator
             }
             KeyCode::Char('r') if ctrl => {
@@ -352,7 +393,7 @@ impl Form {
                 {
                     false
                 }
-                None => self.edit(row, key),
+                None => self.edit_row(row, key),
             },
         };
         self.dirty |= edited;
@@ -394,11 +435,26 @@ impl Form {
         }
     }
 
-    /// a generated password replaces the row
-    pub fn set_password(&mut self, pw: Zeroizing<String>) {
-        self.cursor = pw.len();
-        self.password = pw;
-        self.dirty = true;
+    fn takes_generated(&self, row: Row) -> bool {
+        match row {
+            Row::Password => true,
+            Row::FieldValue(i) => self.fields[i].ty == FieldType::Hidden,
+            _ => false,
+        }
+    }
+
+    /// a generated value replaces the focused password or Hidden value;
+    /// any other row is left alone
+    pub fn set_generated(&mut self, value: Zeroizing<String>) {
+        let row = self.rows()[self.focus];
+        if !self.takes_generated(row) {
+            return;
+        }
+        self.cursor = value.len();
+        if let Some(buf) = self.text_mut(row) {
+            *buf = value;
+            self.dirty = true;
+        }
     }
 
     pub fn focus_name(&mut self) {
@@ -445,6 +501,16 @@ impl Form {
                     Row::Folder => {
                         ("Folder", shown(&self.folders[self.folder].1, false))
                     }
+                    Row::Note if self.is_masked(row) => {
+                        let mut out = empty();
+                        for (n, l) in self.notes.split('\n').enumerate() {
+                            if n > 0 {
+                                out.push('\n');
+                            }
+                            out.push_str(&stars(l));
+                        }
+                        ("Note", out)
+                    }
                     Row::Note => ("Note", shown(&self.notes, true)),
                     Row::FieldType(i) => (
                         "Field type",
@@ -468,6 +534,7 @@ impl Form {
                                 })
                             }
                             FieldType::Hidden => masked(&f.value),
+                            _ if self.is_masked(row) => masked(&f.value),
                             _ => shown(&f.value, false),
                         };
                         ("Field value", v)
@@ -721,7 +788,8 @@ mod tests {
         let edits: Vec<Box<dyn Fn(&mut Form)>> = vec![
             Box::new(|f| typ(f, "a")),
             Box::new(|f| {
-                f.set_password(Zeroizing::new("pw".to_string()));
+                goto(f, "Password", 0);
+                f.set_generated(Zeroizing::new("pw".to_string()));
             }),
             Box::new(|f| {
                 goto(f, "add URI", 0);
@@ -884,13 +952,149 @@ mod tests {
         assert_eq!(*f.draft().name, "abcz!");
     }
 
+    fn edit_draft() -> Draft {
+        let z = |s: &str| Zeroizing::new(s.to_string());
+        let fld = |ty, n: &str, v: &str, o| DraftField {
+            ty,
+            name: z(n),
+            value: z(v),
+            origin: Some(o),
+        };
+        Draft {
+            kind: DraftKind::Login,
+            name: z("site"),
+            username: z("u"),
+            password: z("p"),
+            totp: z("t"),
+            notes: z("n1\nn2"),
+            uris: vec![
+                DraftUri {
+                    uri: z("https://a"),
+                    match_type: None,
+                    origin: Some(0),
+                },
+                DraftUri {
+                    uri: z("https://b"),
+                    match_type: Some(UriMatchType::Exact),
+                    origin: Some(1),
+                },
+            ],
+            fields: vec![
+                fld(FieldType::Text, "t", "a\nb", 0),
+                fld(FieldType::Boolean, "b", "yes", 1),
+                fld(FieldType::Hidden, "h", "sec", 2),
+            ],
+            folder_id: Some("f1".to_string()),
+        }
+    }
+
+    #[test]
+    fn test_edit_prefilled_clean() {
+        let f = Form::edit(&edit_draft(), folders());
+        assert!(f.is_edit() && !f.is_dirty());
+        assert!(!Form::new(DraftKind::Login, folders()).is_edit());
+        assert_eq!(value(&f, "Name"), "site");
+        assert_eq!(value(&f, "Folder"), "Work");
+        assert_eq!(f.focused_line(), 0);
+    }
+
+    #[test]
+    fn test_edit_round_trip() {
+        let d = edit_draft();
+        let o = Form::edit(&d, folders()).draft();
+        assert_eq!(o.kind, d.kind);
+        assert_eq!(o.folder_id, d.folder_id);
+        for (a, b) in [
+            (&o.name, &d.name),
+            (&o.username, &d.username),
+            (&o.password, &d.password),
+            (&o.totp, &d.totp),
+            (&o.notes, &d.notes),
+        ] {
+            assert_eq!(a.as_str(), b.as_str());
+        }
+        assert_eq!(o.uris.len(), d.uris.len());
+        for (a, b) in o.uris.iter().zip(&d.uris) {
+            assert_eq!(a.uri.as_str(), b.uri.as_str());
+            assert!(a.match_type == b.match_type && a.origin == b.origin);
+        }
+        assert_eq!(o.fields.len(), d.fields.len());
+        for (a, b) in o.fields.iter().zip(&d.fields) {
+            assert_eq!(a.name.as_str(), b.name.as_str());
+            assert_eq!(a.value.as_str(), b.value.as_str());
+            assert!(a.ty == b.ty && a.origin == b.origin);
+        }
+    }
+
+    #[test]
+    fn test_edit_masks_note_and_text() {
+        let mut f = Form::edit(&edit_draft(), folders());
+        assert_eq!(value(&f, "Note"), "**\n**");
+        assert_eq!(value(&f, "Field value"), "***");
+        f.handle_key(ctrl('r'));
+        assert_eq!(value(&f, "Note"), "n1\nn2");
+        assert_eq!(value(&f, "Field value"), "a b");
+        let n = Form::new(DraftKind::Login, folders());
+        assert_eq!(value(&n, "Note"), "");
+        let mut n = n;
+        goto(&mut n, "Note", 0);
+        typ(&mut n, "x");
+        assert_eq!(value(&n, "Note"), "x");
+    }
+
+    #[test]
+    fn test_edit_origins() {
+        let mut f = Form::edit(&edit_draft(), folders());
+        goto(&mut f, "Field type", 0);
+        f.handle_key(ctrl('d'));
+        goto(&mut f, "add field", 0);
+        press(&mut f, KeyCode::Enter, 1);
+        let o: Vec<_> = f.draft().fields.iter().map(|x| x.origin).collect();
+        assert_eq!(o, [Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn test_ctrl_g_hidden_field() {
+        for mut f in [
+            Form::edit(&edit_draft(), folders()),
+            Form::new(DraftKind::Login, folders()),
+        ] {
+            if !f.is_edit() {
+                goto(&mut f, "add field", 0);
+                press(&mut f, KeyCode::Enter, 1);
+                // cycle the new field's type to Hidden
+                goto(&mut f, "Field type", 0);
+                press(&mut f, KeyCode::Right, 1);
+            }
+            let hidden = f
+                .draft()
+                .fields
+                .iter()
+                .position(|x| x.ty == FieldType::Hidden)
+                .unwrap();
+            goto(&mut f, "Field value", hidden);
+            assert_eq!(f.handle_key(ctrl('g')), FormAction::OpenGenerator);
+            f.set_generated(Zeroizing::new("gen".to_string()));
+            assert!(f.is_dirty());
+            assert_eq!(*f.draft().fields[hidden].value, "gen");
+            typ(&mut f, "!");
+            assert_eq!(*f.draft().fields[hidden].value, "gen!");
+        }
+        let mut f = Form::edit(&edit_draft(), folders());
+        goto(&mut f, "Field value", 0);
+        assert_eq!(f.handle_key(ctrl('g')), FormAction::None);
+        f.set_generated(Zeroizing::new("x".to_string()));
+        assert!(!f.is_dirty());
+        assert_eq!(*f.draft().fields[0].value, "a\nb");
+    }
+
     #[test]
     fn shorter_generated_password_then_type() {
         let mut f = fresh();
         goto(&mut f, "Password", 0);
         typ(&mut f, "longpassword");
         press(&mut f, KeyCode::Left, 2);
-        f.set_password(Zeroizing::new("ab".to_string()));
+        f.set_generated(Zeroizing::new("ab".to_string()));
         typ(&mut f, "c");
         assert_eq!(*f.draft().password, "abc");
     }

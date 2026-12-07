@@ -53,6 +53,22 @@ pub trait Backend {
         &self,
         draft: &crate::draft::Draft,
     ) -> anyhow::Result<crate::draft::Created>;
+    /// fetches and decrypts an item for the edit form; never unlocks and
+    /// never syncs
+    fn edit_open(
+        &self,
+        id: &str,
+        prompt: bool,
+    ) -> anyhow::Result<crate::draft::Opened>;
+    /// `old` and `new` onto `cipher`, the JSON fetched on open; never
+    /// prompts and never syncs
+    fn update(
+        &self,
+        id: &str,
+        cipher: &serde_json::Value,
+        old: &crate::draft::Draft,
+        new: &crate::draft::Draft,
+    ) -> anyhow::Result<crate::draft::Updated>;
     /// `(id, decrypted name)` of every folder
     fn folders(&self) -> anyhow::Result<Vec<(String, String)>>;
     fn generator(&self) -> anyhow::Result<rbw::pwgen::Options>;
@@ -143,7 +159,16 @@ pub enum Popup {
     Form {
         form: Box<Form>,
         generator: Option<Generator>,
+        /// set when the form edits an existing item
+        edit: Option<Box<EditCtx>>,
     },
+}
+
+/// what an edit form keeps until it closes: every save starts from
+/// `opened`, never from a modified copy
+pub struct EditCtx {
+    pub id: String,
+    pub opened: crate::draft::Opened,
 }
 
 pub struct App {
@@ -186,6 +211,15 @@ pub struct App {
     db: rbw::db::Db,
     usage: rbw::usage::Usage,
     stale: bool,
+}
+
+// what a lock or a failed unlock says when it drops `form`
+fn discarded(form: &Form) -> &'static str {
+    if form.is_edit() {
+        "vault locked: edit discarded"
+    } else {
+        "vault locked: new item discarded"
+    }
 }
 
 fn needs_prompt(e: &anyhow::Error) -> bool {
@@ -296,6 +330,7 @@ impl App {
 
     /// Reads the db again, keeping the query and the selected entry.
     pub fn reload(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        let id = self.current().map(|e| e.id.clone());
         let db = b.reload()?;
         #[cfg(not(test))]
         let usage = rbw::usage::Usage::load();
@@ -303,7 +338,6 @@ impl App {
         let usage = rbw::usage::Usage::default();
         let entries =
             ask(b, &|p| feed::entries(&db, &usage, &decrypt_with(b, p)))??;
-        let id = self.current().map(|e| e.id.clone());
         (self.db, self.usage, self.entries) = (db, usage, entries);
         self.filter();
         self.selected = id
@@ -339,6 +373,7 @@ impl App {
         match key.code {
             KeyCode::Char('c') if ctrl => return Ok(self.quit()),
             KeyCode::Char('l') if ctrl => return Ok(self.lock(b)),
+            KeyCode::F(2) => self.open_edit(b)?,
             KeyCode::Char('n') if ctrl => {
                 let folders = self.folder_choices(b);
                 self.popup = Some(Popup::Chooser {
@@ -555,9 +590,14 @@ impl App {
     /// and keeps the live TOTP code fresh; never suspends, unlocks or
     /// prompts.
     pub fn tick(&mut self, b: &dyn Backend) {
-        let form_open = matches!(self.popup, Some(Popup::Form { .. }));
+        let form_open = match &self.popup {
+            Some(Popup::Form { form, .. }) => Some(discarded(form)),
+            _ => None,
+        };
         // `CheckLock` does not restart the agent's lock timer
-        if (self.revealed.is_some() || self.totp.is_some() || form_open)
+        if (self.revealed.is_some()
+            || self.totp.is_some()
+            || form_open.is_some())
             && self.lock_checked.elapsed() >= LOCK_CHECK
         {
             self.lock_checked = std::time::Instant::now();
@@ -566,9 +606,9 @@ impl App {
                 self.totp_paused = true;
                 self.status = Some((
                     StatusKind::Warn,
-                    if form_open {
+                    if let Some(msg) = form_open {
                         self.popup = None;
-                        "vault locked: new item discarded".to_string()
+                        msg.to_string()
                     } else {
                         "vault locked: secrets hidden".to_string()
                     },
@@ -623,8 +663,8 @@ impl App {
         Outcome::Quit
     }
 
-    // Ctrl+L: an open form goes first; stays open when locking fails,
-    // the error saying why the vault isn't locked
+    // Ctrl+L: an open form is dropped first; when locking fails the TUI
+    // stays open, the error saying why the vault isn't locked
     fn lock(&mut self, b: &dyn Backend) -> Outcome {
         self.popup = None;
         self.drop_secrets();
@@ -670,6 +710,7 @@ impl App {
                         self.popup = Some(Popup::Form {
                             form: Box::new(form),
                             generator: None,
+                            edit: None,
                         });
                     }
                     _ => {}
@@ -738,7 +779,10 @@ impl App {
         key: KeyEvent,
         b: &dyn Backend,
     ) -> anyhow::Result<()> {
-        let Some(Popup::Form { form, generator }) = &mut self.popup else {
+        let Some(Popup::Form {
+            form, generator, ..
+        }) = &mut self.popup
+        else {
             return Ok(());
         };
         if let Some(g) = generator {
@@ -746,7 +790,7 @@ impl App {
                 GenAction::None => {}
                 GenAction::Status(k, s) => self.status = Some((k, s)),
                 GenAction::Accept => {
-                    form.set_password(g.preview.clone());
+                    form.set_generated(g.preview.clone());
                     if let Err(e) = b.save_generator(&g.opts) {
                         self.status = Some((
                             StatusKind::Warn,
@@ -781,12 +825,18 @@ impl App {
         Ok(())
     }
 
-    /// Ctrl+S in the form: `create` runs exactly once, never through
-    /// `act` or `ask` (both re-run their closure).
+    /// Ctrl+S in the form: `create` or `update` runs exactly once, never
+    /// through `act` or `ask` (both re-run their closure).
     fn save(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         let Some(Popup::Form { form, .. }) = &mut self.popup else {
             return Ok(());
         };
+        if form.is_edit() && !form.is_dirty() {
+            self.popup = None;
+            self.status = Some((StatusKind::Ok, "no changes".to_string()));
+            return Ok(());
+        }
+        let discarded = discarded(form);
         let draft = form.draft();
         if draft.name.trim().is_empty() {
             form.focus_name();
@@ -797,12 +847,20 @@ impl App {
         if b.is_locked() {
             if let Err(e) = suspended(b, &|| b.unlock())? {
                 self.popup = None;
-                self.status = Some((
-                    StatusKind::Err,
-                    format!("vault locked: new item discarded: {e:#}"),
-                ));
+                self.status =
+                    Some((StatusKind::Err, format!("{discarded}: {e:#}")));
                 return Ok(());
             }
+        }
+        if let Some(Popup::Form {
+            edit: Some(ctx), ..
+        }) = &self.popup
+        {
+            let (id, opened) = (&ctx.id, &ctx.opened);
+            let result = b.update(id, &opened.cipher, &opened.draft, &draft);
+            b.flush_input();
+            self.updated(b, result);
+            return Ok(());
         }
         // as the list shows it, so bidi controls compare equal
         let name = feed::one_line(draft.name.trim());
@@ -853,6 +911,107 @@ impl App {
             }
             Err(e) => self.fail(&e),
         }
+        Ok(())
+    }
+
+    // the edit form's save result; once saved, a failing sync is only
+    // reported, never retried
+    fn updated(
+        &mut self,
+        b: &dyn Backend,
+        result: anyhow::Result<crate::draft::Updated>,
+    ) {
+        let updated = match result {
+            Ok(updated) => updated,
+            Err(e) if e.is::<crate::draft::Stale>() => {
+                self.status = Some((
+                    StatusKind::Err,
+                    "the item changed on the server: Esc twice, then F2 to \
+                     edit the current version"
+                        .to_string(),
+                ));
+                return;
+            }
+            Err(e) => {
+                self.fail(&e);
+                return;
+            }
+        };
+        self.popup = None;
+        if !updated.changed {
+            self.status = Some((StatusKind::Ok, "no changes".to_string()));
+            return;
+        }
+        let mut status = match b
+            .sync()
+            .map_err(|e| format!("sync failed: {e:#}"))
+            .and_then(|()| {
+                self.reload(b).map_err(|e| format!("reload failed: {e:#}"))
+            }) {
+            Ok(()) => "saved".to_string(),
+            Err(e) => format!("saved; {e}"),
+        };
+        if let Some(w) = updated.warning {
+            status = format!("{status}; {w}");
+        }
+        let kind = if status == "saved" {
+            StatusKind::Ok
+        } else {
+            StatusKind::Warn
+        };
+        self.status = Some((kind, status));
+    }
+
+    // F2: opens the edit form on the selected entry
+    fn open_edit(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        let Some(e) = self.current() else {
+            return Ok(());
+        };
+        // the type numbers `kind_refusal` knows
+        let ty = match e.kind {
+            Kind::Card => 3,
+            Kind::Identity => 4,
+            Kind::SshKey => 5,
+            Kind::Login | Kind::Note => 0,
+        };
+        if let Some(msg) = crate::draft::kind_refusal(ty) {
+            self.status = Some((StatusKind::Err, msg.to_string()));
+            return Ok(());
+        }
+        let (id, folder) = (e.id.clone(), e.folder.clone());
+        if b.is_locked() {
+            if let Err(e) = suspended(b, &|| b.unlock())? {
+                self.fail(&e);
+                return Ok(());
+            }
+        }
+        let opened = match ask(b, &|p| b.edit_open(&id, p))? {
+            Ok(opened) => opened,
+            Err(e) => {
+                self.fail(&e);
+                return Ok(());
+            }
+        };
+        let mut folders = self.folder_choices(b);
+        if let Some(fid) = &opened.draft.folder_id {
+            if !folders.iter().any(|f| f.0.as_ref() == Some(fid)) {
+                let local =
+                    self.db.entries.iter().any(|d| {
+                        d.id == id && d.folder_id.as_ref() == Some(fid)
+                    });
+                let name = folder
+                    .filter(|_| local)
+                    .unwrap_or_else(|| "(unknown folder)".to_string());
+                // before "No folder", which `folder_choices` puts last
+                folders.insert(folders.len() - 1, (Some(fid.clone()), name));
+            }
+        }
+        let form = Form::edit(&opened.draft, folders);
+        self.popup = Some(Popup::Form {
+            form: Box::new(form),
+            generator: None,
+            edit: Some(Box::new(EditCtx { id, opened })),
+        });
         Ok(())
     }
 
@@ -1239,6 +1398,24 @@ pub mod test_support {
         pub generator_fails: bool,
         pub saved_generator: RefCell<Option<rbw::pwgen::Options>>,
         pub save_generator_fails: bool,
+        /// what `edit_open` returns; `None` fails with "open failed"
+        pub opened: Option<crate::draft::Opened>,
+        /// `edit_open(prompt: false)` needs the master password
+        pub open_needs_prompt: bool,
+        /// every `update`: id, cipher, old, new
+        #[allow(clippy::type_complexity)]
+        pub updates: RefCell<
+            Vec<(
+                String,
+                serde_json::Value,
+                crate::draft::Draft,
+                crate::draft::Draft,
+            )>,
+        >,
+        pub update_fails: bool,
+        pub update_stale: bool,
+        pub update_unchanged: bool,
+        pub update_warning: Option<String>,
     }
 
     impl FakeBackend {
@@ -1367,6 +1544,43 @@ pub mod test_support {
             Ok(crate::draft::Created {
                 id: self.created_id.clone(),
                 warning: self.create_warning.clone(),
+            })
+        }
+        fn edit_open(
+            &self,
+            _id: &str,
+            prompt: bool,
+        ) -> anyhow::Result<crate::draft::Opened> {
+            self.call(format!("edit_open({prompt})"))?;
+            anyhow::ensure!(
+                prompt || !self.open_needs_prompt,
+                MASTER_PASSWORD_REQUIRED
+            );
+            self.opened
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("open failed"))
+        }
+        fn update(
+            &self,
+            id: &str,
+            cipher: &serde_json::Value,
+            old: &crate::draft::Draft,
+            new: &crate::draft::Draft,
+        ) -> anyhow::Result<crate::draft::Updated> {
+            self.call("update".to_string())?;
+            self.updates.borrow_mut().push((
+                id.to_string(),
+                cipher.clone(),
+                old.clone(),
+                new.clone(),
+            ));
+            anyhow::ensure!(!self.update_fails, "server said no");
+            if self.update_stale {
+                return Err(crate::draft::Stale.into());
+            }
+            Ok(crate::draft::Updated {
+                changed: !self.update_unchanged,
+                warning: self.update_warning.clone(),
             })
         }
         fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
@@ -3159,5 +3373,449 @@ mod tests {
         assert_eq!(form(&app).focused_line(), form_row(&app, "Password"));
         wheel(&mut app, &b, true, 0, 0);
         assert!(generator(&app).is_some());
+    }
+
+    fn opened_login() -> crate::draft::Opened {
+        let z = |s: &str| Zeroizing::new(s.to_string());
+        crate::draft::Opened {
+            cipher: serde_json::json!({
+                "type": 1,
+                "name": "2.name",
+                "login": {"username": "2.u", "password": "2.pw"},
+            }),
+            draft: crate::draft::Draft {
+                kind: DraftKind::Login,
+                name: z("alpha"),
+                username: z("u"),
+                password: z("pw"),
+                totp: z(""),
+                notes: z("n"),
+                uris: vec![],
+                fields: vec![crate::draft::DraftField {
+                    ty: rbw::api::FieldType::Hidden,
+                    name: z("h"),
+                    value: z("hv"),
+                    origin: Some(0),
+                }],
+                folder_id: None,
+            },
+        }
+    }
+
+    // an edit form over entry "a" can open: F2 works
+    fn edit_fake() -> FakeBackend {
+        FakeBackend {
+            entries: vec![login("a", "alpha")],
+            opened: Some(opened_login()),
+            ..fake()
+        }
+    }
+
+    fn edit_ctx(app: &App) -> &EditCtx {
+        match &app.popup {
+            Some(Popup::Form { edit: Some(e), .. }) => e,
+            _ => panic!("no edit form open"),
+        }
+    }
+
+    fn form_value(app: &App, label: &str) -> String {
+        form(app).lines()[form_row(app, label)].value.to_string()
+    }
+
+    // moves the form's focus to the first line labelled `label`
+    fn focus_label(app: &mut App, b: &FakeBackend, label: &str) {
+        let n = form(app).lines().len();
+        press(app, b, &vec![key(KeyCode::Up); n]);
+        let i = form_row(app, label);
+        press(app, b, &vec![key(KeyCode::Down); i]);
+        assert_eq!(form(app).focused_line(), i);
+    }
+
+    // F2 on "a", then a username edit
+    fn open_dirty_edit(app: &mut App, b: &FakeBackend) {
+        press(app, b, &[key(KeyCode::F(2))]);
+        focus_label(app, b, "Username");
+        press(app, b, &chars("x"));
+        assert!(form(app).is_dirty());
+        calls(b);
+    }
+
+    #[test]
+    fn test_f2_opens_filled_form() {
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(calls(&b), ["edit_open(false)"]);
+        assert!(form(&app).is_edit());
+        assert!(!form(&app).is_dirty());
+        assert_eq!(form(&app).draft().name.as_str(), "alpha");
+        assert_eq!(form(&app).focused_line(), 0);
+        assert_eq!(edit_ctx(&app).id, "a");
+    }
+
+    #[test]
+    fn test_f2_refusals() {
+        let b = edit_fake();
+        let mut app = app_with(vec![]);
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(calls(&b), Vec::<String>::new());
+        assert!(app.popup.is_none());
+
+        for (kind, msg) in [
+            (
+                Kind::Card,
+                "editing cards is not supported: use the web vault",
+            ),
+            (
+                Kind::Identity,
+                "editing identities is not supported: use the web vault",
+            ),
+            (
+                Kind::SshKey,
+                "editing SSH keys is not supported: use the web vault",
+            ),
+        ] {
+            let mut app = app_with(vec![ListEntry {
+                kind,
+                ..login("a", "a")
+            }]);
+            press(&mut app, &b, &[key(KeyCode::F(2))]);
+            assert_eq!(status(&app), Some((StatusKind::Err, msg)));
+            assert_eq!(calls(&b), Vec::<String>::new());
+            assert!(app.popup.is_none());
+        }
+
+        let mut app = app_with(b.entries.clone());
+        app.help = true;
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(calls(&b), Vec::<String>::new());
+        assert!(app.popup.is_none());
+        assert!(app.help);
+
+        let b = fake();
+        let mut app = app_with(vec![login("a", "alpha")]);
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(calls(&b), ["edit_open(false)"]);
+        assert_eq!(status(&app), Some((StatusKind::Err, "open failed")));
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn test_f2_reprompt() {
+        let b = FakeBackend {
+            open_needs_prompt: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(
+            calls(&b),
+            ["edit_open(false)", "suspend", "edit_open(true)", "resume"]
+        );
+        assert!(form(&app).is_edit());
+    }
+
+    #[test]
+    fn test_f2_locked_unlocks() {
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(
+            calls(&b),
+            ["suspend", "unlock", "resume", "edit_open(false)"]
+        );
+        assert!(form(&app).is_edit());
+
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(calls(&b), ["suspend", "unlock", "resume"]);
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Err, "pinentry cancelled"))
+        );
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn test_f2_unknown_folder() {
+        let with_folder = |id: &str| {
+            let mut o = opened_login();
+            o.draft.folder_id = Some(id.to_string());
+            o
+        };
+        let b = FakeBackend {
+            opened: Some(with_folder("gone")),
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(form_value(&app, "Folder"), "(unknown folder)");
+        assert_eq!(form(&app).draft().folder_id.as_deref(), Some("gone"));
+
+        // the item's folder is missing from the list: the local entry's
+        // folder name, offline or not
+        let entries = vec![ListEntry {
+            folder: Some("Work".to_string()),
+            ..login("a", "alpha")
+        }];
+        for folders_fail in [true, false] {
+            let b = FakeBackend {
+                entries: entries.clone(),
+                opened: Some(with_folder("f1")),
+                folders_fail,
+                ..edit_fake()
+            };
+            let mut app = app_with(entries.clone());
+            app.db.entries[0].folder_id = Some("f1".to_string());
+            press(&mut app, &b, &[key(KeyCode::F(2))]);
+            assert_eq!(form_value(&app, "Folder"), "Work");
+            assert_eq!(form(&app).draft().folder_id.as_deref(), Some("f1"));
+        }
+
+        // a listed folder is selected as it is
+        let b = FakeBackend {
+            opened: Some(with_folder("f1-id")),
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(form_value(&app, "Folder"), "f1");
+    }
+
+    #[test]
+    fn test_edit_save_calls_update_once() {
+        let b = FakeBackend {
+            entries: vec![login("a", "alpha"), login("b", "beta")],
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &chars("a"));
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        assert_eq!(app.current().unwrap().id, "b");
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        focus_label(&mut app, &b, "Username");
+        press(&mut app, &b, &chars("x"));
+        calls(&b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["update", "flush_input", "sync", "reload"]);
+        {
+            let updates = b.updates.borrow();
+            assert_eq!(updates.len(), 1);
+            let (id, cipher, old, new) = &updates[0];
+            assert_eq!(id, "b");
+            assert_eq!(*cipher, opened_login().cipher);
+            assert_eq!(old.username.as_str(), "u");
+            assert_eq!(new.username.as_str(), "ux");
+        }
+        assert!(app.popup.is_none());
+        assert_eq!(status(&app), Some((StatusKind::Ok, "saved")));
+        assert_eq!(app.current().unwrap().id, "b");
+        assert_eq!(app.query.as_str(), "a");
+    }
+
+    #[test]
+    fn test_edit_clean_save() {
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        calls(&b);
+        b.locked.set(true);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), Vec::<String>::new());
+        assert!(app.popup.is_none());
+        assert_eq!(status(&app), Some((StatusKind::Ok, "no changes")));
+
+        let b = FakeBackend {
+            update_unchanged: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["update", "flush_input"]);
+        assert!(app.popup.is_none());
+        assert_eq!(status(&app), Some((StatusKind::Ok, "no changes")));
+    }
+
+    #[test]
+    fn test_edit_stale_keeps_form() {
+        let b = FakeBackend {
+            update_stale: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(form(&app).draft().username.as_str(), "ux");
+        assert_eq!(
+            status(&app),
+            Some((
+                StatusKind::Err,
+                "the item changed on the server: Esc twice, then F2 to edit \
+                 the current version"
+            ))
+        );
+    }
+
+    #[test]
+    fn test_edit_retry_uses_fetched_json() {
+        let b = FakeBackend {
+            update_fails: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        focus_label(&mut app, &b, "Password");
+        press(&mut app, &b, &chars("z"));
+        press(&mut app, &b, &[ctrl('s'), ctrl('s')]);
+        assert_eq!(status(&app), Some((StatusKind::Err, "server said no")));
+        assert!(form(&app).is_edit());
+        let want = opened_login();
+        let updates = b.updates.borrow();
+        assert_eq!(updates.len(), 2);
+        for (_, cipher, old, new) in updates.iter() {
+            assert_eq!(*cipher, want.cipher);
+            assert_eq!(old.name, want.draft.name);
+            assert_eq!(old.password, want.draft.password);
+            assert_eq!(old.fields[0].value, want.draft.fields[0].value);
+            assert_eq!(new.password.as_str(), "pwz");
+        }
+    }
+
+    #[test]
+    fn test_edit_saved_with_warning() {
+        let b = FakeBackend {
+            update_warning: Some("saving tokens failed: x".to_string()),
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert!(app.popup.is_none());
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "saved; saving tokens failed: x"))
+        );
+    }
+
+    #[test]
+    fn test_edit_sync_fails_after_save() {
+        let b = FakeBackend {
+            sync_fails: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["update", "flush_input", "sync"]);
+        assert_eq!(b.updates.borrow().len(), 1);
+        assert!(app.popup.is_none());
+        let (kind, text) = status(&app).unwrap();
+        assert_eq!(kind, StatusKind::Warn);
+        assert!(text.starts_with("saved; sync failed"), "{text}");
+    }
+
+    #[test]
+    fn test_lock_drops_edit_form() {
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        b.locked.set(true);
+        app.lock_checked -= LOCK_CHECK;
+        app.tick(&b);
+        assert!(app.popup.is_none());
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "vault locked: edit discarded"))
+        );
+
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        assert_eq!(app.handle_key(ctrl('l'), &b).unwrap(), Outcome::Quit);
+        assert!(app.popup.is_none());
+        assert!(calls(&b).contains(&"lock".to_string()));
+
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        b.locked.set(true);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert!(app.popup.is_none());
+        assert!(b.updates.borrow().is_empty());
+        let (kind, text) = status(&app).unwrap();
+        assert_eq!(kind, StatusKind::Err);
+        assert!(text.starts_with("vault locked: edit discarded: "), "{text}");
+    }
+
+    #[test]
+    fn test_generator_fills_hidden_field() {
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        focus_label(&mut app, &b, "Field value");
+        press(&mut app, &b, &[ctrl('g')]);
+        let preview = generator(&app).unwrap().preview.clone();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert!(generator(&app).is_none());
+        let draft = form(&app).draft();
+        assert_eq!(draft.fields[0].value, preview);
+        assert_eq!(draft.password.as_str(), "pw");
+        assert!(form(&app).is_dirty());
+
+        // the create form too
+        let b = fake();
+        let mut app = app_with(vec![]);
+        open_form(&mut app, &b, false, "");
+        focus_label(&mut app, &b, "add field");
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        focus_label(&mut app, &b, "Field type");
+        press(&mut app, &b, &[key(KeyCode::Right)]);
+        assert_eq!(form_value(&app, "Field type"), "Hidden");
+        focus_label(&mut app, &b, "Field value");
+        press(&mut app, &b, &[ctrl('g')]);
+        let preview = generator(&app).unwrap().preview.clone();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        let draft = form(&app).draft();
+        assert_eq!(draft.fields[0].value, preview);
+        assert!(draft.password.is_empty());
+
+        // a Text field takes no generated value
+        focus_label(&mut app, &b, "Field type");
+        press(&mut app, &b, &[key(KeyCode::Left)]);
+        assert_eq!(form_value(&app, "Field type"), "Text");
+        focus_label(&mut app, &b, "Field value");
+        press(&mut app, &b, &[ctrl('g')]);
+        assert!(generator(&app).is_none());
+    }
+
+    #[test]
+    fn test_edit_esc_ctrl_c_confirm() {
+        let b = edit_fake();
+        let mut app = app_with(b.entries.clone());
+        open_dirty_edit(&mut app, &b);
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert!(app.popup.is_some());
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "discard? Esc again"))
+        );
+        press(&mut app, &b, &[ctrl('c')]);
+        assert!(app.popup.is_some());
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "quit and discard? Ctrl+C again"))
+        );
+        assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
+        assert!(app.popup.is_none());
     }
 }

@@ -1,6 +1,6 @@
 # 0007. Port rylos's TUI as `rbw tui`
 
-Date: 2026-12-05. Status: accepted (stage 1 of 5 done; creating logins and
+Date: 2026-12-05. Status: accepted (stage 1 of 5 done; creating and editing logins and
 secure notes done ahead of stage 2, see below).
 
 ## Context
@@ -23,8 +23,8 @@ changes nobody reviewed.
 
 Dropped: biometric, polkit, howdy, face unlock, PIN and soft lock,
 `status --json`, rylos's agent clipboard rewrite (ours stays: 45 s auto-clear,
-read-back zeroize), the in-TUI edit form (editing stays a `$VISUAL` round
-trip; creating got a form, see below), Windows. Not contributed upstream.
+read-back zeroize), rylos's in-TUI edit form (not ported as such;
+creating and editing logins and secure notes use our own form, see below), Windows. Not contributed upstream.
 
 ### Stage 1 (1.19.0)
 
@@ -97,11 +97,12 @@ rebuilding.
 | own | d8c7f4f, 078970c | Vaultwarden e2e harness |
 
 Still to port: the rest of stages 2 to 5 of the spec (trash, archive and
-favorite actions, editing, folders and attachments, drag-to-copy in notes,
+favorite actions, editing (logins and secure notes done; other types
+pending), folders and attachments, drag-to-copy in notes,
 typing into the previous window, settings). Mouse shipped ahead of the stage
 order; see the [mouse design](../superpowers/specs/2026-12-06-tui-mouse-design.md).
-Creating logins and secure notes and the password generator popup are done,
-see below.
+Creating and editing logins and secure notes and the password generator popup
+are done, see below.
 
 ## Create (ahead of stage 2)
 
@@ -116,7 +117,7 @@ changed to an in-TUI form. Stage order is otherwise unchanged.
   name (required), username, password, TOTP, URIs with match types, folder,
   note, custom fields (Text, Hidden, Boolean). Secure note: name, folder, note,
   custom fields. Ctrl+S saves: the agent encrypts, the item is posted, the TUI
-  syncs and selects the new item. Editing stays `$VISUAL`.
+  syncs and selects the new item.
 - The form's buffers are `Zeroizing` and dropped on save, cancel, lock and
   quit. Esc and Ctrl+C ask first on an unsaved form. Ctrl+L, the agent's lock
   timeout and a failed lock poll drop it without asking; so does a cancelled
@@ -181,6 +182,52 @@ Map (ours):
 | 1fcccdd | Form look: stars per character, emoji labels, group rules, note indent, no background on focus; folders prefetched |
 | cc2c6ef | Mouse in the chooser, form and generator |
 | 4a6a087 | Icon modes (`tui_icons`: emoji, nerd, none) and ok/warn/err status; no new ADR |
+
+## Edit (ahead of stage 2)
+
+Date: 2026-12-07. Design:
+[the spec](../superpowers/specs/2026-12-07-tui-edit-design.md).
+
+Editing logins and secure notes in the create form, instead of `$VISUAL`.
+Saving uses the server's raw cipher JSON, so fields rbw does not model survive
+and a stale save is rejected through `lastKnownRevisionDate` (see
+[ADR 0003](0003-raw-cipher-edit.md)).
+
+- F2 on the selected item (any pane, no popup open) fetches it from the server
+  (`GET /ciphers/{id}`), unlocks first if locked, asks for the master password
+  once for a protected item, and opens the form filled in ("Edit login",
+  "Edit secure note").
+- Saving is raw-cipher edit ([ADR 0003](0003-raw-cipher-edit.md)): Ctrl+S
+  writes only changed values into the fetched JSON with
+  `lastKnownRevisionDate`. Untouched values keep their ciphertext; an
+  untouched form sends nothing ("no changes"). A changed password goes into the
+  password history and sets `login.passwordRevisionDate` (so does `rbw edit`
+  now); a changed URI gets a fresh `uriChecksum`. Linked and unknown-type
+  fields are kept but not shown. Every save starts from the JSON fetched on
+  open.
+- Masking: password, TOTP, the note and every Text or Hidden field value stay
+  masked until Ctrl+R (the create form masks only password, TOTP and Hidden),
+  since the form now holds secrets the user did not just type.
+- Refused with a status: cards, identities, SSH keys; read-only items (`edit`
+  false); items whose password is hidden (`viewPassword` false); a protected
+  item changed or protected elsewhere since the last sync ("item changed on
+  the server: Ctrl+S to sync, then F2").
+- A save rejected as stale says to press Esc twice, then F2. Other errors keep
+  the form and Ctrl+S retries. Esc and Ctrl+C ask when the form is dirty;
+  Ctrl+L, auto-lock and a failed lock poll discard it ("vault locked: edit
+  discarded"). Ctrl+C asks first only for an unsaved form.
+- Ctrl+G opens the generator on the password row and on a Hidden field's value
+  row, in both forms.
+- A debug-build-only `rbw debug-edit <id>` drives the e2e test; release builds
+  have no new command.
+
+Known limit: once a reprompt item's edit form is open, Ctrl+R reveals its
+values without a new prompt even after the 60-second reprompt window expires
+(the user authenticated to open it; locking drops the form).
+
+Follow-ups: favorite and reprompt toggles, other item types, Linked fields.
+The stale save is a manual check against bitwarden.com (e2e covers
+Vaultwarden).
 
 ## Text editing (ahead of stage 5)
 

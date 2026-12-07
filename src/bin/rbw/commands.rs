@@ -1654,6 +1654,85 @@ pub fn folders() -> anyhow::Result<Vec<(String, String)>> {
     Ok(folders)
 }
 
+// fetches an item for the edit form and decrypts what it shows; never
+// unlocks and does not sync
+pub fn edit_open(
+    id: &str,
+    prompt: bool,
+) -> anyhow::Result<crate::draft::Opened> {
+    let mut db = load_db()?;
+    let (access_token, refresh_token) = logged_in_tokens(&db)?;
+    let (tokens, res) =
+        rbw::actions::get_cipher(access_token, refresh_token, id);
+    // a rotated refresh token must be kept whatever the GET did
+    let store = store_tokens(&mut db, tokens);
+    let cipher = res?;
+    store?;
+    // the on-disk db is what the agent's last sync wrote
+    crate::draft::check_open(
+        &cipher,
+        db.entries.iter().find(|e| e.id == id),
+    )?;
+    let plain = crate::actions::decrypt_many(
+        crate::draft::decrypt_items(&cipher),
+        prompt,
+    )?;
+    let draft = crate::draft::draft_from(&cipher, plain)?;
+    Ok(crate::draft::Opened { cipher, draft })
+}
+
+// saves the form's changes onto the JSON fetched on open; never unlocks and
+// does not sync
+pub fn update(
+    id: &str,
+    cipher: &serde_json::Value,
+    old: &crate::draft::Draft,
+    new: &crate::draft::Draft,
+) -> anyhow::Result<crate::draft::Updated> {
+    let mut db = load_db()?;
+    let (key, org) = crate::draft::cipher_keys(cipher);
+    let mut cipher = cipher.clone();
+    let now =
+        humantime::format_rfc3339(std::time::SystemTime::now()).to_string();
+    let changed = crate::draft::apply_edit(
+        &mut cipher,
+        old,
+        new,
+        &|s| {
+            crate::actions::encrypt_with_key(
+                s,
+                key.as_deref(),
+                org.as_deref(),
+            )
+        },
+        &now,
+    )?;
+    if !changed {
+        return Ok(crate::draft::Updated {
+            changed: false,
+            warning: None,
+        });
+    }
+    prepare_cipher_update(&mut cipher);
+
+    let (access_token, refresh_token) = logged_in_tokens(&db)?;
+    let (tokens, res) =
+        rbw::actions::update_cipher(access_token, refresh_token, id, &cipher);
+    let store = store_tokens(&mut db, tokens);
+    match res {
+        Ok(()) => Ok(crate::draft::Updated {
+            changed: true,
+            warning: store
+                .err()
+                .map(|e| format!("saving tokens failed: {e:#}")),
+        }),
+        Err(e) if crate::draft::is_stale(&e) => {
+            Err(anyhow::Error::new(crate::draft::Stale))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub fn generate(
     name: Option<&str>,
     username: Option<&str>,
@@ -1752,24 +1831,12 @@ pub fn edit(
             if new_password.as_deref().unwrap_or("")
                 != old_password.as_deref().unwrap_or("")
             {
-                let old_password = cipher["login"]["password"].take();
-                cipher["login"]["password"] = encrypt(new_password)?;
-                if !old_password.is_null() {
-                    let history = &mut cipher["passwordHistory"];
-                    if !history.is_array() {
-                        *history = serde_json::Value::Array(vec![]);
-                    }
-                    // unwrap is safe because of the check above
-                    history.as_array_mut().unwrap().insert(
-                        0,
-                        serde_json::json!({
-                            "lastUsedDate": humantime::format_rfc3339(
-                                std::time::SystemTime::now()
-                            ).to_string(),
-                            "password": old_password,
-                        }),
-                    );
-                }
+                crate::draft::set_password(
+                    &mut cipher,
+                    encrypt(new_password)?,
+                    &humantime::format_rfc3339(std::time::SystemTime::now())
+                        .to_string(),
+                );
             }
             new_notes
         }

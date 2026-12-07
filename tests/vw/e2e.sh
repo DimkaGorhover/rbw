@@ -272,6 +272,64 @@ EOF
     "$(rbw list --fields name,folder | grep '^made-note')"
 }
 
+check_edit() {
+  local id fid gid before out rc=0 edit2
+  echo "== edit"
+  bw mkitem >/dev/null <<'EOF2'
+{"name": "edit-me", "username": "u", "password": "p1", "notes": "n",
+ "uri": "https://e.example", "fields": {"t": "tv"}, "favorite": true}
+EOF2
+  rbw sync
+  id="$(rbw get --raw edit-me | jq -r .id)"
+  fid="$(jq -r --arg id "$(rbw list --fields id,name \
+    | awk -F'\t' '$2 == "folder-seed" {print $1}')" \
+    '.entries[] | select(.id == $id) | .folder_id' "$(db_file)")"
+  out="$(rbw debug-edit "${id}" <<EOF2
+{"kind": "login", "name": "edit-me", "username": "u", "password": "p1",
+ "notes": "n", "uris": [{"uri": "https://e.example", "origin": 0}],
+ "fields": [{"type": 0, "name": "t", "value": "tv", "origin": 0},
+            {"type": 1, "name": "h", "value": "hv"},
+            {"type": 2, "name": "b", "value": "true"}],
+ "folder_id": "${fid}"}
+EOF2
+)"
+  check "edit sets up" "saved" "${out}"
+  rbw sync
+  check "  hidden field" "hv" "$(rbw get edit-me --field h)"
+  check "  in the folder" "$(printf 'edit-me\tWork')" \
+    "$(rbw list --fields name,folder | grep '^edit-me')"
+  edit2='{"kind": "login", "name": "edit-me", "username": "u",
+ "password": "p2", "notes": "n",
+ "uris": [{"uri": "https://e2.example", "origin": 0}],
+ "fields": [{"type": 0, "name": "t", "value": "tv", "origin": 0},
+            {"type": 1, "name": "h", "value": "hv2", "origin": 1}]}'
+  check "edit" "saved" "$(rbw debug-edit "${id}" <<<"${edit2}")"
+  rbw sync
+  check "  password" "p2" "$(rbw get edit-me)"
+  check "  history keeps the old one" "p1" \
+    "$(rbw history edit-me | awk '{print $NF}')"
+  check "  hidden field" "hv2" "$(rbw get edit-me --field h)"
+  check "  removed field" '["t","h"]' \
+    "$(rbw get --raw edit-me | jq -c '[.fields[].name]')"
+  check "  uri" "https://e2.example" \
+    "$(rbw get --raw edit-me | jq -r '.data.uris[0].uri')"
+  check "  folder cleared, favorite kept" "null true" \
+    "$(jq -r --arg id "${id}" '.entries[] | select(.id == $id)
+      | "\(.folder_id) \(.favorite)"' "$(db_file)")"
+  check "  notes" "n" "$(rbw get edit-me --field notes)"
+
+  gid="$(rbw list --fields id,name | awk -F'\t' '$2 == "guarded" {print $1}')"
+  rbw sync
+  before="$(prompts)"
+  out="$(rbw debug-edit "${gid}" <<<"${edit2}" 2>&1)" || rc=$?
+  [[ "${out}" == *"master password required"* ]] && out='reprompt'
+  check "edit a protected entry" "1 reprompt" "${rc} ${out}"
+  check "  without a prompt" "${before}" "$(prompts)"
+
+  check "edit again" "no changes" "$(rbw debug-edit "${id}" <<<"${edit2}")"
+  check "  history unchanged" 1 "$(rbw history edit-me | wc -l | tr -d ' ')"
+}
+
 main() {
   if ! (cd "${ROOT}" && cargo build -q); then
     err "cargo build failed"
@@ -303,6 +361,7 @@ main() {
   check_code
   check_favorites
   check_create
+  check_edit
 
   echo "${passed} passed, ${failed} failed"
   (( failed == 0 ))
