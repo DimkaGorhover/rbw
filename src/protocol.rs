@@ -177,7 +177,7 @@ impl Environment {
 /// client matches on it to retry with a prompt.
 pub const MASTER_PASSWORD_REQUIRED: &str = "master password required";
 
-/// The error of a CLI unlock while another client's unlock prompt is open.
+/// The error of a CLI unlock while another client's login or unlock prompt is open.
 pub const UNLOCK_PENDING: &str =
     "🔐 unlock is pending in another terminal; finish it there, then retry";
 

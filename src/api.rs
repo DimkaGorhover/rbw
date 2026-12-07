@@ -497,6 +497,7 @@ struct SendEmailLoginReq {
 #[derive(serde::Deserialize, Debug)]
 struct SyncRes {
     #[serde(rename = "Ciphers", alias = "ciphers")]
+    #[serde(deserialize_with = "lenient_ciphers")]
     ciphers: Vec<SyncResCipher>,
     #[serde(rename = "Profile", alias = "profile")]
     profile: SyncResProfile,
@@ -539,6 +540,34 @@ where
             })
             .collect()
     }))
+}
+
+// one item in an unknown shape must not fail the whole sync
+fn lenient_ciphers<'de, D>(
+    d: D,
+) -> std::result::Result<Vec<SyncResCipher>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Vec<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| {
+            let id = v
+                .get("Id")
+                .or_else(|| v.get("id"))
+                .and_then(|i| i.as_str())
+                .unwrap_or("?")
+                .to_string();
+            match serde_json::from_value(v) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    log::warn!("skipping item {id} in an unknown shape: {e}");
+                    None
+                }
+            }
+        })
+        .collect())
 }
 
 /// What a sync brings back: the keys, the entries and the passkey unlock
@@ -1138,6 +1167,11 @@ impl Client {
             .send()
             .await
             .map_err(|source| Error::Reqwest { source })?;
+        if !res.status().is_success() {
+            return Err(Error::RequestFailed {
+                status: res.status().as_u16(),
+            });
+        }
         let prelogin_res: PreloginRes = res.json_with_path().await?;
         Ok((
             prelogin_res.kdf,
@@ -1514,9 +1548,7 @@ impl Client {
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
             }
-            _ => Err(Error::RequestFailed {
-                status: res.status().as_u16(),
-            }),
+            _ => Err(request_failed(res)),
         }
     }
 
@@ -1581,9 +1613,7 @@ impl Client {
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
             }
-            _ => Err(Error::RequestFailed {
-                status: res.status().as_u16(),
-            }),
+            _ => Err(request_failed(res)),
         }
     }
 
@@ -1609,9 +1639,7 @@ impl Client {
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
             }
-            _ => Err(Error::RequestFailed {
-                status: res.status().as_u16(),
-            }),
+            _ => Err(request_failed(res)),
         }
     }
 
@@ -1638,9 +1666,7 @@ impl Client {
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
             }
-            _ => Err(Error::RequestFailed {
-                status: res.status().as_u16(),
-            }),
+            _ => Err(request_failed(res)),
         }
     }
 
@@ -2229,6 +2255,19 @@ mod test {
             r#"{{"id":"0b6a4a4e-0000-4000-8000-000000000000","name":"2.a|b|c","secureNote":{{"type":0}},"reprompt":0{extra}}}"#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn test_sync_skips_unparsable_cipher() {
+        let res: SyncRes = serde_json::from_str(
+            r#"{"ciphers":[
+            {"id":"a","name":"2.a|b|c","login":{"uris":[{"uri":null,"match":6}]},"reprompt":0},
+            {"Id":"b","name":"2.a|b|c","login":{"uris":[]},"reprompt":0}],
+            "folders":[],"profile":{"key":"k","privateKey":"p","organizations":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(res.ciphers.len(), 1);
+        assert_eq!(res.ciphers[0].id, "b");
     }
 
     fn sync_res_prf(user_decryption: &str) -> Vec<crate::db::PrfOption> {

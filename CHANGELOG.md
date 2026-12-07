@@ -2,6 +2,74 @@
 
 ## [Unreleased]
 
+## [1.26.1] - 2026-12-07
+
+## 🔒 Security
+
+* 🔢 `rbw generate` no longer leaves stray copies of the password in memory
+  while building it, and refuses a length of 0 instead of printing an empty
+  password.
+* 🛡️ `rbw edit` now runs the same checks as the TUI's F2 before it opens an
+  item. It refuses a reprompt item that changed on the server since the last
+  sync, an item with a hidden password, and a read-only item. Cards,
+  identities and SSH keys get the same "use the web vault" message as in the
+  TUI.
+* 🧹 `rbw edit` now ignores Ctrl-C, hangup and quit while the editor is
+  open, so the temporary file holding the secret is deleted when you press
+  Ctrl-C or close the terminal.
+* 🖥️ `rbw get --raw`, `rbw list --raw` and `rbw search --raw` now escape control characters and
+  bidi overrides as `\uXXXX` when printing to a terminal, so vault data can't
+  inject escape sequences. Piped output is unchanged.
+
+## 🐛 Fixed
+
+* 🌐 When the server rejects the prelogin request, rbw reports the HTTP status
+  instead of a JSON parse error. When adding or deleting an item, or listing or
+  creating folders, fails, rbw shows the server's own error message, as `get`
+  and `edit` already did, instead of a bare status code.
+* 🔍 `rbw search` keeps an item whose custom field fails to decrypt. The bad
+  field is left out with a warning, and the item still shows up. It used to
+  drop the whole item.
+* 🔢 A TOTP entry with an empty secret (a blank field, or an `otpauth://` URL
+  with `secret=` and nothing after it) is now an error. It used to print a
+  code computed from an empty key, which is always wrong.
+* 🆔 An empty device id file (left by a crash) is now replaced with a fresh id
+  instead of being used as an empty id, and the file is written atomically.
+* 🌍 `base_url = https://api.bitwarden.com` (the US cloud, spelled out) now
+  works. It used to get `/api` added and every request failed; the identity
+  and notifications hosts are now picked correctly too.
+* 📡 Live sync now works with a server on plain `http://` (a self-hosted
+  test server, for example). It used to try a `https` connection and fail.
+* 📡 A live-sync connection that silently died (no message for 60 s) is now
+  noticed, so the next sync reconnects instead of waiting on it forever.
+* 🔐 Two terminals that both need a login no longer open two login prompts.
+  The second waits for the first to finish, then skips the login if it is
+  already done. A client that needs a login now waits behind another
+  terminal's open unlock prompt (up to the 120 s pinentry timeout).
+* ✏️ Closing the editor in `rbw edit` without changes now leaves the item
+  alone: no update is sent. A password with a line break is refused, because
+  the editor cannot show it.
+* 🔑 Fixed random forced logins. A sync that was in flight while another sync
+  or the CLI renewed the login could save the old, used-up refresh token
+  over the new one. Both now reload the saved data before saving tokens.
+* 🔃 One item the server sends in a shape rbw does not know (for example a
+  new web address match type) no longer fails the whole sync. rbw skips that
+  item, logs a warning with its id, and syncs the rest.
+* ✏️ `rbw edit` only edits an item whose name matches exactly. A name that
+  is part of another item's name no longer opens that item for editing,
+  matching `rbw remove`.
+* 🐛 A pinentry error line that is not valid UTF-8 no longer crashes the
+  agent. rbw treats it as a cancelled prompt when the code says so, and
+  otherwise shows the error text with the bad bytes replaced.
+
+## 🔄 Changed
+
+* 🔑 A vault key that is not exactly 64 bytes is now rejected with a clear
+  "invalid key length" error, and decrypted keys no longer keep their
+  padding bytes.
+* 📧 A missing email in the config now always reads "email address not set".
+  The agent and the CLI used to say "failed to find email address in config".
+
 ## [1.26.0] - 2026-12-07
 
 ## ✨ Added

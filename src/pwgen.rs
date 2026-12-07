@@ -16,7 +16,14 @@ pub enum Type {
     Diceware,
 }
 
-pub fn pwgen(ty: Type, len: usize) -> String {
+/// For `Type::Diceware`, `len` is the number of words.
+pub fn pwgen(
+    ty: Type,
+    len: usize,
+) -> crate::error::Result<Zeroizing<String>> {
+    if len == 0 {
+        return Err(crate::error::Error::InvalidPasswordLength);
+    }
     let mut rng = rand::rng();
 
     let alphabet = match ty {
@@ -44,18 +51,19 @@ pub fn pwgen(ty: Type, len: usize) -> String {
             v
         }
         Type::Diceware => {
-            return diceware(&mut rng, len);
+            return Ok(Zeroizing::new(diceware(&mut rng, len)));
         }
     };
 
-    let mut pass = vec![];
+    // sized up front: a reallocation would leave password bytes behind
+    let mut pass: Vec<u8> = Vec::with_capacity(len);
     pass.extend(
-        std::iter::repeat_with(|| alphabet.iter().choose(&mut rng).unwrap())
+        std::iter::repeat_with(|| *alphabet.choose(&mut rng).unwrap())
             .take(len),
     );
     // unwrap is safe because the method of generating passwords guarantees
     // valid utf8
-    String::from_utf8(pass).unwrap()
+    Ok(Zeroizing::new(String::from_utf8(pass).unwrap()))
 }
 
 pub const LENGTH: std::ops::RangeInclusive<usize> = 5..=128;
@@ -177,27 +185,35 @@ mod test {
 
     #[test]
     fn test_pwgen() {
-        let pw = pwgen(Type::AllChars, 50);
+        let pw = pwgen(Type::AllChars, 50).unwrap();
         assert_eq!(pw.len(), 50);
         // technically this could fail, but the chances are incredibly low
         // (around 0.000009%)
         assert_duplicates(&pw);
 
-        let pw = pwgen(Type::AllChars, 100);
+        let pw = pwgen(Type::AllChars, 100).unwrap();
         assert_eq!(pw.len(), 100);
         assert_duplicates(&pw);
 
-        let pw = pwgen(Type::NoSymbols, 100);
+        let pw = pwgen(Type::NoSymbols, 100).unwrap();
         assert_eq!(pw.len(), 100);
         assert_duplicates(&pw);
 
-        let pw = pwgen(Type::Numbers, 100);
+        let pw = pwgen(Type::Numbers, 100).unwrap();
         assert_eq!(pw.len(), 100);
         assert_duplicates(&pw);
 
-        let pw = pwgen(Type::NonConfusables, 100);
+        let pw = pwgen(Type::NonConfusables, 100).unwrap();
         assert_eq!(pw.len(), 100);
         assert_duplicates(&pw);
+    }
+
+    #[test]
+    fn pwgen_exact_length() {
+        assert_eq!(pwgen(Type::AllChars, 128).unwrap().len(), 128);
+        assert_eq!(pwgen(Type::Numbers, 1).unwrap().len(), 1);
+        assert!(pwgen(Type::AllChars, 0).is_err());
+        assert!(pwgen(Type::Diceware, 0).is_err());
     }
 
     fn only(

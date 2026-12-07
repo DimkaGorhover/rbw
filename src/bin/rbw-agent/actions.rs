@@ -21,15 +21,9 @@ pub async fn register(
 
         let email = config_email()?;
 
-        let mut err_msg = None;
-        for i in 1_u8..=3 {
-            let err = if i > 1 {
-                // this unwrap is safe because we only ever continue the loop
-                // if we have set err_msg
-                Some(format!("{} (attempt {}/3)", err_msg.unwrap(), i))
-            } else {
-                None
-            };
+        let mut attempts = Attempts::new();
+        loop {
+            let err = attempts.err();
             let client_id = getpin(
                 &config_pinentry()?,
                 "API key client__id",
@@ -56,13 +50,9 @@ pub async fn register(
                     break;
                 }
                 Err(rbw::error::Error::IncorrectPassword { message }) => {
-                    if i == 3 {
-                        return Err(rbw::error::Error::IncorrectPassword {
-                            message,
-                        })
-                        .context("failed to log in to bitwarden instance");
-                    }
-                    err_msg = Some(message);
+                    attempts
+                        .wrong(message)
+                        .context("failed to log in to bitwarden instance")?;
                 }
                 Err(e) => {
                     return Err(e)
@@ -85,7 +75,29 @@ pub async fn login(
 ) -> anyhow::Result<()> {
     let db = load_db_or_new()?;
 
-    if db.needs_login() || (explicit && db.refresh_token_rejected) {
+    let needs = |db: &rbw::db::Db| {
+        db.needs_login() || (explicit && db.refresh_token_rejected)
+    };
+
+    if needs(&db) {
+        // One login prompt at a time. A client that needs no login never
+        // waits, so it still reaches the fail-fast `UNLOCK_PENDING`.
+        let guard = match CLIENT_GONE.try_with(Clone::clone) {
+            Ok(mut gone) => tokio::select! {
+                guard = unlock_guard(true) => guard?,
+                Ok(_) = gone.wait_for(|gone| *gone) => {
+                    return Err(rbw::error::Error::PinentryCancelled.into());
+                }
+            },
+            Err(_) => unlock_guard(true).await?,
+        };
+        let db = load_db_or_new()?;
+        if !needs(&db) {
+            drop(guard);
+            respond_ack(sock).await?;
+            return Ok(());
+        }
+
         let url_str = config_base_url()?;
         let url = reqwest::Url::parse(&url_str)
             .context("failed to parse base url")?;
@@ -115,6 +127,7 @@ pub async fn login(
                     // the passkey login stands: no password login after it
                     Ok(res) => {
                         res.context("logged in with the passkey, but failed to finish")?;
+                        drop(guard);
                         respond_ack(sock).await?;
                         return Ok(());
                     }
@@ -163,15 +176,9 @@ pub async fn login(
             KeyLogin::Skip => {}
         }
 
-        let mut err_msg = None;
-        'attempts: for i in 1_u8..=3 {
-            let err = if i > 1 {
-                // this unwrap is safe because we only ever continue the loop
-                // if we have set err_msg
-                Some(format!("{} (attempt {}/3)", err_msg.unwrap(), i))
-            } else {
-                None
-            };
+        let mut attempts = Attempts::new();
+        'attempts: loop {
+            let err = attempts.err();
             let password = getpin(
                 &config_pinentry()?,
                 "Master Password",
@@ -371,13 +378,9 @@ pub async fn login(
                     return Err(unsupported_two_factor(&providers));
                 }
                 Err(rbw::error::Error::IncorrectPassword { message }) => {
-                    if i == 3 {
-                        return Err(rbw::error::Error::IncorrectPassword {
-                            message,
-                        })
-                        .context("failed to log in to bitwarden instance");
-                    }
-                    err_msg = Some(message);
+                    attempts
+                        .wrong(message)
+                        .context("failed to log in to bitwarden instance")?;
                 }
                 Err(e) => {
                     return Err(e)
@@ -471,15 +474,9 @@ async fn two_factor(
     Option<u32>,
     String,
 )> {
-    let mut err_msg = None;
-    for i in 1_u8..=3 {
-        let err = if i > 1 {
-            // this unwrap is safe because we only ever continue the loop if
-            // we have set err_msg
-            Some(format!("{} (attempt {}/3)", err_msg.unwrap(), i))
-        } else {
-            None
-        };
+    let mut attempts = Attempts::new();
+    loop {
+        let err = attempts.err();
         let code = getpin(
             &config_pinentry()?,
             provider.header(),
@@ -520,24 +517,16 @@ async fn two_factor(
                 ))
             }
             Err(rbw::error::Error::IncorrectPassword { message }) => {
-                if i == 3 {
-                    return Err(rbw::error::Error::IncorrectPassword {
-                        message,
-                    })
-                    .context("failed to log in to bitwarden instance");
-                }
-                err_msg = Some(message);
+                attempts
+                    .wrong(message)
+                    .context("failed to log in to bitwarden instance")?;
             }
             // can get this if the user passes an empty string
             Err(rbw::error::Error::TwoFactorRequired { .. }) => {
                 let message = "TOTP code is not a number".to_string();
-                if i == 3 {
-                    return Err(rbw::error::Error::IncorrectPassword {
-                        message,
-                    })
-                    .context("failed to log in to bitwarden instance");
-                }
-                err_msg = Some(message);
+                attempts
+                    .wrong(message)
+                    .context("failed to log in to bitwarden instance")?;
             }
             Err(e) => {
                 return Err(e)
@@ -545,8 +534,34 @@ async fn two_factor(
             }
         }
     }
+}
 
-    unreachable!()
+struct Attempts {
+    i: u8,
+    msg: Option<String>,
+}
+
+impl Attempts {
+    fn new() -> Self {
+        Self { i: 1, msg: None }
+    }
+
+    fn err(&self) -> Option<String> {
+        self.msg
+            .as_ref()
+            .filter(|_| self.i > 1)
+            .map(|m| format!("{m} (attempt {}/3)", self.i))
+    }
+
+    // Err on the third wrong answer; otherwise remember it for the re-prompt.
+    fn wrong(&mut self, message: String) -> Result<(), rbw::error::Error> {
+        if self.i == 3 {
+            return Err(rbw::error::Error::IncorrectPassword { message });
+        }
+        self.msg = Some(message);
+        self.i += 1;
+        Ok(())
+    }
 }
 
 async fn login_success(
@@ -664,15 +679,9 @@ async fn prompt_master_password(
 
     let email = config_email()?;
 
-    let mut err_msg = None;
-    for i in 1_u8..=3 {
-        let err = if i > 1 {
-            // this unwrap is safe because we only ever continue the loop
-            // if we have set err_msg
-            Some(format!("{} (attempt {}/3)", err_msg.unwrap(), i))
-        } else {
-            None
-        };
+    let mut attempts = Attempts::new();
+    loop {
+        let err = attempts.err();
         let password = getpin(
             &config_pinentry()?,
             "Master Password",
@@ -696,18 +705,13 @@ async fn prompt_master_password(
         ) {
             Ok(keys) => return Ok(keys),
             Err(rbw::error::Error::IncorrectPassword { message }) => {
-                if i == 3 {
-                    return Err(rbw::error::Error::IncorrectPassword {
-                        message,
-                    })
-                    .context("failed to unlock database");
-                }
-                err_msg = Some(message);
+                attempts
+                    .wrong(message)
+                    .context("failed to unlock database")?;
             }
             Err(e) => return Err(e).context("failed to unlock database"),
         }
     }
-    unreachable!("the third attempt always returns")
 }
 
 tokio::task_local! {
@@ -740,7 +744,7 @@ pub async fn getpin(
     }
 }
 
-// Serializes unlock prompts: concurrent CLI calls would each open a prompt.
+// Serializes login and unlock prompts: concurrent CLI calls would each open one.
 // Not held in the reprompt path (`decrypt_cipher`).
 static UNLOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -1173,7 +1177,7 @@ pub async fn sync(
     sock: Option<&mut crate::sock::Sock>,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
-    let mut db = load_db()?;
+    let db = load_db()?;
 
     let access_token = if let Some(access_token) = &db.access_token {
         access_token.clone()
@@ -1213,10 +1217,7 @@ pub async fn sync(
             // request was in flight, in which case the stored one is still
             // valid, so only mark it if it is still the one we sent
             let mut current = load_db()?;
-            if current.refresh_token.as_deref()
-                == Some(refresh_token.as_str())
-            {
-                current.refresh_token_rejected = true;
+            if mark_rejected(&mut current, &refresh_token) {
                 save_db(&current).await?;
             }
             return Err(rbw::error::Error::RefreshTokenInvalid)
@@ -1230,6 +1231,9 @@ pub async fn sync(
         .lock()
         .await
         .set_master_password_reprompt(&data.entries);
+    // reload: the CLI or another sync may have rotated the tokens while the
+    // request was in flight, and saving the early copy would undo that
+    let mut db = load_db()?;
     if let Some(tokens) = tokens {
         tokens.store(&mut db);
     }
@@ -1245,6 +1249,16 @@ pub async fn sync(
     }
 
     Ok(())
+}
+
+// returns whether the flag was set, i.e. the stored token is still the
+// one the server rejected
+fn mark_rejected(db: &mut rbw::db::Db, sent: &str) -> bool {
+    let same = db.refresh_token.as_deref() == Some(sent);
+    if same {
+        db.refresh_token_rejected = true;
+    }
+    same
 }
 
 fn apply_sync(db: &mut rbw::db::Db, data: rbw::api::SyncData) {
@@ -1797,22 +1811,13 @@ async fn respond_encrypt(
 }
 
 fn config_email() -> anyhow::Result<String> {
-    let config = rbw::config::Config::load()?;
-    config.email.map_or_else(
-        || Err(anyhow::anyhow!("failed to find email address in config")),
-        Ok,
-    )
+    rbw::config::Config::load()?.email.ok_or_else(|| {
+        anyhow::Error::new(rbw::error::Error::ConfigMissingEmail)
+    })
 }
 
 fn load_db() -> anyhow::Result<rbw::db::Db> {
-    let config = rbw::config::Config::load()?;
-    config.email.as_ref().map_or_else(
-        || Err(anyhow::anyhow!("failed to find email address in config")),
-        |email| {
-            rbw::db::Db::load(&config.server_name(), email)
-                .map_err(anyhow::Error::new)
-        },
-    )
+    rbw::db::Db::load_configured().map_err(anyhow::Error::new)
 }
 
 // a missing db means we were never logged in. any other error (a file we
@@ -1834,14 +1839,7 @@ fn load_db_or_new() -> anyhow::Result<rbw::db::Db> {
 }
 
 async fn save_db(db: &rbw::db::Db) -> anyhow::Result<()> {
-    let config = rbw::config::Config::load()?;
-    if let Some(email) = &config.email {
-        db.save_async(&config.server_name(), email)
-            .await
-            .map_err(anyhow::Error::new)
-    } else {
-        Err(anyhow::anyhow!("failed to find email address in config"))
-    }
+    db.save_configured_async().await.map_err(anyhow::Error::new)
 }
 
 fn config_base_url() -> anyhow::Result<String> {
@@ -1854,6 +1852,20 @@ pub fn config_pinentry() -> anyhow::Result<String> {
     Ok(config.pinentry)
 }
 
+// only the scheme of the server URL changes, never the token
+fn websocket_url(notifications_url: &str, access_token: &str) -> String {
+    let url = notifications_url.strip_prefix("https://").map_or_else(
+        || {
+            notifications_url.strip_prefix("http://").map_or_else(
+                || notifications_url.to_string(),
+                |rest| format!("ws://{rest}"),
+            )
+        },
+        |rest| format!("wss://{rest}"),
+    );
+    format!("{url}/hub?access_token={access_token}")
+}
+
 pub async fn subscribe_to_notifications(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
@@ -1862,17 +1874,12 @@ pub async fn subscribe_to_notifications(
     }
 
     let config = rbw::config::Config::load().context("Config is missing")?;
-    let email = config.email.clone().context("Config is missing email")?;
-    let db = rbw::db::Db::load(config.server_name().as_str(), &email)?;
+    let db = load_db()?;
     let access_token =
         db.access_token.context("Error getting access token")?;
 
-    let websocket_url = format!(
-        "{}/hub?access_token={}",
-        config.notifications_url(),
-        access_token
-    )
-    .replace("https://", "wss://");
+    let websocket_url =
+        websocket_url(&config.notifications_url(), &access_token);
 
     // connect without holding the state lock, so a slow server can't stall
     // the agent
@@ -2022,13 +2029,42 @@ pub async fn find_ssh_private_key(
 #[cfg(test)]
 mod tests {
     use super::apply_sync;
+    use super::Attempts;
     use super::{
-        getpin, is_pinentry_failure, no_prompt_gate, reprompt_decision,
-        reprompt_hash, unlock_guard, PromptCancelled, RepromptDecision,
-        CLIENT_GONE, UNLOCK_PENDING,
+        getpin, is_pinentry_failure, mark_rejected, no_prompt_gate,
+        reprompt_decision, reprompt_hash, unlock_guard, PromptCancelled,
+        RepromptDecision, CLIENT_GONE, UNLOCK_PENDING,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn websocket_url_maps_scheme() {
+        assert_eq!(
+            super::websocket_url("https://n.example", "t"),
+            "wss://n.example/hub?access_token=t"
+        );
+        assert_eq!(
+            super::websocket_url("http://localhost:8000/notifications", "t"),
+            "ws://localhost:8000/notifications/hub?access_token=t"
+        );
+        assert_eq!(
+            super::websocket_url("https://n.example", "https://x"),
+            "wss://n.example/hub?access_token=https://x"
+        );
+    }
+
+    #[test]
+    fn mark_rejected_only_for_the_sent_token() {
+        let mut db = rbw::db::Db {
+            refresh_token: Some("new".to_string()),
+            ..rbw::db::Db::default()
+        };
+        assert!(!mark_rejected(&mut db, "old"));
+        assert!(!db.refresh_token_rejected);
+        assert!(mark_rejected(&mut db, "new"));
+        assert!(db.refresh_token_rejected);
+    }
 
     #[test]
     fn sync_replaces_prf_options() {
@@ -2429,5 +2465,19 @@ mod tests {
             err.to_string().contains("unsupported two factor methods"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn attempts_counts_to_three() {
+        let mut a = Attempts::new();
+        assert_eq!(a.err(), None);
+        a.wrong("bad".into()).unwrap();
+        assert_eq!(a.err().as_deref(), Some("bad (attempt 2/3)"));
+        a.wrong("bad".into()).unwrap();
+        assert_eq!(a.err().as_deref(), Some("bad (attempt 3/3)"));
+        assert!(matches!(
+            a.wrong("bad".into()),
+            Err(rbw::error::Error::IncorrectPassword { message }) if message == "bad"
+        ));
     }
 }

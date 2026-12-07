@@ -17,6 +17,10 @@ fn decode_totp_secret(secret: &str) -> anyhow::Result<Vec<u8>> {
     ];
     for alphabet in alphabets {
         if let Some(secret) = base32::decode(alphabet, &secret) {
+            // an empty key would still yield a valid-looking code
+            if secret.is_empty() {
+                return Err(anyhow::anyhow!("totp secret is empty"));
+            }
             return Ok(secret);
         }
     }
@@ -183,6 +187,14 @@ mod test {
         let decoded = decode_totp_secret("NBSW Y3DP EB3W 64TM MQQQ").unwrap();
         let want = b"hello world!".to_vec();
         assert!(decoded == want, "strips spaces");
+    }
+
+    #[test]
+    fn test_empty_secret_is_refused() {
+        assert!(decode_totp_secret("").is_err());
+        assert!(decode_totp_secret("  ").is_err());
+        assert!(generate_at("", 59).is_err());
+        assert!(generate_at("otpauth://totp/x?secret=", 59).is_err());
     }
 
     #[test]

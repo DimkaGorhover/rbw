@@ -309,6 +309,32 @@ impl Db {
         Ok(())
     }
 
+    fn configured() -> Result<(crate::config::Config, String)> {
+        let config = crate::config::Config::load()?;
+        let email = config.email.clone().ok_or(Error::ConfigMissingEmail)?;
+        Ok((config, email))
+    }
+
+    pub fn load_configured() -> Result<Self> {
+        let (config, email) = Self::configured()?;
+        Self::load(&config.server_name(), &email)
+    }
+
+    pub fn save_configured(&self) -> Result<()> {
+        let (config, email) = Self::configured()?;
+        self.save(&config.server_name(), &email)
+    }
+
+    pub async fn save_configured_async(&self) -> Result<()> {
+        let (config, email) = Self::configured()?;
+        self.save_async(&config.server_name(), &email).await
+    }
+
+    pub fn remove_configured() -> Result<()> {
+        let (config, email) = Self::configured()?;
+        Self::remove(&config.server_name(), &email)
+    }
+
     pub fn needs_login(&self) -> bool {
         self.access_token.is_none()
             || self.refresh_token.is_none()

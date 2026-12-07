@@ -45,6 +45,9 @@ pub enum Error {
     #[error("failed to read from stdin: {err}")]
     FailedToReadFromStdin { err: std::io::Error },
 
+    #[error("the password length must be at least 1")]
+    InvalidPasswordLength,
+
     #[error("refusing to save empty input from stdin")]
     EmptyStdin,
 
@@ -98,7 +101,7 @@ pub enum Error {
         editor: std::ffi::OsString,
     },
 
-    #[error("invalid key length {len}, expected at least 64")]
+    #[error("invalid key length {len}, expected 64")]
     InvalidKeyLength { len: usize },
 
     #[error("invalid mac")]
@@ -150,9 +153,6 @@ pub enum Error {
         source: tokio::io::Error,
         file: std::path::PathBuf,
     },
-
-    #[error("invalid padding")]
-    Padding,
 
     #[error("the server asked for {name} = {value}, outside the allowed range {range}")]
     KdfOutOfRange {

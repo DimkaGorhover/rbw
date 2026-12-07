@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.0"
+rbw = "tag:v1.26.1"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.0 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.1 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -62,12 +62,16 @@ configuration options:
   server at `https://api.bitwarden.com/` if unset.
 * `identity_url`: The URL of the Bitwarden identity server to use. If unset,
   will use the `/identity` path on the configured `base_url`, or
-  `https://identity.bitwarden.com/` if no `base_url` is set.
+  `https://identity.bitwarden.com/` if no `base_url` is set. The official
+  `https://api.bitwarden.com` and `https://api.bitwarden.eu` hosts use the
+  matching `identity.` host instead.
 * `ui_url`: The URL of the Bitwarden UI to use. If unset,
   will default to `https://vault.bitwarden.com/`.
 * `notifications_url`: The URL of the Bitwarden notifications server to use.
   If unset, will use the `/notifications` path on the configured `base_url`,
-  or `https://notifications.bitwarden.com/` if no `base_url` is set.
+  or `https://notifications.bitwarden.com/` if no `base_url` is set. The
+  official `https://api.bitwarden.com` and `https://api.bitwarden.eu` hosts
+  use the matching `notifications.` host instead.
 * `lock_timeout`: The number of seconds to keep the master keys in memory for
   before requiring the password to be entered again. Defaults to `3600` (one
   hour).

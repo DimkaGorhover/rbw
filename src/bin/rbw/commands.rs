@@ -855,9 +855,9 @@ impl DecryptedCipher {
     }
 
     fn display_json(&self, desc: &str) -> anyhow::Result<()> {
-        serde_json::to_writer_pretty(std::io::stdout(), &self)
+        let json = serde_json::to_string_pretty(&self)
             .context(format!("failed to write entry '{desc}' to stdout"))?;
-        println!();
+        println!("{}", raw_json(&json, stdout_is_terminal()));
 
         Ok(())
     }
@@ -890,6 +890,34 @@ fn for_terminal(s: &str) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Owned(strip_unprintable(s))
     } else {
         std::borrow::Cow::Borrowed(s)
+    }
+}
+
+fn stdout_is_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stdout().is_terminal()
+}
+
+// escapes (rather than replaces) so the output stays valid json that
+// decodes to the same text. serde_json already escapes U+0000-U+001F, and
+// the other matches only occur inside strings.
+fn json_for_terminal(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if is_unprintable(c) {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn raw_json(json: &str, tty: bool) -> std::borrow::Cow<'_, str> {
+    if tty {
+        std::borrow::Cow::Owned(json_for_terminal(json))
+    } else {
+        std::borrow::Cow::Borrowed(json)
     }
 }
 
@@ -1362,9 +1390,9 @@ fn print_entry_list(
     raw: bool,
 ) -> anyhow::Result<()> {
     if raw {
-        serde_json::to_writer_pretty(std::io::stdout(), &entries)
+        let json = serde_json::to_string_pretty(&entries)
             .context("failed to write entries to stdout".to_string())?;
-        println!();
+        println!("{}", raw_json(&json, stdout_is_terminal()));
     } else {
         for entry in entries {
             let values: Vec<String> = fields
@@ -1679,6 +1707,7 @@ pub fn edit_open(
     crate::draft::check_open(
         &cipher,
         db.entries.iter().find(|e| e.id == id),
+        "Ctrl+S to sync, then F2",
     )?;
     let plain = crate::actions::decrypt_many(
         crate::draft::decrypt_items(&cipher),
@@ -1748,8 +1777,8 @@ pub fn generate(
     len: usize,
     ty: rbw::pwgen::Type,
 ) -> anyhow::Result<()> {
-    let password = rbw::pwgen::pwgen(ty, len);
-    println!("{password}");
+    let password = rbw::pwgen::pwgen(ty, len)?;
+    println!("{}", *password);
 
     if let Some(name) = name {
         add_login(name, username, uris, folder, || {
@@ -1779,7 +1808,7 @@ pub fn edit(
         folder,
         ignore_case,
         false,
-        false,
+        true,
     )
     .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
@@ -1795,9 +1824,11 @@ pub fn edit(
     if !cipher.is_object() {
         return Err(anyhow::anyhow!("unexpected response from the server"));
     }
-    if crate::draft::blob_encrypted(&cipher) {
-        return Err(anyhow::anyhow!(crate::draft::BLOB_REFUSAL));
-    }
+    crate::draft::check_open(
+        &cipher,
+        Some(&entry),
+        "run `rbw sync`, then edit again",
+    )?;
 
     let entry_key = cipher["key"].as_str().map(str::to_string);
     let org_id = cipher["organizationId"].as_str().map(str::to_string);
@@ -1828,13 +1859,15 @@ pub fn edit(
     let new_notes = match cipher["type"].as_u64() {
         Some(1) => {
             let old_password = decrypt(&cipher["login"]["password"])?;
-            let mut contents =
-                format!("{}\n", old_password.as_deref().unwrap_or(""));
-            if let Some(notes) = &old_notes {
-                write!(contents, "\n{notes}\n").unwrap();
-            }
+            check_editable_password(old_password.as_deref().unwrap_or(""))?;
+            let sent =
+                edit_contents(old_password.as_deref(), old_notes.as_deref());
 
-            let contents = rbw::edit::edit(&contents, HELP_PW, true)?;
+            let contents = rbw::edit::edit(&sent, HELP_PW, true)?;
+            if unchanged(&sent, HELP_PW, &contents) {
+                eprintln!("no changes");
+                return Ok(());
+            }
             let (new_password, new_notes) = parse_editor(&contents, HELP_PW);
 
             // an empty and a missing password are the same here
@@ -1857,6 +1890,10 @@ pub fn edit(
             );
             let contents =
                 rbw::edit::edit(&editor_content, HELP_NOTES, true)?;
+            if unchanged(&editor_content, HELP_NOTES, &contents) {
+                eprintln!("no changes");
+                return Ok(());
+            }
 
             // prepend blank line to be parsed as pw by `parse_editor`
             let (_, notes) =
@@ -2236,11 +2273,11 @@ enum Part {
     // a failure skips the entry
     Name,
     Folder,
-    FieldValue,
     // a failure drops the value with a warning
     User,
     Uri(Option<rbw::api::UriMatchType>),
     Notes,
+    FieldValue,
 }
 
 pub fn entry_item(
@@ -2339,7 +2376,6 @@ fn assemble_parts(
         match part {
             Part::Name => out.name = Some(res?),
             Part::Folder => out.folder = Some(res?),
-            Part::FieldValue => out.text.push(res?),
             Part::User => {
                 out.user = res
                     .map_err(|e| {
@@ -2359,6 +2395,12 @@ fn assemble_parts(
             Part::Notes => match res {
                 Ok(n) => notes = Some(n),
                 Err(e) => log::warn!("failed to decrypt notes: {e}"),
+            },
+            Part::FieldValue => match res {
+                Ok(v) => out.text.push(v),
+                Err(e) => {
+                    log::warn!("failed to decrypt a custom field: {e}");
+                }
             },
         }
     }
@@ -2821,10 +2863,41 @@ fn store_tokens(
     tokens: Option<rbw::actions::RefreshedTokens>,
 ) -> anyhow::Result<()> {
     if let Some(tokens) = tokens {
+        // save into a fresh load: the agent may have synced (and rotated
+        // tokens) while the request was in flight
+        let mut current = load_db()?;
+        tokens.clone().store(&mut current);
+        save_db(&current)?;
         tokens.store(db);
-        save_db(db)?;
     }
     Ok(())
+}
+
+fn edit_contents(password: Option<&str>, notes: Option<&str>) -> String {
+    let mut contents = format!("{}\n", password.unwrap_or(""));
+    if let Some(notes) = notes {
+        write!(contents, "\n{notes}\n").unwrap();
+    }
+    contents
+}
+
+fn check_editable_password(password: &str) -> anyhow::Result<()> {
+    if password.contains('\n') {
+        return Err(anyhow::anyhow!(
+            "this password has a line break: edit it in `rbw tui` or the web vault"
+        ));
+    }
+    Ok(())
+}
+
+// the editor output, with or without the help text and with or without one
+// extra trailing newline that editors add, equals what was sent
+fn unchanged(sent: &str, help: &str, got: &str) -> bool {
+    let got = got.strip_suffix('\n').unwrap_or(got);
+    let with_help = format!("{sent}{help}");
+    [sent, with_help.as_str()]
+        .iter()
+        .any(|c| got == *c || c.strip_suffix('\n').is_some_and(|c| got == c))
 }
 
 fn parse_editor(
@@ -2855,36 +2928,15 @@ fn parse_editor(
 }
 
 pub fn load_db() -> anyhow::Result<rbw::db::Db> {
-    let config = rbw::config::Config::load()?;
-    config.email.as_ref().map_or_else(
-        || Err(anyhow::anyhow!("failed to find email address in config")),
-        |email| {
-            rbw::db::Db::load(&config.server_name(), email)
-                .map_err(anyhow::Error::new)
-        },
-    )
+    rbw::db::Db::load_configured().map_err(anyhow::Error::new)
 }
 
 fn save_db(db: &rbw::db::Db) -> anyhow::Result<()> {
-    let config = rbw::config::Config::load()?;
-    config.email.as_ref().map_or_else(
-        || Err(anyhow::anyhow!("failed to find email address in config")),
-        |email| {
-            db.save(&config.server_name(), email)
-                .map_err(anyhow::Error::new)
-        },
-    )
+    db.save_configured().map_err(anyhow::Error::new)
 }
 
 fn remove_db() -> anyhow::Result<()> {
-    let config = rbw::config::Config::load()?;
-    config.email.as_ref().map_or_else(
-        || Err(anyhow::anyhow!("failed to find email address in config")),
-        |email| {
-            rbw::db::Db::remove(&config.server_name(), email)
-                .map_err(anyhow::Error::new)
-        },
-    )
+    rbw::db::Db::remove_configured().map_err(anyhow::Error::new)
 }
 
 fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
@@ -2938,6 +2990,18 @@ mod test {
         assert_eq!(cipher.custom_field("pin"), Some("1234"));
         assert_eq!(cipher.custom_field("spin"), Some("s"));
         assert_eq!(cipher.custom_field("nope"), None);
+    }
+
+    #[test]
+    fn test_assemble_parts_drops_bad_field_value() {
+        let parts = assemble_parts(vec![
+            (Part::Name, Ok("n".to_string())),
+            (Part::FieldValue, Err("bad mac".to_string())),
+            (Part::FieldValue, Ok("v".to_string())),
+        ])
+        .unwrap();
+        assert_eq!(parts.name.as_deref(), Some("n"));
+        assert_eq!(parts.text, vec!["v".to_string()]);
     }
 
     #[test]
@@ -3016,6 +3080,34 @@ mod test {
     }
 
     #[test]
+    fn test_unchanged_editor_output() {
+        let with_help = |s: &str| format!("{s}{HELP_PW}");
+        assert!(unchanged("pw\n", HELP_PW, &with_help("pw\n")));
+        assert!(unchanged("pw\n", HELP_PW, "pw\n"));
+        assert!(unchanged(
+            "pw\n",
+            HELP_PW,
+            &format!("{}\n", with_help("pw\n"))
+        ));
+        assert!(!unchanged("pw\n", HELP_PW, &with_help("pw2\n")));
+        let s = "pw\n\n\nnotes\n\n";
+        assert!(unchanged(s, HELP_PW, &with_help(s)));
+        assert!(!unchanged(
+            "pw\n\nnotes\n",
+            HELP_PW,
+            &with_help("pw\n\nnotes2\n")
+        ));
+        let c = edit_contents(Some("pw"), Some("\n\nnotes\n"));
+        assert!(unchanged(&c, HELP_PW, &with_help(&c)));
+    }
+
+    #[test]
+    fn test_check_editable_password() {
+        assert!(check_editable_password("a\nb").is_err());
+        assert!(check_editable_password("ab").is_ok());
+    }
+
+    #[test]
     fn test_parse_editor_keeps_hash_lines() {
         let text = format!("pw\n\n# Backup codes\n1234\n{HELP_PW}");
         assert_eq!(
@@ -3038,6 +3130,20 @@ mod test {
             parse_editor("pw\n# not help\n", HELP_PW),
             (Some("pw".into()), Some("# not help".into()))
         );
+    }
+
+    #[test]
+    fn test_json_for_terminal() {
+        let s = "x\u{202e}gpj\u{9b}";
+        let out = json_for_terminal(&serde_json::to_string(s).unwrap());
+        assert!(!out.contains('\u{202e}') && !out.contains('\u{9b}'));
+        assert_eq!(serde_json::from_str::<String>(&out).unwrap(), s);
+    }
+
+    #[test]
+    fn test_raw_json_piped() {
+        let j = serde_json::to_string("a\u{202e}b").unwrap();
+        assert_eq!(raw_json(&j, false), j.as_str());
     }
 
     #[test]

@@ -165,9 +165,11 @@ impl CipherString {
             }
             let mut res = crate::locked::Vec::new();
             res.extend(ciphertext.iter().copied());
-            cipher
+            let n = cipher
                 .decrypt_padded::<block_padding::Pkcs7>(res.data_mut())
-                .map_err(|source| Error::Decrypt { source })?;
+                .map_err(|source| Error::Decrypt { source })?
+                .len();
+            res.truncate(n);
             Ok(res)
         } else {
             Err(Error::InvalidCipherString {
@@ -183,11 +185,9 @@ impl CipherString {
         private_key: &crate::locked::PrivateKey,
     ) -> Result<crate::locked::Vec> {
         if let Self::Asymmetric { ciphertext } = self {
-            let privkey_data = private_key.private_key();
-            let privkey_data =
-                pkcs7_unpad(privkey_data).ok_or(Error::Padding)?;
-            let pkey = rsa::PrivateKey::from_pkcs8_der(privkey_data)
-                .map_err(|source| Error::RsaPkcs8 { source })?;
+            let pkey =
+                rsa::PrivateKey::from_pkcs8_der(private_key.private_key())
+                    .map_err(|source| Error::RsaPkcs8 { source })?;
             let mut bytes = pkey
                 .decrypt(rsa::Oaep::<sha1::Sha1>::new(), ciphertext)
                 .map_err(|source| Error::Rsa { source })?;
@@ -256,54 +256,6 @@ fn random_iv() -> Vec<u8> {
     iv
 }
 
-// XXX this should ideally just be block_padding::Pkcs7::unpad, but i can't
-// figure out how to get the generic types to work out
-fn pkcs7_unpad(b: &[u8]) -> Option<&[u8]> {
-    if b.is_empty() {
-        return None;
-    }
-
-    let padding_val = b[b.len() - 1];
-    if padding_val == 0 {
-        return None;
-    }
-
-    let padding_len = usize::from(padding_val);
-    if padding_len > b.len() {
-        return None;
-    }
-
-    for c in b.iter().copied().skip(b.len() - padding_len) {
-        if c != padding_val {
-            return None;
-        }
-    }
-
-    Some(&b[..b.len() - padding_len])
-}
-
-#[test]
-fn test_pkcs7_unpad() {
-    let tests = [
-        (&[][..], None),
-        (&[0x01][..], Some(&[][..])),
-        (&[0x02, 0x02][..], Some(&[][..])),
-        (&[0x03, 0x03, 0x03][..], Some(&[][..])),
-        (&[0x69, 0x01][..], Some(&[0x69][..])),
-        (&[0x69, 0x02, 0x02][..], Some(&[0x69][..])),
-        (&[0x69, 0x03, 0x03, 0x03][..], Some(&[0x69][..])),
-        (&[0x02][..], None),
-        (&[0x03][..], None),
-        (&[0x69, 0x69, 0x03, 0x03][..], None),
-        (&[0x00][..], None),
-        (&[0x02, 0x00][..], None),
-    ];
-    for (input, expected) in tests {
-        let got = pkcs7_unpad(input);
-        assert_eq!(got, expected);
-    }
-}
-
 #[test]
 fn test_cipherstring_type_below_zero_is_error() {
     assert!(CipherString::new("!.abc").is_err());
@@ -328,9 +280,8 @@ mod known_answer {
     fn test_decrypt_symmetric() {
         let cs = CipherString::new(SYMMETRIC).unwrap();
         assert_eq!(cs.decrypt_symmetric(&keys(), None).unwrap(), PLAINTEXT);
-        // the locked variant decrypts in place and leaves the padding
         let locked = cs.decrypt_locked_symmetric(&keys()).unwrap();
-        assert_eq!(super::pkcs7_unpad(locked.data()), Some(PLAINTEXT));
+        assert_eq!(locked.data(), PLAINTEXT);
     }
 
     #[test]
@@ -367,13 +318,10 @@ mod known_answer {
 
     #[test]
     fn test_decrypt_asymmetric() {
-        // the vault stores the pkcs8 key pkcs7-padded, as it came out of aes-cbc
-        let mut der = crate::base64::decode(
+        let der = crate::base64::decode(
             include_str!("testdata/rsa2048.pk8.b64").trim(),
         )
         .unwrap();
-        let pad = 16 - der.len() % 16;
-        der.extend(std::iter::repeat_n(u8::try_from(pad).unwrap(), pad));
         let mut key = crate::locked::Vec::new();
         key.extend(der.into_iter());
         let key = crate::locked::PrivateKey::new(key);

@@ -461,6 +461,7 @@ fn local_protected(
 pub fn check_open(
     cipher: &serde_json::Value,
     local: Option<&rbw::db::Entry>,
+    sync_hint: &str,
 ) -> anyhow::Result<()> {
     if !cipher.is_object() {
         return Err(anyhow::anyhow!("unexpected response from the server"));
@@ -498,7 +499,7 @@ pub fn check_open(
         });
         if !fresh {
             return Err(anyhow::anyhow!(
-                "item changed on the server: Ctrl+S to sync, then F2"
+                "item changed on the server: {sync_hint}"
             ));
         }
     }
@@ -1511,7 +1512,7 @@ mod tests {
     }
 
     fn open_err(c: &serde_json::Value) -> String {
-        check_open(c, None).unwrap_err().to_string()
+        check_open(c, None, "x").unwrap_err().to_string()
     }
 
     #[test]
@@ -1564,22 +1565,28 @@ mod tests {
         // legacy field-level data is editable
         assert!(check_open(
             &serde_json::json!({"type": 2, "data": r#"{"name":"2.a|b|c"}"#}),
-            None
+            None,
+            "x"
         )
         .is_ok());
-        assert!(check_open(&serde_json::json!({"type": 2}), None).is_ok());
+        assert!(
+            check_open(&serde_json::json!({"type": 2}), None, "x").is_ok()
+        );
         assert!(check_open(
             &serde_json::json!({"type": 2, "edit": true, "viewPassword": true}),
-            None
-        )
+            None, "x")
         .is_ok());
-        let e =
-            check_open(&serde_json::json!({"type": 1, "login": null}), None)
-                .unwrap_err();
+        let e = check_open(
+            &serde_json::json!({"type": 1, "login": null}),
+            None,
+            "x",
+        )
+        .unwrap_err();
         assert_eq!(e.to_string(), "unexpected response from the server");
         assert!(check_open(
             &serde_json::json!({"type": 1, "login": {}}),
-            None
+            None,
+            "x"
         )
         .is_ok());
         assert_eq!(
@@ -1623,6 +1630,7 @@ mod tests {
 
     #[test]
     fn test_check_open_stale_protected() {
+        const HINT: &str = "run `rbw sync`, then edit again";
         let fetched = |reprompt, password: &str| {
             serde_json::json!({
                 "type": 1,
@@ -1632,17 +1640,28 @@ mod tests {
                 "fields": [{"type": 0, "name": null, "value": "V"}]
             })
         };
-        let stale = "item changed on the server: Ctrl+S to sync, then F2";
+        let stale =
+            "item changed on the server: run `rbw sync`, then edit again";
         let err = |c: &serde_json::Value, l: Option<&rbw::db::Entry>| {
-            check_open(c, l).unwrap_err().to_string()
+            check_open(c, l, HINT).unwrap_err().to_string()
         };
-        assert!(check_open(&fetched(1, "P"), Some(&local(true, "P"))).is_ok());
+        assert!(check_open(&fetched(1, "P"), Some(&local(true, "P")), "x")
+            .is_ok());
         assert_eq!(err(&fetched(1, "P2"), Some(&local(true, "P"))), stale);
         assert_eq!(err(&fetched(1, "P"), Some(&local(false, "P"))), stale);
         assert_eq!(err(&fetched(1, "P"), None), stale);
-        assert!(
-            check_open(&fetched(0, "P2"), Some(&local(false, "P"))).is_ok()
-        );
+        assert!(check_open(
+            &serde_json::json!({"type": 1, "login": {}, "reprompt": 0}),
+            None,
+            "x"
+        )
+        .is_ok());
+        assert!(check_open(
+            &fetched(0, "P2"),
+            Some(&local(false, "P")),
+            HINT
+        )
+        .is_ok());
         assert_eq!(err(&fetched(0, "P2"), Some(&local(true, "P"))), stale);
 
         let mut c = fetched(1, "P");

@@ -243,8 +243,7 @@ where
                 data.copy_within((nl + 1).., 0);
                 len -= nl + 1;
             } else if data.starts_with(b"ERR ") {
-                let line: Vec<u8> = data.iter().take(nl).copied().collect();
-                let line = String::from_utf8(line).unwrap();
+                let line = String::from_utf8_lossy(&data[..nl]);
                 let mut split = line.splitn(3, ' ');
                 let _ = split.next(); // ERR
                 let code = split.next();
@@ -379,6 +378,20 @@ fn test_read_password() {
             assert_eq!(&buf[0..len], &output[..]);
         });
     }
+}
+
+#[test]
+fn read_password_non_utf8_err_is_cancel() {
+    let input = b"ERR 83886179 Abbruch \xe4\n";
+    let mut buf = [0; 64];
+    let err = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(read_password(0, &mut buf, &input[..]))
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::PinentryCancelled),
+        "expected PinentryCancelled, got {err}"
+    );
 }
 
 #[cfg(test)]

@@ -76,23 +76,28 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
         (editor, editor_args)
     };
 
-    let res = std::process::Command::new(cmd).args(&args).status();
-    match res {
-        Ok(res) => {
-            if !res.success() {
-                return Err(Error::FailedToRunEditor {
-                    editor: cmd.to_owned(),
-                    args,
-                    res,
-                });
-            }
-        }
-        Err(err) => {
-            return Err(Error::FailedToFindEditor {
-                editor: cmd.to_owned(),
-                err,
-            })
-        }
+    let mut child = std::process::Command::new(cmd)
+        .args(&args)
+        .spawn()
+        .map_err(|err| Error::FailedToFindEditor {
+            editor: cmd.to_owned(),
+            err,
+        })?;
+    // a signal would kill rbw before the tempdir's Drop deletes the secret;
+    // the child started first, so it keeps its own handlers
+    let signals = IgnoreSignals::new();
+    let res = child.wait();
+    drop(signals);
+    let res = res.map_err(|err| Error::FailedToFindEditor {
+        editor: cmd.to_owned(),
+        err,
+    })?;
+    if !res.success() {
+        return Err(Error::FailedToRunEditor {
+            editor: cmd.to_owned(),
+            args,
+            res,
+        });
     }
 
     let bytes =
@@ -100,7 +105,64 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| Error::EditNotUtf8)
 }
 
+struct IgnoreSignals([libc::sighandler_t; 3]);
+
+impl IgnoreSignals {
+    const SIGNALS: [libc::c_int; 3] =
+        [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+
+    fn new() -> Self {
+        let mut old = [libc::SIG_DFL; 3];
+        for (slot, sig) in old.iter_mut().zip(Self::SIGNALS) {
+            // SAFETY: signal() with SIG_IGN is always valid for these signals
+            *slot = unsafe { libc::signal(sig, libc::SIG_IGN) };
+        }
+        Self(old)
+    }
+}
+
+impl Drop for IgnoreSignals {
+    fn drop(&mut self) {
+        for (old, sig) in self.0.iter().zip(Self::SIGNALS) {
+            // SAFETY: restores a handler previously returned by signal()
+            unsafe { libc::signal(sig, *old) };
+        }
+    }
+}
+
 fn contains_shell_metacharacters(cmd: &std::ffi::OsStr) -> bool {
     cmd.to_str()
         .is_some_and(|s| s.contains(&[' ', '$', '\'', '"'][..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIGS: [libc::c_int; 3] =
+        [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+
+    fn dispositions() -> Vec<libc::sighandler_t> {
+        SIGS.iter()
+            .map(|&sig| {
+                // SAFETY: a zeroed sigaction is a valid out-parameter, and a
+                // null new action only reads the current one.
+                let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+                unsafe {
+                    libc::sigaction(sig, std::ptr::null(), &raw mut old)
+                };
+                old.sa_sigaction
+            })
+            .collect()
+    }
+
+    // one test only: signal dispositions are process-global
+    #[test]
+    fn ignore_signals_restores_handlers() {
+        let before = dispositions();
+        let guard = IgnoreSignals::new();
+        assert_eq!(dispositions(), vec![libc::SIG_IGN; 3]);
+        drop(guard);
+        assert_eq!(dispositions(), before);
+    }
 }

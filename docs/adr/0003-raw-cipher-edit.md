@@ -28,6 +28,10 @@ own UUID code.
   `favorite`; the Bitwarden server clears both when a PUT omits them.
   [ADR 0002](0002-archived-items.md) relies on this and tests it.
 - Edit costs one extra request.
+- `rbw edit` runs the same open checks as the TUI's F2.
+- `rbw edit` matches names exactly, like `rbw remove`, so a substring match
+  never picks the item to edit.
+- Closing the editor without changes sends nothing.
 - `rbw tui` edits through the same path (F2, [ADR 0007](0007-tui-port.md)).
 - Tested against Vaultwarden 1.37.4.
 - bitwarden.com (as of server PR #8252, Aug 2026) builds the updated item from the

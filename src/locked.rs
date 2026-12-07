@@ -182,9 +182,9 @@ pub struct Keys {
 
 impl Keys {
     pub fn new(keys: Vec) -> crate::error::Result<Self> {
-        // a short key from a malicious org member would panic the slicing below
+        // a wrong-sized key from a malicious org member must not be sliced
         let len = keys.data().len();
-        if len < 64 {
+        if len != 64 {
             return Err(crate::error::Error::InvalidKeyLength { len });
         }
         Ok(Self { keys })
@@ -289,7 +289,7 @@ mod test {
         assert!(make(48).is_err());
         assert!(make(63).is_err());
         assert!(make(64).is_ok());
-        assert!(make(80).is_ok());
+        assert!(make(80).is_err());
     }
 
     #[test]

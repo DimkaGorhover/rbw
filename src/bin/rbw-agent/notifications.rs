@@ -1,5 +1,8 @@
 use futures_util::{SinkExt as _, StreamExt as _};
 
+// SignalR pings about every 15 s, so 60 s of silence means a dead link.
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Clone, Copy, Debug)]
 pub enum Message {
     Sync,
@@ -100,9 +103,15 @@ pub async fn subscribe_to_notifications(
 
     let read_future = async move {
         let sending_channels = &sending_channels;
-        read.for_each(|message| async move {
-            match message {
-                Ok(message) => {
+        let mut read = read;
+        loop {
+            match tokio::time::timeout(READ_TIMEOUT, read.next()).await {
+                Err(_) => {
+                    log::warn!("notifications: no message for 60 s, reconnecting at next sync");
+                    break;
+                }
+                Ok(None) => break,
+                Ok(Some(Ok(message))) => {
                     if let Some(message) = parse_message(message) {
                         let sending_channels = sending_channels.read().await;
                         let sending_channels = sending_channels.as_slice();
@@ -111,12 +120,11 @@ pub async fn subscribe_to_notifications(
                         }
                     }
                 }
-                Err(e) => {
+                Ok(Some(Err(e))) => {
                     eprintln!("websocket error: {e:?}");
                 }
             }
-        })
-        .await;
+        }
     };
 
     Ok((write, tokio::spawn(read_future)))
@@ -160,4 +168,69 @@ fn parse_message(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+
+    fn frame_with(target: &str, ty: i64, pad: usize) -> Ws {
+        use rmpv::Value;
+        let body = Value::Array(vec![
+            1.into(),
+            Value::Map(vec![]),
+            Value::Nil,
+            target.into(),
+            Value::Array(vec![Value::Map(vec![
+                ("Type".into(), ty.into()),
+                ("Pad".into(), "x".repeat(pad).into()),
+            ])]),
+        ]);
+        let mut payload = Vec::new();
+        rmpv::encode::write_value(&mut payload, &body).unwrap();
+        let mut len = payload.len();
+        let mut data = Vec::new();
+        loop {
+            let byte = u8::try_from(len & 0x7f).unwrap();
+            len >>= 7;
+            if len == 0 {
+                data.push(byte);
+                break;
+            }
+            data.push(byte | 0x80);
+        }
+        data.extend(payload);
+        Ws::Binary(data.into())
+    }
+
+    fn frame(ty: i64) -> Ws {
+        frame_with("ReceiveMessage", ty, 0)
+    }
+
+    #[test]
+    fn logout_and_sync() {
+        assert!(matches!(parse_message(frame(11)), Some(Message::Logout)));
+        assert!(matches!(parse_message(frame(0)), Some(Message::Sync)));
+    }
+
+    #[test]
+    fn two_byte_length_prefix() {
+        let msg = frame_with("ReceiveMessage", 11, 200);
+        let Ws::Binary(data) = &msg else {
+            unreachable!()
+        };
+        assert!(data[0] & 0x80 != 0 && data[1] & 0x80 == 0);
+        assert!(matches!(parse_message(msg), Some(Message::Logout)));
+    }
+
+    #[test]
+    fn ignores_other_input() {
+        // message type 6 (ping)
+        assert!(parse_message(Ws::Binary(vec![2, 0x91, 6].into())).is_none());
+        assert!(parse_message(frame_with("Other", 11, 0)).is_none());
+        assert!(parse_message(Ws::Text("hi".into())).is_none());
+        assert!(parse_message(Ws::Binary(vec![0x80].into())).is_none());
+        assert!(parse_message(Ws::Binary(vec![].into())).is_none());
+    }
 }

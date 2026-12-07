@@ -2,7 +2,7 @@ use crate::prelude::*;
 
 use std::io::Read as _;
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct Config {
@@ -258,8 +258,10 @@ impl Config {
             || "https://api.bitwarden.com".to_string(),
             |url| {
                 let clean_url = url.trim_end_matches('/');
-                if clean_url == "https://api.bitwarden.eu" {
-                    "https://api.bitwarden.eu".to_string()
+                if clean_url == "https://api.bitwarden.eu"
+                    || clean_url == "https://api.bitwarden.com"
+                {
+                    clean_url.to_string()
                 } else {
                     format!("{clean_url}/api")
                 }
@@ -275,6 +277,8 @@ impl Config {
                     let clean_url = url.trim_end_matches('/');
                     if clean_url == "https://api.bitwarden.eu" {
                         "https://identity.bitwarden.eu".to_string()
+                    } else if clean_url == "https://api.bitwarden.com" {
+                        "https://identity.bitwarden.com".to_string()
                     } else {
                         format!("{clean_url}/identity")
                     }
@@ -309,6 +313,8 @@ impl Config {
                     let clean_url = url.trim_end_matches('/');
                     if clean_url == "https://api.bitwarden.eu" {
                         "https://notifications.bitwarden.eu".to_string()
+                    } else if clean_url == "https://api.bitwarden.com" {
+                        "https://notifications.bitwarden.com".to_string()
                     } else {
                         format!("{clean_url}/notifications")
                     }
@@ -329,35 +335,38 @@ impl Config {
 }
 
 pub async fn device_id(config: &Config) -> Result<String> {
-    let file = crate::dirs::device_id_file();
-    if let Ok(mut fh) = tokio::fs::File::open(&file).await {
+    device_id_at(&crate::dirs::device_id_file(), config).await
+}
+
+async fn device_id_at(
+    file: &std::path::Path,
+    config: &Config,
+) -> Result<String> {
+    if let Ok(mut fh) = tokio::fs::File::open(file).await {
         let mut s = String::new();
         fh.read_to_string(&mut s)
             .await
             .map_err(|e| Error::LoadDeviceId {
                 source: e,
-                file: file.clone(),
+                file: file.to_path_buf(),
             })?;
-        Ok(s.trim().to_string())
-    } else {
-        let id = config.device_id.as_ref().map_or_else(
-            || uuid::Uuid::new_v4().hyphenated().to_string(),
-            String::to_string,
-        );
-        let mut fh = tokio::fs::File::create(&file).await.map_err(|e| {
-            Error::LoadDeviceId {
-                source: e,
-                file: file.clone(),
-            }
-        })?;
-        fh.write_all(id.as_bytes()).await.map_err(|e| {
-            Error::LoadDeviceId {
-                source: e,
-                file: file.clone(),
-            }
-        })?;
-        Ok(id)
+        // an empty file (a crashed earlier write) is treated as missing
+        if !s.trim().is_empty() {
+            return Ok(s.trim().to_string());
+        }
     }
+    let id = config.device_id.as_ref().map_or_else(
+        || uuid::Uuid::new_v4().hyphenated().to_string(),
+        String::to_string,
+    );
+    // blocking, but the file is a few bytes
+    crate::db::write_atomic(file, id.as_bytes()).map_err(|e| {
+        Error::LoadDeviceId {
+            source: e,
+            file: file.to_path_buf(),
+        }
+    })?;
+    Ok(id)
 }
 
 /// Sets only `password_generator`, keeping the rest of the config. A config
@@ -379,6 +388,34 @@ pub fn save_password_generator_at(
 mod tests {
     use super::*;
     use crate::pwgen::Options;
+
+    #[tokio::test]
+    async fn test_device_id_empty_file_is_regenerated() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device_id");
+        std::fs::write(&file, "").unwrap();
+        let id = device_id_at(&file, &Config::default()).await.unwrap();
+        assert_ne!(id, "");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), id);
+    }
+
+    #[tokio::test]
+    async fn test_device_id_missing_file_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device_id");
+        let id = device_id_at(&file, &Config::default()).await.unwrap();
+        assert_ne!(id, "");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), id);
+    }
+
+    #[tokio::test]
+    async fn test_device_id_existing_is_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device_id");
+        std::fs::write(&file, "abc\n").unwrap();
+        let id = device_id_at(&file, &Config::default()).await.unwrap();
+        assert_eq!(id, "abc");
+    }
 
     #[test]
     fn test_generator_key_absent() {
@@ -464,6 +501,20 @@ mod tests {
             };
             assert_eq!(config.ui_url(), vault);
         }
+    }
+
+    #[test]
+    fn test_us_base_url() {
+        let config = Config {
+            base_url: Some("https://api.bitwarden.com/".to_string()),
+            ..Config::new()
+        };
+        assert_eq!(config.base_url(), "https://api.bitwarden.com");
+        assert_eq!(config.identity_url(), "https://identity.bitwarden.com");
+        assert_eq!(
+            config.notifications_url(),
+            "https://notifications.bitwarden.com"
+        );
     }
 
     #[test]
