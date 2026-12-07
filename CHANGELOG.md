@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-07
+
 ## 💥 Breaking
 
 * ⌨️ In `rbw tui`, Ctrl+Y copies the username; Ctrl+U now deletes to the
@@ -26,7 +28,6 @@
 * ⌨️ Alt+Backspace in `rbw tui` deletes a word instead of one character.
 * ⌨️ Long values in the `rbw tui` new-item form wrap at the edge of the box
   instead of at spaces, so the cursor lands where the text is drawn.
-
 * 🛠️ Commits are faster. The commit hook runs clippy on all features only;
   the clipboard-only clippy pass moved to the push hook (`mise run lint`
   still runs both, now as `lint:main` and `lint:features`).
@@ -39,6 +40,12 @@
   link into the mbx cache.
 * 🛠️ `mise run release` stops when the README's mise and cargo install pins
   are not the version being released.
+
+## 🔒 Security
+
+* 📦 serde_json 1.0.157 fixes RUSTSEC-2026-0649 (a `RawValue` read from a
+  map skipped JSON validation) and RUSTSEC-2026-0650 (deeply nested input
+  could overflow the stack).
 
 ## [1.23.0] - 2026-12-06
 
