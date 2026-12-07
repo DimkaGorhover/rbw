@@ -1,5 +1,6 @@
 mod app;
 mod draw;
+mod edit;
 mod feed;
 mod form;
 mod generator;

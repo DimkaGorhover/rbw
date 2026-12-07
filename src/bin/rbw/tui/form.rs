@@ -5,6 +5,7 @@ use rbw::api::{FieldType, UriMatchType};
 use zeroize::Zeroizing;
 
 use super::app::StatusKind;
+use super::edit::{self, Opts, Outcome};
 use crate::draft::{Draft, DraftField, DraftKind, DraftUri};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct FormLine {
     pub label: String,
     pub value: Zeroizing<String>,
     pub focused: bool,
+    /// char index into `value` on the focused text row
+    pub cursor: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,19 +67,6 @@ fn empty() -> Zeroizing<String> {
     Zeroizing::new(String::new())
 }
 
-// grows through a fresh buffer, so the old allocation is wiped on drop
-// rather than freed with the secret still in it
-fn push(buf: &mut Zeroizing<String>, c: char) {
-    if buf.len() + c.len_utf8() > buf.capacity() {
-        let mut grown = Zeroizing::new(String::with_capacity(
-            (buf.capacity() * 2).max(32) + c.len_utf8(),
-        ));
-        grown.push_str(buf);
-        *buf = grown;
-    }
-    buf.push(c);
-}
-
 // sanitised for drawing; single-line rows also map newline and tab to a
 // space, like feed::one_line. Exact reserves: no unwiped reallocation.
 fn shown(src: &str, multiline: bool) -> Zeroizing<String> {
@@ -108,6 +98,8 @@ pub struct Form {
     folders: Vec<(Option<String>, String)>,
     folder: usize,
     focus: usize,
+    // byte offset into the focused row's text
+    cursor: usize,
     reveal: bool,
     dirty: bool,
     pending_discard: bool,
@@ -139,6 +131,7 @@ impl Form {
             folders,
             folder,
             focus: 0,
+            cursor: 0,
             reveal: false,
             dirty: false,
             pending_discard: false,
@@ -167,7 +160,24 @@ impl Form {
     }
 
     fn focus_row(&mut self, row: Row) {
-        self.focus = self.rows().iter().position(|r| *r == row).unwrap_or(0);
+        let i = self.rows().iter().position(|r| *r == row).unwrap_or(0);
+        self.set_focus(i);
+    }
+
+    // every focus change goes through here: cursor to the end of the row
+    fn set_focus(&mut self, i: usize) {
+        self.focus = i;
+        let row = self.rows()[i];
+        self.cursor = self.text_mut(row).map_or(0, |b| b.len());
+    }
+
+    fn is_masked(&self, row: Row) -> bool {
+        let hidden = match row {
+            Row::Password | Row::Totp => true,
+            Row::FieldValue(i) => self.fields[i].ty == FieldType::Hidden,
+            _ => false,
+        };
+        hidden && !self.reveal
     }
 
     fn text_mut(&mut self, row: Row) -> Option<&mut Zeroizing<String>> {
@@ -186,6 +196,22 @@ impl Form {
         }
     }
 
+    fn text(&self, row: Row) -> Option<&str> {
+        match row {
+            Row::Name => Some(&self.name),
+            Row::Username => Some(&self.username),
+            Row::Password => Some(&self.password),
+            Row::Totp => Some(&self.totp),
+            Row::Note => Some(&self.notes),
+            Row::Uri(i) => Some(&self.uris[i].uri),
+            Row::FieldName(i) => Some(&self.fields[i].name),
+            Row::FieldValue(i) if self.fields[i].ty != FieldType::Boolean => {
+                Some(&self.fields[i].value)
+            }
+            _ => None,
+        }
+    }
+
     fn toggle_bool(&mut self, i: usize) {
         let on = *self.fields[i].value == "true";
         self.fields[i].value = Zeroizing::new((!on).to_string());
@@ -195,7 +221,6 @@ impl Form {
     fn edit(&mut self, row: Row, key: KeyEvent) -> bool {
         let right = key.code == KeyCode::Right;
         match (key.code, row) {
-            (KeyCode::Enter, Row::Note) => push(&mut self.notes, '\n'),
             (KeyCode::Enter, Row::AddUri) => {
                 self.uris.push(DraftUri {
                     uri: empty(),
@@ -231,20 +256,33 @@ impl Form {
             ) if self.fields[i].ty == FieldType::Boolean => {
                 self.toggle_bool(i);
             }
-            (KeyCode::Backspace, _) => {
-                return self.text_mut(row).and_then(|b| b.pop()).is_some();
-            }
-            (KeyCode::Char(c), _)
-                if (c != '\n' && c != '\r') || row == Row::Note =>
-            {
-                let Some(buf) = self.text_mut(row) else {
-                    return false;
-                };
-                push(buf, if c == '\r' { '\n' } else { c });
-            }
             _ => return false,
         }
         true
+    }
+
+    // Some(changed) when the line editor handled the key on a text row
+    fn text_key(&mut self, row: Row, key: KeyEvent) -> Option<bool> {
+        let masked = self.is_masked(row);
+        let mut cur = self.cursor;
+        let buf = self.text_mut(row)?;
+        let out = if key.code == KeyCode::Enter && row == Row::Note {
+            edit::insert(buf, &mut cur, '\n');
+            Outcome::Changed
+        } else {
+            let opts = Opts {
+                multiline: row == Row::Note,
+                masked,
+                home_end: true,
+            };
+            edit::apply(buf, &mut cur, key, opts)
+        };
+        self.cursor = cur;
+        match out {
+            Outcome::Changed => Some(true),
+            Outcome::Moved => Some(false),
+            Outcome::NotMine => None,
+        }
     }
 
     fn remove(&mut self, row: Row) -> bool {
@@ -252,10 +290,12 @@ impl Form {
             Row::Uri(i) | Row::Match(i) => {
                 self.focus_row(Row::Uri(i));
                 self.uris.remove(i);
+                self.set_focus(self.focus);
             }
             Row::FieldType(i) | Row::FieldName(i) | Row::FieldValue(i) => {
                 self.focus_row(Row::FieldType(i));
                 self.fields.remove(i);
+                self.set_focus(self.focus);
             }
             _ => return false,
         }
@@ -278,39 +318,42 @@ impl Form {
         let rows = self.rows();
         let row = rows[self.focus];
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         let edited = match key.code {
-            KeyCode::Char(c) if ctrl => match c {
-                's' => return FormAction::Save,
-                'g' if row == Row::Password => {
-                    return FormAction::OpenGenerator
-                }
-                'r' => {
-                    self.reveal = !self.reveal;
-                    false
-                }
-                'd' => self.remove(row),
-                _ => false,
-            },
-            KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Char('s') if ctrl => return FormAction::Save,
+            KeyCode::Char('g') if ctrl && row == Row::Password => {
+                return FormAction::OpenGenerator
+            }
+            KeyCode::Char('r') if ctrl => {
+                self.reveal = !self.reveal;
                 false
             }
+            KeyCode::Char('d') if ctrl => self.remove(row),
             KeyCode::Tab => {
-                self.focus = cycle(self.focus, rows.len(), true);
+                self.set_focus(cycle(self.focus, rows.len(), true));
                 false
             }
             KeyCode::BackTab => {
-                self.focus = cycle(self.focus, rows.len(), false);
+                self.set_focus(cycle(self.focus, rows.len(), false));
                 false
             }
             KeyCode::Up => {
-                self.focus = self.focus.saturating_sub(1);
+                self.set_focus(self.focus.saturating_sub(1));
                 false
             }
             KeyCode::Down => {
-                self.focus = (self.focus + 1).min(rows.len() - 1);
+                self.set_focus((self.focus + 1).min(rows.len() - 1));
                 false
             }
-            _ => self.edit(row, key),
+            _ => match self.text_key(row, key) {
+                Some(changed) => changed,
+                None if (ctrl || alt)
+                    && matches!(key.code, KeyCode::Char(_)) =>
+                {
+                    false
+                }
+                None => self.edit(row, key),
+            },
         };
         self.dirty |= edited;
         FormAction::None
@@ -321,7 +364,7 @@ impl Form {
     pub fn click(&mut self, i: usize) -> Option<KeyCode> {
         let row = *self.rows().get(i)?;
         let again = i == self.focus;
-        self.focus = i;
+        self.set_focus(i);
         self.pending_discard = false;
         match row {
             Row::AddUri | Row::AddField => Some(KeyCode::Enter),
@@ -353,12 +396,13 @@ impl Form {
 
     /// a generated password replaces the row
     pub fn set_password(&mut self, pw: Zeroizing<String>) {
+        self.cursor = pw.len();
         self.password = pw;
         self.dirty = true;
     }
 
     pub fn focus_name(&mut self) {
-        self.focus = 0;
+        self.set_focus(0);
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -434,6 +478,13 @@ impl Form {
                     label: label.to_string(),
                     value,
                     focused: i == self.focus,
+                    cursor: self.text(row).filter(|_| i == self.focus).map(
+                        |raw| {
+                            let mut c = self.cursor;
+                            edit::clamp(raw, &mut c);
+                            raw[..c].chars().count()
+                        },
+                    ),
                 }
             })
             .collect()
@@ -786,5 +837,233 @@ mod tests {
         assert_eq!(f.handle_key(ctrl('g')), FormAction::None);
         assert_eq!(f.handle_key(ctrl('c')), FormAction::None);
         assert_eq!(f.handle_key(ctrl('l')), FormAction::None);
+    }
+
+    fn km(code: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, m)
+    }
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    const CTL: KeyModifiers = KeyModifiers::CONTROL;
+
+    fn fresh() -> Form {
+        Form::new(DraftKind::Login, folders())
+    }
+
+    #[test]
+    fn cursor_insert_mid_field() {
+        let mut f = fresh();
+        typ(&mut f, "abd");
+        press(&mut f, KeyCode::Left, 1);
+        typ(&mut f, "c");
+        assert_eq!(*f.draft().name, "abcd");
+    }
+
+    #[test]
+    fn home_end_in_form() {
+        let mut f = fresh();
+        typ(&mut f, "abc");
+        press(&mut f, KeyCode::Home, 1);
+        typ(&mut f, "x");
+        press(&mut f, KeyCode::End, 1);
+        typ(&mut f, "y");
+        assert_eq!(*f.draft().name, "xabcy");
+    }
+
+    #[test]
+    fn focus_change_resets_cursor_to_end() {
+        let mut f = fresh();
+        typ(&mut f, "abc");
+        press(&mut f, KeyCode::Left, 2);
+        press(&mut f, KeyCode::Tab, 1);
+        press(&mut f, KeyCode::BackTab, 1);
+        typ(&mut f, "z");
+        assert_eq!(*f.draft().name, "abcz");
+        press(&mut f, KeyCode::Left, 2);
+        f.click(0);
+        typ(&mut f, "!");
+        assert_eq!(*f.draft().name, "abcz!");
+    }
+
+    #[test]
+    fn shorter_generated_password_then_type() {
+        let mut f = fresh();
+        goto(&mut f, "Password", 0);
+        typ(&mut f, "longpassword");
+        press(&mut f, KeyCode::Left, 2);
+        f.set_password(Zeroizing::new("ab".to_string()));
+        typ(&mut f, "c");
+        assert_eq!(*f.draft().password, "abc");
+    }
+
+    #[test]
+    fn note_lines() {
+        let mut f = fresh();
+        goto(&mut f, "Note", 0);
+        typ(&mut f, "one");
+        press(&mut f, KeyCode::Enter, 1);
+        typ(&mut f, "two");
+        f.handle_key(ctrl('a'));
+        typ(&mut f, ">");
+        assert_eq!(*f.draft().notes, "one\n>two");
+        f.handle_key(ctrl('u'));
+        assert_eq!(*f.draft().notes, "one\ntwo");
+    }
+
+    #[test]
+    fn ctrl_u_first_note_line_only() {
+        let mut f = fresh();
+        goto(&mut f, "Note", 0);
+        typ(&mut f, "one");
+        press(&mut f, KeyCode::Enter, 1);
+        typ(&mut f, "two");
+        press(&mut f, KeyCode::Left, 3);
+        press(&mut f, KeyCode::Left, 1); // end of "one"
+        typ(&mut f, "!");
+        f.handle_key(ctrl('u'));
+        assert_eq!(*f.draft().notes, "\ntwo");
+    }
+
+    #[test]
+    fn enter_mid_note() {
+        let mut f = fresh();
+        goto(&mut f, "Note", 0);
+        typ(&mut f, "onetwo");
+        press(&mut f, KeyCode::Left, 3);
+        press(&mut f, KeyCode::Enter, 1);
+        assert_eq!(*f.draft().notes, "one\ntwo");
+    }
+
+    #[test]
+    fn alt_enter_in_note_inserts_newline() {
+        let mut f = fresh();
+        goto(&mut f, "Note", 0);
+        typ(&mut f, "a");
+        f.handle_key(km(KeyCode::Enter, ALT));
+        typ(&mut f, "b");
+        assert_eq!(*f.draft().notes, "a\nb");
+    }
+
+    #[test]
+    fn newline_dropped_on_name() {
+        let mut f = fresh();
+        typ(&mut f, "ab");
+        let mut g = fresh();
+        g.handle_key(key(KeyCode::Char('\n')));
+        assert_eq!(*g.draft().name, "");
+        assert!(!g.is_dirty());
+        f.handle_key(key(KeyCode::Char('\n')));
+        assert_eq!(*f.draft().name, "ab");
+    }
+
+    #[test]
+    fn masked_word_keys() {
+        let mut f = fresh();
+        goto(&mut f, "Password", 0);
+        typ(&mut f, "ab.cd");
+        f.handle_key(km(KeyCode::Backspace, ALT));
+        assert_eq!(*f.draft().password, "");
+        typ(&mut f, "ab.cd");
+        f.handle_key(ctrl('r'));
+        f.handle_key(km(KeyCode::Backspace, ALT));
+        assert_eq!(*f.draft().password, "ab.");
+    }
+
+    #[test]
+    fn masked_one_word() {
+        let mut f = fresh();
+        goto(&mut f, "Password", 0);
+        typ(&mut f, "ab.cd");
+        f.handle_key(km(KeyCode::Home, KeyModifiers::NONE));
+        f.handle_key(km(KeyCode::Right, ALT));
+        typ(&mut f, "X");
+        assert_eq!(*f.draft().password, "ab.cdX");
+        f.handle_key(km(KeyCode::Left, ALT));
+        f.handle_key(km(KeyCode::Char('d'), ALT));
+        assert_eq!(*f.draft().password, "");
+        typ(&mut f, "ab.cd");
+        f.handle_key(km(KeyCode::Home, KeyModifiers::NONE));
+        f.handle_key(km(KeyCode::Char('d'), ALT));
+        assert_eq!(*f.draft().password, "");
+    }
+
+    #[test]
+    fn choice_rows_unchanged() {
+        let mut f = fresh();
+        goto(&mut f, "Folder", 0);
+        assert_eq!(value(&f, "Folder"), "No folder");
+        f.handle_key(key(KeyCode::Right));
+        assert_eq!(value(&f, "Folder"), "Work");
+        f.handle_key(km(KeyCode::Right, ALT));
+        assert_eq!(value(&f, "Folder"), "No folder");
+        f.handle_key(km(KeyCode::Left, CTL));
+        assert_eq!(value(&f, "Folder"), "Work");
+        f.handle_key(key(KeyCode::Home));
+        f.handle_key(key(KeyCode::Delete));
+        f.handle_key(ctrl('k'));
+        f.handle_key(km(KeyCode::Char('x'), ALT));
+        assert_eq!(value(&f, "Folder"), "Work");
+        goto(&mut f, "Name", 0);
+        typ(&mut f, "n");
+        f.handle_key(km(KeyCode::Char('x'), ALT));
+        assert_eq!(*f.draft().name, "n");
+    }
+
+    #[test]
+    fn moves_not_dirty() {
+        let mut f = fresh();
+        f.handle_key(key(KeyCode::Left));
+        f.handle_key(key(KeyCode::Home));
+        f.handle_key(ctrl('a'));
+        assert_eq!(f.handle_key(key(KeyCode::Esc)), FormAction::Close);
+    }
+
+    #[test]
+    fn ctrl_alt_ignored() {
+        let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let mut f = fresh();
+        typ(&mut f, "abc");
+        f.handle_key(km(KeyCode::Backspace, both));
+        f.handle_key(km(KeyCode::Char('h'), both));
+        assert_eq!(*f.draft().name, "abc");
+        let mut g = fresh();
+        g.handle_key(km(KeyCode::Backspace, both));
+        g.handle_key(km(KeyCode::Char('h'), both));
+        assert_eq!(*g.draft().name, "");
+        assert!(!g.is_dirty());
+    }
+
+    #[test]
+    fn add_uri_cursor() {
+        let mut f = fresh();
+        goto(&mut f, "add URI", 0);
+        press(&mut f, KeyCode::Enter, 1);
+        typ(&mut f, "x");
+        assert_eq!(*f.draft().uris[0].uri, "x");
+    }
+
+    #[test]
+    fn remove_uri_cursor_at_end() {
+        let mut f = fresh();
+        for u in ["a.com", "longer.example"] {
+            goto(&mut f, "add URI", 0);
+            press(&mut f, KeyCode::Enter, 1);
+            typ(&mut f, u);
+        }
+        goto(&mut f, "URI", 0);
+        f.handle_key(ctrl('d'));
+        typ(&mut f, "z");
+        let d = f.draft();
+        assert_eq!(d.uris.len(), 1);
+        assert_eq!(*d.uris[0].uri, "longer.examplez");
+    }
+
+    #[test]
+    fn formline_cursor() {
+        let mut f = fresh();
+        typ(&mut f, "héllo");
+        press(&mut f, KeyCode::Left, 2);
+        let lines = f.lines();
+        assert_eq!(lines[0].cursor, Some(3));
+        assert!(lines[1..].iter().all(|l| l.cursor.is_none()));
     }
 }

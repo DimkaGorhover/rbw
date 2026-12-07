@@ -2,7 +2,30 @@
 
 ## [Unreleased]
 
+## 💥 Breaking
+
+* ⌨️ In `rbw tui`, Ctrl+Y copies the username; Ctrl+U now deletes to the
+  start of the line, which is what macOS terminals send for Cmd+Delete.
+
+## ✨ Added
+
+* ⌨️ The `rbw tui` search box and every new-item form field have a text
+  cursor. Typing inserts at the cursor, and the usual editing keys work:
+  ←/→ by character; Alt+←/→, Alt+B/F or Ctrl+←/→ by word (Option+←/→ on a
+  Mac); Ctrl+A/E to the start or end of the line (Cmd+←/→), plus Home/End
+  in the form; Alt+Backspace, Ctrl+Backspace, Ctrl+W or Ctrl+H delete the
+  previous word; Alt+D, Ctrl+Delete or Alt+Delete the next one; Ctrl+U and
+  Ctrl+K delete to the start or end of the line. On a hidden password, TOTP
+  or hidden field, word keys treat the whole value as one word, so the
+  cursor never shows how the secret breaks. The README lists the terminal
+  settings for Option and Cmd keys
+  ([ADR 0007](docs/adr/0007-tui-port.md)).
+
 ## 🔄 Changed
+
+* ⌨️ Alt+Backspace in `rbw tui` deletes a word instead of one character.
+* ⌨️ Long values in the `rbw tui` new-item form wrap at the edge of the box
+  instead of at spaces, so the cursor lands where the text is drawn.
 
 * 🛠️ Commits are faster. The commit hook runs clippy on all features only;
   the clipboard-only clippy pass moved to the push hook (`mise run lint`

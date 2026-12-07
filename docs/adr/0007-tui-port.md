@@ -157,7 +157,7 @@ Accepted:
 - Vaultwarden accepts the new request keys (`fields`, `secureNote`), checked
   by e2e. The official server is unverified.
 - Pasted text arrives as typed keys: no bracketed paste, and a pasted Tab
-  moves focus. Text rows have no cursor.
+  moves focus. Text rows got a cursor later (see Text editing).
 
 Follow-ups: SSH key (next), card, identity, CLI flags for notes, TOTP and
 fields, Linked custom fields, creating empty folders, TOTP validation,
@@ -181,3 +181,29 @@ Map (ours):
 | 1fcccdd | Form look: stars per character, emoji labels, group rules, note indent, no background on focus; folders prefetched |
 | cc2c6ef | Mouse in the chooser, form and generator |
 | 4a6a087 | Icon modes (`tui_icons`: emoji, nerd, none) and ok/warn/err status; no new ADR |
+
+## Text editing (ahead of stage 5)
+
+Date: 2026-12-07. Design:
+[the spec](../superpowers/specs/2026-12-07-tui-text-editing-design.md).
+
+The owner asked for a cursor and editing keys in the search box and the new
+item form. Stage 5 (comfort) is otherwise unchanged.
+
+- Own editor in `src/bin/rbw/tui/edit.rs`, no crate: the crates keep plain
+  `String`s and leave secrets in freed memory. The buffers stay `Zeroizing`
+  and grow through a fresh buffer.
+- Keys follow readline and emacs: Ctrl+A, E, K, U, W, Alt+B, F, D, arrows,
+  Delete and Alt+Backspace. No kitty keyboard protocol, so Cmd needs terminal
+  mappings (see the README).
+- Ctrl+U now deletes to the start of the line. Copy username moved to
+  Ctrl+Y. This breaks the old binding on purpose.
+- Ctrl+H is bound to delete word back, because some terminals send it for
+  Ctrl+Backspace. Alt+Delete deletes the next word (owner's addition).
+- A masked row counts as one word, so the cursor does not show where the
+  secret's words break.
+- Form rows wrap at the box edge by character, not at spaces, so the cursor
+  position follows from the same breaking.
+
+Out of scope: click to place the cursor, selection, undo, and Windows
+terminals (not tested).

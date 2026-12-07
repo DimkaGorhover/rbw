@@ -5,6 +5,7 @@ use ratatui::layout::{Position, Rect};
 use rbw::protocol::{DecryptItem, MASTER_PASSWORD_REQUIRED};
 use zeroize::Zeroizing;
 
+use super::edit::{self, Opts};
 use super::feed::{self, Field, FieldValue, Kind, ListEntry};
 use super::form::{Form, FormAction};
 use super::generator::{GenAction, Generator};
@@ -151,7 +152,9 @@ pub struct App {
     pub visible: Vec<usize>,
     /// index into `visible`
     pub selected: usize,
-    pub query: String,
+    pub query: Zeroizing<String>,
+    /// byte offset into `query`
+    pub query_cursor: usize,
     pub view: View,
     pub focus: Focus,
     /// the selected entry's fields
@@ -259,7 +262,8 @@ impl App {
             entries,
             visible: vec![],
             selected: 0,
-            query: String::new(),
+            query: Zeroizing::new(String::new()),
+            query_cursor: 0,
             view: View::All,
             focus: Focus::Search,
             details: vec![],
@@ -320,7 +324,6 @@ impl App {
         self.begin_input(b);
         self.last_click = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
         // the help hides the panes: only closing it (or ^C) acts
         if self.help {
             match key.code {
@@ -351,7 +354,7 @@ impl App {
                 });
                 self.copy(b, value, "no password")?;
             }
-            KeyCode::Char('u') if ctrl => {
+            KeyCode::Char('y') if ctrl => {
                 // custom fields are secrets: a plain one is the built-in
                 let value = self
                     .details
@@ -377,18 +380,30 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char(c) if !ctrl && !alt => {
-                self.query.push(c);
-                self.refilter(b)?;
-            }
-            KeyCode::Backspace => {
-                if self.query.pop().is_some() {
-                    self.refilter(b)?;
-                }
-            }
+            _ => match edit::apply(
+                &mut self.query,
+                &mut self.query_cursor,
+                key,
+                Opts::default(),
+            ) {
+                edit::Outcome::Changed => self.refilter(b)?,
+                edit::Outcome::Moved => {}
+                edit::Outcome::NotMine => return self.other_key(key, b),
+            },
+        }
+        Ok(Outcome::Continue)
+    }
+
+    fn other_key(
+        &mut self,
+        key: KeyEvent,
+        b: &dyn Backend,
+    ) -> anyhow::Result<Outcome> {
+        match key.code {
             KeyCode::Esc if self.query.is_empty() => return Ok(self.quit()),
             KeyCode::Esc => {
                 self.query.clear();
+                self.query_cursor = 0;
                 self.refilter(b)?;
             }
             KeyCode::F(1) => self.help = true,
@@ -856,6 +871,7 @@ impl App {
             }) {
             Ok(()) => {
                 self.query.clear();
+                self.query_cursor = 0;
                 self.view = View::All;
                 self.filter();
                 self.selected = created
@@ -1441,7 +1457,8 @@ pub mod test_support {
             entries,
             visible: vec![],
             selected: 0,
-            query: String::new(),
+            query: Zeroizing::new(String::new()),
+            query_cursor: 0,
             view: View::All,
             focus: Focus::Search,
             details: vec![],
@@ -1720,7 +1737,7 @@ mod tests {
     fn test_no_suspend_when_no_prompt_needed() {
         let mut app = app_with(vec![protected("a")]);
         let b = FakeBackend::default();
-        press(&mut app, &b, &[key(KeyCode::Enter), ctrl('u'), ctrl('t')]);
+        press(&mut app, &b, &[key(KeyCode::Enter), ctrl('y'), ctrl('t')]);
         assert_eq!(
             calls(&b),
             [
@@ -1732,6 +1749,152 @@ mod tests {
                 "record_usage a",
             ]
         );
+    }
+
+    fn alt(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::ALT)
+    }
+
+    fn typed(app: &mut App, b: &FakeBackend, s: &str) {
+        for c in s.chars() {
+            press(app, b, &[key(KeyCode::Char(c))]);
+        }
+    }
+
+    fn with_query(q: &str, cur: usize) -> (App, FakeBackend) {
+        let mut app = app_with(vec![
+            login("a", "ab"),
+            login("b", "cd"),
+            login("c", "ab cd"),
+        ]);
+        let b = FakeBackend::default();
+        app.query = Zeroizing::new(q.to_string());
+        app.query_cursor = cur;
+        app.refilter(&b).unwrap();
+        (app, b)
+    }
+
+    #[test]
+    fn query_cursor_edits() {
+        let mut app = app_with(vec![login("a", "gitlab")]);
+        let b = FakeBackend::default();
+        typed(&mut app, &b, "gitlab");
+        press(&mut app, &b, &[key(KeyCode::Left); 3]);
+        typed(&mut app, &b, "X");
+        assert_eq!(app.query.as_str(), "gitXlab");
+        press(&mut app, &b, &[ctrl('a')]);
+        typed(&mut app, &b, "_");
+        assert_eq!(app.query.as_str(), "_gitXlab");
+        press(&mut app, &b, &[ctrl('e'), alt(KeyCode::Backspace)]);
+        assert_eq!(app.query.as_str(), "_");
+
+        let back = [
+            alt(KeyCode::Left),
+            alt(KeyCode::Char('b')),
+            alt(KeyCode::Char('B')),
+            ctrl_key(KeyCode::Left),
+        ];
+        let fwd = [
+            alt(KeyCode::Right),
+            alt(KeyCode::Char('f')),
+            alt(KeyCode::Char('F')),
+            ctrl_key(KeyCode::Right),
+        ];
+        for k in back {
+            let (mut app, b) = with_query("ab cd", 5);
+            press(&mut app, &b, &[k]);
+            typed(&mut app, &b, "|");
+            assert_eq!(app.query.as_str(), "ab |cd", "{k:?}");
+        }
+        for k in fwd {
+            let (mut app, b) = with_query("ab cd", 0);
+            press(&mut app, &b, &[k]);
+            typed(&mut app, &b, "|");
+            assert_eq!(app.query.as_str(), "ab| cd", "{k:?}");
+        }
+    }
+
+    fn ctrl_key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn query_delete_keys() {
+        let cases = [
+            (key(KeyCode::Delete), "ab cd", 2, "abcd"),
+            (ctrl('k'), "ab cd", 2, "ab"),
+            (ctrl('u'), "ab cd", 3, "cd"),
+            (ctrl('w'), "ab cd", 5, "ab "),
+            (ctrl('h'), "ab cd", 5, "ab "),
+            (alt(KeyCode::Char('d')), "ab cd", 0, " cd"),
+            (ctrl_key(KeyCode::Delete), "ab cd", 0, " cd"),
+            (alt(KeyCode::Delete), "ab cd", 0, " cd"),
+            (ctrl_key(KeyCode::Backspace), "ab cd", 5, "ab "),
+        ];
+        for (k, q, cur, want) in cases {
+            let (mut app, b) = with_query(q, cur);
+            press(&mut app, &b, &[k]);
+            assert_eq!(app.query.as_str(), want, "{k:?}");
+            let expect = query::filter(want, &app.entries);
+            assert_eq!(app.visible, expect, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_y_copies_username() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[key(KeyCode::Enter), ctrl('y')]);
+        assert!(calls(&b).iter().any(|c| c == "copy_text a-user"));
+        press(&mut app, &b, &[ctrl('u')]);
+        assert!(calls(&b).iter().all(|c| !c.starts_with("copy")));
+    }
+
+    #[test]
+    fn noop_delete_keeps_selection() {
+        let mut app = app_with(logins(4));
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[key(KeyCode::Down), key(KeyCode::Down)]);
+        press(&mut app, &b, &[ctrl('r')]);
+        let revealed = app.revealed.clone();
+        let details = app.details.len();
+        assert_eq!(app.selected, 2);
+        press(
+            &mut app,
+            &b,
+            &[ctrl('u'), key(KeyCode::Backspace), key(KeyCode::Delete)],
+        );
+        press(&mut app, &b, &[key(KeyCode::Left)]);
+        assert_eq!(app.selected, 2);
+        assert_eq!(app.revealed, revealed);
+        assert!(app.revealed.is_some());
+        assert_eq!(app.details.len(), details);
+    }
+
+    #[test]
+    fn home_end_still_move_list() {
+        let mut app = app_with(vec![
+            login("a", "aa"),
+            login("b", "ab"),
+            login("c", "ac"),
+        ]);
+        let b = FakeBackend::default();
+        typed(&mut app, &b, "a");
+        press(&mut app, &b, &[key(KeyCode::Tab), key(KeyCode::End)]);
+        assert_eq!(app.selected, app.visible.len() - 1);
+        assert_eq!((app.query.as_str(), app.query_cursor), ("a", 1));
+        press(&mut app, &b, &[key(KeyCode::Home)]);
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn query_cursor_clamped_after_external_clear() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        app.query_cursor = 5;
+        app.query = Zeroizing::new("ab".into());
+        press(&mut app, &b, &[key(KeyCode::Left)]);
+        assert!(app.query_cursor <= 2);
     }
 
     #[test]
@@ -2470,7 +2633,7 @@ mod tests {
             after_create: vec![login("new", "acme")],
             ..fake()
         };
-        app.query = "zzz".to_string();
+        app.query = Zeroizing::new("zzz".to_string());
         app.view = View::Favorites;
         app.refilter(&b).unwrap();
         open_form(&mut app, &b, false, "acme");
@@ -2486,7 +2649,7 @@ mod tests {
         assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
         assert!(app.popup.is_none());
         assert_eq!(status(&app), Some((StatusKind::Ok, "created")));
-        assert_eq!(app.query, "");
+        assert_eq!(app.query.as_str(), "");
         assert_eq!(app.view, View::All);
         assert_eq!(app.current().unwrap().id, "new");
     }

@@ -1,4 +1,4 @@
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -18,6 +18,62 @@ pub(super) const MASK: &str = "••••••";
 
 fn unicode_width(s: &str) -> usize {
     Span::raw(s).width()
+}
+
+// measured per char: drawing makes no copy of a revealed secret
+fn char_width(c: char) -> usize {
+    unicode_width(c.encode_utf8(&mut [0u8; 4]))
+}
+
+fn text_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
+}
+
+// `s` without its first chars covering at least `cells` cells, and the
+// cells dropped
+fn skip_cells(s: &str, cells: usize) -> (&str, usize) {
+    let mut dropped = 0;
+    for (i, c) in s.char_indices() {
+        if dropped >= cells {
+            return (&s[i..], dropped);
+        }
+        dropped += char_width(c);
+    }
+    ("", dropped)
+}
+
+// `text` split at '\n' and broken at `width` cells (an empty line still
+// takes one char), and the line and column of char `cursor`, kept on the
+// line's last cell
+fn char_wrap(
+    text: &str,
+    width: usize,
+    cursor: Option<usize>,
+) -> (Vec<&str>, Option<(usize, usize)>) {
+    let width = width.max(1);
+    let (mut lines, mut at, mut n) = (Vec::new(), None, 0);
+    for seg in text.split('\n') {
+        let (mut start, mut used) = (0, 0);
+        for (i, c) in seg.char_indices() {
+            let w = char_width(c);
+            if used + w > width && i > start {
+                lines.push(&seg[start..i]);
+                (start, used) = (i, 0);
+            }
+            if cursor == Some(n) {
+                at = Some((lines.len(), used.min(width - 1)));
+            }
+            used += w;
+            n += 1;
+        }
+        if cursor == Some(n) {
+            at = Some((lines.len(), used.min(width - 1)));
+        }
+        lines.push(&seg[start..]);
+        // the '\n'
+        n += 1;
+    }
+    (lines, at)
 }
 
 fn truncate(s: &str, width: usize) -> String {
@@ -116,14 +172,33 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         "" => "> ",
         icon => icon,
     };
+    let block = pane(app.focus == Focus::Search, "rbw");
+    let inner = block.inner(top);
+    let mut cur = app.query_cursor;
+    super::edit::clamp(&app.query, &mut cur);
+    let (mut prompt, mut query) = (prompt, app.query.as_str());
+    let width = usize::from(inner.width);
+    let col = unicode_width(prompt) + text_width(&query[..cur]);
+    if width > 0 && col >= width {
+        // scroll left until the cursor cell fits
+        let (p, dropped) = skip_cells(prompt, col + 1 - width);
+        let (q, _) =
+            skip_cells(query, (col + 1 - width).saturating_sub(dropped));
+        cur -= query.len() - q.len();
+        (prompt, query) = (p, q);
+    }
+    let col = unicode_width(prompt) + text_width(&query[..cur]);
+    let search_cursor = (col < width && inner.height > 0).then(|| Position {
+        x: inner.x + u16::try_from(col).unwrap_or(u16::MAX),
+        y: inner.y,
+    });
     let search = Line::from(vec![
         Span::styled(prompt, Style::new().fg(ACCENT).bold()),
-        Span::raw(app.query.as_str()),
+        Span::raw(query),
     ]);
-    let block = pane(app.focus == Focus::Search, "rbw");
     {
         let mut h = app.hits.borrow_mut();
-        h.search = block.inner(top);
+        h.search = inner;
         h.search_area = top;
     }
     f.render_widget(Paragraph::new(search).block(block), top);
@@ -146,20 +221,27 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         let style = color.map_or_else(Style::new, |c| Style::new().fg(c));
         f.render_widget(Paragraph::new(line).style(style), status);
     }
-    // the topmost popup's rows take the clicks
-    let rows =
-        match &app.popup {
-            Some(Popup::Chooser { selected, .. }) => {
-                Some(draw_chooser(f, f.area(), *selected, app.icons))
-            }
-            Some(Popup::Form { form, generator }) => {
-                let rows = draw_form(f, f.area(), form, app.icons);
-                Some(generator.as_ref().map_or(rows, |g| {
-                    draw_generator(f, f.area(), g, app.icons)
-                }))
-            }
-            None => None,
-        };
+    // the topmost popup's rows take the clicks, and it alone shows a cursor
+    let mut cursor = None;
+    let rows = match &app.popup {
+        Some(Popup::Chooser { selected, .. }) => {
+            Some(draw_chooser(f, f.area(), *selected, app.icons))
+        }
+        Some(Popup::Form { form, generator }) => {
+            let (rows, at) = draw_form(f, f.area(), form, app.icons);
+            Some(generator.as_ref().map_or_else(
+                || {
+                    cursor = at;
+                    rows
+                },
+                |g| draw_generator(f, f.area(), g, app.icons),
+            ))
+        }
+        None => {
+            cursor = search_cursor;
+            None
+        }
+    };
     if let Some((area, rows)) = rows {
         let mut h = app.hits.borrow_mut();
         h.popup_area = area;
@@ -167,6 +249,8 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     }
     if app.help {
         draw_help(f, f.area(), app.clipboard);
+    } else if let Some(at) = cursor {
+        f.set_cursor_position(at);
     }
 }
 
@@ -415,7 +499,7 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
         ]));
     }
     let top = details_top(app, &lines, cursor, area);
-    app.hits.borrow_mut().fields = row_hits(&lines, &spans, top, inner);
+    app.hits.borrow_mut().fields = row_hits(&lines, &spans, top, inner, true);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -426,18 +510,27 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
 }
 
 // (first screen row, rows on screen, index into `spans`) of each span of
-// `lines` (first line, past-the-end line) shown in `inner` scrolled by `top`
+// `lines` (first line, past-the-end line) shown in `inner` scrolled by `top`;
+// unless `wrap`, each line is one row
 fn row_hits(
     lines: &[Line],
     spans: &[(usize, usize)],
     top: u16,
     inner: Rect,
+    wrap: bool,
 ) -> Vec<(u16, u16, usize)> {
     let (top, height) = (usize::from(top), usize::from(inner.height));
+    let rows = |l: &[Line]| {
+        if wrap {
+            line_rows(l, inner.width)
+        } else {
+            l.len()
+        }
+    };
     let mut hits = Vec::new();
     for (i, &(first, last)) in spans.iter().enumerate() {
-        let start = line_rows(&lines[..first], inner.width).max(top);
-        let end = line_rows(&lines[..last], inner.width).min(top + height);
+        let start = rows(&lines[..first]).max(top);
+        let end = rows(&lines[..last]).min(top + height);
         if end > start {
             // both are within `inner.height` of `top`, so fit a u16
             let at = u16::try_from(start - top).unwrap_or(u16::MAX);
@@ -482,7 +575,7 @@ fn details_top(
 fn key_bar(clipboard: bool) -> Line<'static> {
     let mut keys = vec!["Tab focus", "↑↓ move"];
     if clipboard {
-        keys.extend(["Enter copy", "^P pass", "^U user", "^T totp"]);
+        keys.extend(["Enter copy", "^P pass", "^Y user", "^T totp"]);
     }
     keys.extend([
         "^R reveal",
@@ -582,7 +675,7 @@ fn draw_form(
     area: Rect,
     form: &super::form::Form,
     mode: TuiIcons,
-) -> PopupRows {
+) -> (PopupRows, Option<Position>) {
     let title = match form.kind() {
         crate::draft::DraftKind::Login => "New login",
         crate::draft::DraftKind::SecureNote => "New secure note",
@@ -591,7 +684,10 @@ fn draw_form(
     let form_lines = form.lines();
     let mut lines = Vec::new();
     let mut focus = 0;
+    // the cursor's line and column
+    let mut cursor = None;
     let mut spans = Vec::new();
+    let width = usize::from(body.width);
     let rule = Line::styled(
         "─".repeat(usize::from(body.width)),
         Style::new().fg(DIM),
@@ -608,45 +704,60 @@ fn draw_form(
             }
         }
         let style = focus_style(line.focused);
-        let mut value = line.value.split('\n');
+        let lead = marker(line.focused);
+        let label = Span::styled(
+            format!("{}{label}: ", icons::icon(label, mode)),
+            Style::new().fg(ACCENT),
+        );
+        let prefix = lead.width() + label.width();
         // borrowed: drawing makes no copy of a revealed secret
-        let head = Line::from(vec![
-            marker(line.focused),
-            Span::styled(
-                format!("{}{label}: ", icons::icon(label, mode)),
-                Style::new().fg(ACCENT),
-            ),
-            Span::styled(value.next().unwrap_or(""), style),
-        ]);
-        // a note's further lines start under its first
-        let indent = " ".repeat(head.width() - head.spans[2].width());
+        let (value, at) =
+            char_wrap(&line.value, width.saturating_sub(prefix), line.cursor);
+        let mut value = value.into_iter();
+        // further lines start under the first, and always fit the body
+        let indent = prefix.min(width.saturating_sub(1));
         let first = lines.len();
-        lines.push(head);
+        lines.push(Line::from(vec![
+            lead,
+            label,
+            Span::styled(value.next().unwrap_or(""), style),
+        ]));
         for rest in value {
             lines.push(Line::from(vec![
-                Span::raw(indent.clone()),
+                Span::raw(" ".repeat(indent)),
                 Span::styled(rest, style),
             ]));
         }
         spans.push((first, lines.len()));
+        if let Some((l, c)) = at {
+            cursor =
+                Some((first + l, c + if l == 0 { prefix } else { indent }));
+        }
         if line.focused {
             focus = lines.len() - 1;
         }
     }
-    let top = scroll_to(&lines, focus, body);
-    let rows = row_hits(&lines, &spans, top, body);
-    f.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((top, 0)),
-        body,
+    // pre-broken: one line a row; show the focused row's end, or its
+    // cursor line
+    let height = usize::from(body.height);
+    let top = (focus + 1).saturating_sub(height);
+    let top = cursor.map_or(top, |(l, _)| top.min(l));
+    let at = cursor.filter(|&(l, c)| l - top < height && c < width).map(
+        |(l, c)| Position {
+            // both fit the body, so a u16
+            x: body.x + u16::try_from(c).unwrap_or(u16::MAX),
+            y: body.y + u16::try_from(l - top).unwrap_or(u16::MAX),
+        },
     );
+    let top = u16::try_from(top).unwrap_or(u16::MAX);
+    let rows = row_hits(&lines, &spans, top, body, false);
+    f.render_widget(Paragraph::new(lines).scroll((top, 0)), body);
     footer(
         f,
         keys,
         "Tab ↑↓ move  ←→ change  ⏎ add/newline  Spc toggle\n^D del  ^G gen  ^R reveal  ^S save  Esc close",
     );
-    (body, rows)
+    ((body, rows), at)
 }
 
 fn draw_generator(
@@ -688,7 +799,7 @@ fn draw_generator(
     ]));
     let top = scroll_to(&lines, focus, body);
     let spans: Vec<_> = (0..rows.len()).map(|i| (i, i + 1)).collect();
-    let hits = row_hits(&lines, &spans, top, body);
+    let hits = row_hits(&lines, &spans, top, body, true);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -706,6 +817,9 @@ fn draw_generator(
 fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
     let mut rows = vec![
         ("type", "filter the list"),
+        ("←→ M-←→ ^A ^E", "move: char, word, line (M = Alt or Ctrl)"),
+        ("⌫ M-⌫ ^W ^U", "delete back: char, word, line"),
+        ("Del M-Del ^K", "delete forward: char, word, line"),
         ("↑ ↓ Home End", "move"),
         ("PgUp PgDn", "move a page; scroll the details"),
         ("Tab  ⇧Tab", "next, previous pane"),
@@ -713,7 +827,7 @@ fn draw_help(f: &mut ratatui::Frame, area: Rect, clipboard: bool) {
     if clipboard {
         rows.extend([
             ("Enter", "copy the field (the password in the list)"),
-            ("^P  ^U  ^T", "copy password, username, totp code"),
+            ("^P  ^Y  ^T", "copy password, username, totp code"),
         ]);
     }
     rows.push((
@@ -979,7 +1093,7 @@ mod tests {
         let app = app_with(vec![]);
         assert!(render(&app, 30, 8).contains("No items"));
         let mut app = app_with(vec![login("a", "github")]);
-        app.query = "zzz".into();
+        app.query = zeroize::Zeroizing::new("zzz".into());
         app.visible.clear();
         assert!(render(&app, 30, 8).contains("No matches"));
         app.help = true;
@@ -1495,5 +1609,314 @@ mod tests {
         // the taller help covers the key bar
         app.help = false;
         assert!(render(&app, 160, 20).contains("^N new"));
+    }
+
+    #[test]
+    fn test_key_bar_and_help_editing_text() {
+        let mut app = app_with(vec![]);
+        assert!(render(&app, 160, 20).contains("^Y user"));
+        app.help = true;
+        let shown = render(&app, 80, 24);
+        for r in [
+            "move: char, word, line",
+            "delete back: char, word, line",
+            "delete forward: char, word, line",
+        ] {
+            assert_eq!(shown.matches(r).count(), 1, "{r}");
+        }
+        assert!(
+            shown.contains("quit; asks first only for an unsaved new item")
+        );
+    }
+
+    fn term(app: &App, w: u16, h: u16) -> Terminal<TestBackend> {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        t
+    }
+
+    fn cursor(t: &mut Terminal<TestBackend>) -> Option<(u16, u16)> {
+        t.backend().cursor_visible().then(|| {
+            let p = t.get_cursor_position().unwrap();
+            (p.x, p.y)
+        })
+    }
+
+    fn key_event(app: &mut App, k: KeyEvent) {
+        let Some(Popup::Form { form, .. }) = &mut app.popup else {
+            panic!("no form");
+        };
+        form.handle_key(k);
+    }
+
+    fn focus_label(app: &mut App, label: &str) {
+        for _ in 0..100 {
+            let Some(Popup::Form { form, .. }) = &app.popup else {
+                panic!()
+            };
+            if form.lines()[form.focused_line()].label == label {
+                return;
+            }
+            key(app, KeyCode::Tab);
+        }
+        panic!("{label}");
+    }
+
+    fn focused(app: &App) -> super::super::form::FormLine {
+        let Some(Popup::Form { form, .. }) = &app.popup else {
+            panic!()
+        };
+        form.lines().swap_remove(form.focused_line())
+    }
+
+    // the first screen row of the focused form row, and its row count
+    fn focused_rows(app: &App) -> (u16, u16) {
+        let Some(Popup::Form { form, .. }) = &app.popup else {
+            panic!()
+        };
+        let i = form.focused_line();
+        let h = app.hits.borrow();
+        let r = h.popup.iter().find(|r| r.2 == i).unwrap();
+        (r.0, r.1)
+    }
+
+    fn search_query(app: &mut App, q: &str, cur: usize) {
+        app.query = Zeroizing::new(q.to_string());
+        app.query_cursor = cur;
+    }
+
+    fn prompt_width(app: &App) -> u16 {
+        let p = match icons::icon("search", app.icons) {
+            "" => "> ",
+            icon => icon,
+        };
+        u16::try_from(unicode_width(p)).unwrap()
+    }
+
+    #[test]
+    fn search_cursor_position() {
+        let mut app = app_with(vec![]);
+        search_query(&mut app, "abc", 1);
+        let mut t = term(&app, 80, 20);
+        let s = app.hits.borrow().search;
+        assert_eq!(cursor(&mut t), Some((s.x + prompt_width(&app) + 1, s.y)));
+    }
+
+    #[test]
+    fn search_cursor_after_wide_chars() {
+        let mut app = app_with(vec![]);
+        search_query(&mut app, "日本", "日本".len());
+        let mut t = term(&app, 80, 20);
+        let s = app.hits.borrow().search;
+        assert_eq!(cursor(&mut t), Some((s.x + prompt_width(&app) + 4, s.y)));
+    }
+
+    #[test]
+    fn search_cursor_scrolls_long_query() {
+        let mut app = app_with(vec![]);
+        let query = format!("{}Z", "x".repeat(99));
+        search_query(&mut app, &query, query.len());
+        let mut t = term(&app, 40, 20);
+        let s = app.hits.borrow().search;
+        let (x, y) = cursor(&mut t).unwrap();
+        assert!(x < s.x + s.width && x >= s.x && y == s.y);
+        assert_eq!(t.backend().buffer()[(x - 1, y)].symbol(), "Z");
+
+        let query = "日".repeat(40);
+        search_query(&mut app, &query, query.len());
+        let mut t = term(&app, 40, 20);
+        let (x, y) = cursor(&mut t).unwrap();
+        assert!(x < s.x + s.width && x >= s.x && y == s.y);
+        assert_eq!(t.backend().buffer()[(x - 2, y)].symbol(), "日");
+        assert!(row_text(t.backend().buffer(), y).contains(&"日".repeat(5)));
+
+        let backend = super::super::app::test_support::FakeBackend::default();
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            &backend,
+        )
+        .unwrap();
+        assert_eq!(app.query_cursor, 0);
+        let mut t = term(&app, 40, 20);
+        let pw = prompt_width(&app);
+        assert_eq!(cursor(&mut t), Some((s.x + pw, s.y)));
+        let row = row_text(t.backend().buffer(), s.y);
+        let prompt = match icons::icon("search", app.icons) {
+            "" => "> ",
+            icon => icon,
+        };
+        assert!(row.contains(prompt.trim_end()), "{row}");
+    }
+
+    #[test]
+    fn search_tiny_no_cursor() {
+        let mut app = app_with(vec![]);
+        search_query(&mut app, "abc", 3);
+        let t = term(&app, 1, 1);
+        assert!(!t.backend().cursor_visible());
+    }
+
+    #[test]
+    fn no_cursor_with_help_or_popup() {
+        let mut app = app_with(vec![]);
+        search_query(&mut app, "abc", 3);
+        assert!(term(&app, 80, 24).backend().cursor_visible());
+        app.help = true;
+        assert!(!term(&app, 80, 24).backend().cursor_visible());
+        app.help = false;
+        app.popup = Some(Popup::Chooser {
+            selected: 0,
+            folders: vec![],
+        });
+        assert!(!term(&app, 80, 24).backend().cursor_visible());
+        open_form(&mut app);
+        type_str(&mut app, "abc");
+        assert!(term(&app, 80, 24).backend().cursor_visible());
+        app.help = true;
+        assert!(!term(&app, 80, 24).backend().cursor_visible());
+        app.help = false;
+        let Some(Popup::Form { generator, .. }) = &mut app.popup else {
+            panic!()
+        };
+        *generator = Some(Generator::new(rbw::pwgen::Options::default()));
+        assert!(!term(&app, 80, 24).backend().cursor_visible());
+    }
+
+    #[test]
+    fn form_cursor_on_row() {
+        let mut app = app_with(vec![]);
+        app.icons = TuiIcons::None;
+        open_form(&mut app);
+        type_str(&mut app, "abc");
+        key(&mut app, KeyCode::Left);
+        key(&mut app, KeyCode::Left);
+        let mut t = term(&app, 100, 30);
+        let body = app.hits.borrow().popup_area;
+        let (y, _) = focused_rows(&app);
+        assert_eq!(cursor(&mut t), Some((body.x + 2 + 6 + 1, y)));
+    }
+
+    #[test]
+    fn form_cursor_masked_row() {
+        let mut app = app_with(vec![]);
+        app.icons = TuiIcons::None;
+        open_form(&mut app);
+        focus_label(&mut app, "Password");
+        type_str(&mut app, "secret");
+        for _ in 0..3 {
+            key(&mut app, KeyCode::Left);
+        }
+        let mut t = term(&app, 100, 30);
+        let body = app.hits.borrow().popup_area;
+        let (y, _) = focused_rows(&app);
+        let (x, cy) = cursor(&mut t).unwrap();
+        assert_eq!(cy, y);
+        let buf = t.backend().buffer();
+        let star = (body.x..body.x + body.width)
+            .find(|&c| buf[(c, y)].symbol() == "*")
+            .unwrap();
+        // the 4th star
+        assert_eq!(x, star + 3);
+        assert_eq!(buf[(x, y)].symbol(), "*");
+        assert_eq!(x, body.x + 2 + 10 + 3);
+    }
+
+    #[test]
+    fn form_cursor_after_unprintable() {
+        let mut app = app_with(vec![]);
+        app.icons = TuiIcons::None;
+        open_form(&mut app);
+        type_str(&mut app, "a\u{1b}b");
+        let mut t = term(&app, 100, 30);
+        let body = app.hits.borrow().popup_area;
+        let (y, _) = focused_rows(&app);
+        assert_eq!(cursor(&mut t), Some((body.x + 2 + 6 + 3, y)));
+    }
+
+    #[test]
+    fn form_wrapped_uri_cursor() {
+        let mut app = app_with(vec![]);
+        app.icons = TuiIcons::None;
+        open_form(&mut app);
+        focus_label(&mut app, "add URI");
+        key(&mut app, KeyCode::Enter);
+        focus_label(&mut app, "URI");
+        type_str(&mut app, &"u".repeat(100));
+        for _ in 0..30 {
+            key(&mut app, KeyCode::Left);
+        }
+        assert_eq!(focused(&app).cursor, Some(70));
+        let mut t = term(&app, 100, 30);
+        let body = app.hits.borrow().popup_area;
+        // marker and "URI: "
+        let indent = 2 + 5;
+        let wrap = body.width - indent;
+        let (y, n) = focused_rows(&app);
+        assert_eq!(n, 2);
+        assert_eq!(
+            cursor(&mut t),
+            Some((body.x + indent + 70 - wrap, y + 1))
+        );
+        // a value that exactly fills two lines: the end clamps to the last
+        // cell
+        let mut t = term(&app, 100, 30);
+        for _ in 0..30 {
+            key(&mut app, KeyCode::Right);
+        }
+        type_str(&mut app, &"u".repeat(usize::from(2 * wrap) - 100));
+        t.draw(|f| draw(f, &app)).unwrap();
+        let (y, n) = focused_rows(&app);
+        assert_eq!(n, 2);
+        assert_eq!(cursor(&mut t), Some((body.x + body.width - 1, y + 1)));
+    }
+
+    #[test]
+    fn form_note_cursor_scrolls() {
+        let mut app = app_with(vec![]);
+        app.icons = TuiIcons::None;
+        open_form(&mut app);
+        focus_label(&mut app, "Note");
+        for i in 0..30 {
+            if i > 0 {
+                key(&mut app, KeyCode::Enter);
+            }
+            type_str(&mut app, &format!("line{i}"));
+        }
+        let mut t = term(&app, 100, 30);
+        let body = app.hits.borrow().popup_area;
+        assert_eq!(
+            cursor(&mut t),
+            Some((body.x + 2 + 6 + 6, body.y + body.height - 1))
+        );
+        for _ in 0..200 {
+            if focused(&app).cursor == Some(0) {
+                break;
+            }
+            key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Left, KeyModifiers::ALT),
+            );
+        }
+        assert_eq!(focused(&app).cursor, Some(0));
+        t.draw(|f| draw(f, &app)).unwrap();
+        assert_eq!(cursor(&mut t), Some((body.x + 2 + 6, body.y)));
+    }
+
+    #[test]
+    fn tiny_form_no_panic_no_cursor() {
+        let mut app = app_with(vec![]);
+        open_form(&mut app);
+        type_str(&mut app, "日本abc");
+        let mut t = term(&app, 10, 8);
+        let body = app.hits.borrow().popup_area;
+        if let Some((x, y)) = cursor(&mut t) {
+            assert!(body.contains(ratatui::layout::Position { x, y }));
+        }
+        for _ in 0..5 {
+            key(&mut app, KeyCode::Backspace);
+        }
+        assert_eq!(*focused(&app).value, "");
+        let t = term(&app, 10, 8);
+        assert!(!t.backend().cursor_visible());
     }
 }

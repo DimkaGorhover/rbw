@@ -132,12 +132,12 @@ favorites, types and folders. Archived items are hidden. Icons follow
 
 | Key | Action |
 | -- | -- |
-| type, Backspace | filter the list |
+| type | filter the list (editing keys below) |
 | Up, Down, Home, End | move |
 | PgUp, PgDn | move a page; in the details, scroll a long field |
 | Tab, Shift+Tab | next, previous pane (search, list, details, sidebar) |
 | Enter | copy the field (the password in the list) |
-| Ctrl+P, Ctrl+U, Ctrl+T | copy password, username, TOTP code |
+| Ctrl+P, Ctrl+Y, Ctrl+T | copy password, username, TOTP code |
 | Ctrl+R | show or hide secrets |
 | Ctrl+O | open the entry's web address |
 | Ctrl+N | new item: pick Login or Secure note, then fill the form |
@@ -148,8 +148,8 @@ favorites, types and folders. Archived items are hidden. Icons follow
 | Ctrl+C | quit (asks first only for an unsaved new item) |
 
 In the new item form, Tab and Shift+Tab move between rows, Ctrl+S saves and
-Esc closes (it asks first when something was typed). Text rows have no
-cursor: typing adds at the end and Backspace removes the last character. Enter
+Esc closes (it asks first when something was typed). Text rows have a
+cursor and the editing keys below; Home and End also work there. Enter
 adds a line in the note, or a row on "add URI" and "add field" (a new field
 starts on its name). Left and Right change the folder, a URI's match type and
 a field's type; on a Boolean field, Left, Right or Space toggles it. Ctrl+D
@@ -158,6 +158,35 @@ unlocked and asks for the master password if it is not. Ctrl+L, the agent
 locking (auto-lock), a cancelled unlock and an unreachable agent (a failed
 lock poll counts as locked) discard an unsaved form without asking; Ctrl+C
 asks first.
+
+### Editing keys
+
+These work in the search box and in the text rows of the new item form.
+
+| Keys | Action |
+| -- | -- |
+| Left, Right | one character left, right |
+| Alt+Left, Alt+Right, Alt+B, Alt+F, Ctrl+Left, Ctrl+Right | one word left, right |
+| Ctrl+A, Ctrl+E | start, end of the line (Cmd+Left, Cmd+Right on macOS) |
+| Home, End | start, end of the line (form only; in the list they move) |
+| Backspace | delete the character before the cursor |
+| Delete | delete the character after the cursor |
+| Alt+Backspace, Ctrl+Backspace, Ctrl+H, Ctrl+W | delete the word before the cursor |
+| Alt+D, Ctrl+Delete, Alt+Delete | delete the word after the cursor |
+| Ctrl+U | delete to the start of the line (Cmd+Backspace on macOS) |
+| Ctrl+K | delete to the end of the line |
+
+Ctrl+U used to copy the username; that is Ctrl+Y now. A masked row (a
+password, say) counts as one word. Long form rows wrap at the edge of the
+box, by character.
+
+Terminal setup. Terminal.app needs "Use Option as Meta key" for the Alt keys.
+In iTerm2, pick the "Natural Text Editing" key preset for the Cmd keys. In
+kitty, add `map cmd+left send_text all \x01`, `map cmd+right send_text all
+\x05` and `map cmd+backspace send_text all \x15`. Ghostty sends them by
+default. Ctrl+Backspace works where the terminal reports it or sends Ctrl+H;
+otherwise use Ctrl+W. If your terminal's plain Backspace sends Ctrl+H, it
+deletes a word; set it to send DEL (0x7f).
 
 Ctrl+G on the password row opens a password generator. Up and Down pick an
 option, Left and Right change it (Space toggles), PgUp and PgDn change the
