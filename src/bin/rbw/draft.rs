@@ -465,6 +465,10 @@ pub fn check_open(
     if !cipher.is_object() {
         return Err(anyhow::anyhow!("unexpected response from the server"));
     }
+    // first: a blob item has no structured `login` to check
+    if blob_encrypted(cipher) {
+        return Err(anyhow::anyhow!(BLOB_REFUSAL));
+    }
     let ty = cipher["type"]
         .as_u64()
         .filter(|t| (1..=5).contains(t))
@@ -499,6 +503,18 @@ pub fn check_open(
         }
     }
     Ok(())
+}
+
+pub const BLOB_REFUSAL: &str =
+    "this item uses a newer format: edit it in the web vault";
+
+// the server's Cipher.IsDataBlobEncrypted: all content sits in `data`, which
+// a structured update (see prepare_cipher_update) would wipe
+pub fn blob_encrypted(cipher: &serde_json::Value) -> bool {
+    cipher["data"]
+        .as_str()
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+        .is_some_and(|d| d.get("format_version").is_some())
 }
 
 // the only place the item's own key and organization are read
@@ -1499,6 +1515,21 @@ mod tests {
     }
 
     #[test]
+    fn test_blob_encrypted() {
+        let data = |d: serde_json::Value| serde_json::json!({ "data": d });
+        assert!(blob_encrypted(&data(r#"{"format_version":2}"#.into())));
+        assert!(!blob_encrypted(&data(r#"{"name":"2.a|b|c"}"#.into())));
+        assert!(!blob_encrypted(&data(
+            r#"{"x":{"format_version":2}}"#.into()
+        )));
+        assert!(!blob_encrypted(&data("not json".into())));
+        assert!(!blob_encrypted(&data(
+            serde_json::json!({"format_version": 2})
+        )));
+        assert!(!blob_encrypted(&serde_json::json!({})));
+    }
+
+    #[test]
     fn test_check_open_refusals() {
         let refusals = [
             (3, "editing cards is not supported: use the web vault"),
@@ -1523,6 +1554,19 @@ mod tests {
             open_err(&serde_json::json!({"type": 2, "viewPassword": false})),
             "hidden password: you cannot edit this item"
         );
+        assert_eq!(
+            open_err(&serde_json::json!({
+                "type": 1,
+                "data": r#"{"format_version":2,"blob":"2.x|y|z"}"#
+            })),
+            BLOB_REFUSAL
+        );
+        // legacy field-level data is editable
+        assert!(check_open(
+            &serde_json::json!({"type": 2, "data": r#"{"name":"2.a|b|c"}"#}),
+            None
+        )
+        .is_ok());
         assert!(check_open(&serde_json::json!({"type": 2}), None).is_ok());
         assert!(check_open(
             &serde_json::json!({"type": 2, "edit": true, "viewPassword": true}),

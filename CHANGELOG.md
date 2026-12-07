@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## 🐛 Fixed
+
+* ✏️ Edits from `rbw edit` and the `rbw tui` F2 form are saved again on
+  bitwarden.com. Since August 2026 the server builds an updated item from
+  the stored copy of its contents when the request carries one, and rbw sent
+  that copy back unchanged: the save reported success and moved the item's
+  revision date, but the name, notes, login and fields stayed as they were
+  ([ADR 0003](docs/adr/0003-raw-cipher-edit.md)).
+* ✏️ `rbw edit` and the F2 form refuse items stored in Bitwarden's newer
+  encrypted-blob format, which rbw cannot read, instead of risking their
+  content.
+
 ## [1.25.0] - 2026-12-07
 
 ## ✨ Added

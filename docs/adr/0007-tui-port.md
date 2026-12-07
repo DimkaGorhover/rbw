@@ -209,7 +209,8 @@ and a stale save is rejected through `lastKnownRevisionDate` (see
   masked until Ctrl+R (the create form masks only password, TOTP and Hidden),
   since the form now holds secrets the user did not just type.
 - Refused with a status: cards, identities, SSH keys; read-only items (`edit`
-  false); items whose password is hidden (`viewPassword` false); a protected
+  false); items whose password is hidden (`viewPassword` false); items in
+  Bitwarden's newer blob format ([ADR 0003](0003-raw-cipher-edit.md)); a protected
   item changed or protected elsewhere since the last sync ("item changed on
   the server: Ctrl+S to sync, then F2").
 - A save rejected as stale says to press Esc twice, then F2. Other errors keep

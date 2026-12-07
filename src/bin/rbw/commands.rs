@@ -1788,6 +1788,9 @@ pub fn edit(
     if !cipher.is_object() {
         return Err(anyhow::anyhow!("unexpected response from the server"));
     }
+    if crate::draft::blob_encrypted(&cipher) {
+        return Err(anyhow::anyhow!(crate::draft::BLOB_REFUSAL));
+    }
 
     let entry_key = cipher["key"].as_str().map(str::to_string);
     let org_id = cipher["organizationId"].as_str().map(str::to_string);
@@ -2092,9 +2095,12 @@ fn prepare_cipher_update(cipher: &mut serde_json::Value) {
         cipher["lastKnownRevisionDate"] = revision_date;
     }
     // attachments are returned as a list, but updates take a map from id to
-    // file name, and don't need it to keep the attachments
+    // file name, and don't need it to keep the attachments.
+    // `data` is the stored copy of name, notes, login and fields: the server
+    // takes it over those when sent, so echoing it back drops every edit
     if let Some(cipher) = cipher.as_object_mut() {
         cipher.remove("attachments");
+        cipher.remove("data");
     }
 }
 
@@ -3248,9 +3254,13 @@ mod test {
             "archivedDate": "2026-11-01T00:00:00Z",
             "favorite": true,
             "revisionDate": "2026-11-02T00:00:00Z",
-            "attachments": [{"id": "a"}]
+            "attachments": [{"id": "a"}],
+            "data": r#"{"name":"2.old|x|y"}"#,
+            "name": "2.new|x|y"
         });
         prepare_cipher_update(&mut c);
+        assert!(c.get("data").is_none());
+        assert_eq!(c["name"], "2.new|x|y");
         assert_eq!(c["archivedDate"], "2026-11-01T00:00:00Z");
         assert_eq!(c["favorite"], true);
         assert_eq!(c["lastKnownRevisionDate"], "2026-11-02T00:00:00Z");

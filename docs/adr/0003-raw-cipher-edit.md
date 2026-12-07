@@ -14,7 +14,8 @@ dropped on save, and items with a per-item key could not be edited
 Port neumannt 99dc658 as our 6604982: `edit` fetches `GET /ciphers/{id}`,
 changes only the password, notes, password history and `passwordRevisionDate`
 in that JSON, sets `lastKnownRevisionDate` so the server rejects a stale overwrite, removes
-`attachments` (the update API takes a different shape), and PUTs the result
+`attachments` (the update API takes a different shape) and `data` (see
+Consequences), and PUTs the result
 back. Values are encrypted with the item key when the item has one.
 
 Port changes: removed neumannt's `decrypt_many`/`DecryptMany`, used
@@ -28,5 +29,12 @@ own UUID code.
   [ADR 0002](0002-archived-items.md) relies on this and tests it.
 - Edit costs one extra request.
 - `rbw tui` edits through the same path (F2, [ADR 0007](0007-tui-port.md)).
-- Tested against Vaultwarden 1.37.4; needs a manual check against
-  bitwarden.com.
+- Tested against Vaultwarden 1.37.4.
+- bitwarden.com (as of server PR #8252, Aug 2026) builds the updated item from the
+  request's `data` (the stored JSON copy of name, notes, login and fields)
+  whenever it is sent, ignoring the structured fields. Echoing the GET
+  response back silently dropped every edit, so `data` is removed before the
+  PUT too. Items in the newer blob format (`data` JSON with a top-level
+  `format_version`) keep all content in `data`; rbw cannot read them, and
+  both `rbw edit` and F2 refuse them ("this item uses a newer format: edit it
+  in the web vault").
