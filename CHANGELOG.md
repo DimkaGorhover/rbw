@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.25.1] - 2026-12-07
+
 ## 🐛 Fixed
 
 * ✏️ Edits from `rbw edit` and the `rbw tui` F2 form are saved again on

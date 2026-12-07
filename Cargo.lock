@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "rbw"
-version = "1.25.0"
+version = "1.25.1"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
