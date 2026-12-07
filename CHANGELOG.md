@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-07
+
 ## ✨ Added
 
 * ✏️ `rbw tui` edits logins and secure notes: F2 on the selected item fetches
