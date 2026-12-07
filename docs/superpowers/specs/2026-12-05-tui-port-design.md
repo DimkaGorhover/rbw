@@ -241,6 +241,8 @@ section, ADR/ledger rows updated, merge to `main`, version bump, tag.
    the running agent.
    Click, double/right click and wheel shipped early (see the
    [mouse design](2026-12-06-tui-mouse-design.md)); drag-to-copy remains.
+   Text editing keys shipped early (see
+   `2026-12-07-tui-text-editing-design.md`).
 
 ## Bookkeeping
 
