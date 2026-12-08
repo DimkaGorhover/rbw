@@ -1,6 +1,7 @@
 #:schema https://mise.en.dev/schema/mise.json
 [settings]
 minimum_release_age = "7d"
+lockfile_platforms = ["macos-arm64", "linux-arm64", "linux-x64"]
 
 [tools]
 # the only exact pin: clippy runs with -Dwarnings, so a new rust release can
