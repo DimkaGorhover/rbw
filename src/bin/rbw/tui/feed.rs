@@ -370,9 +370,18 @@ pub fn reveal(
         .into_iter()
         .map(|res| res.map(Zeroizing::new))
         .collect();
+    if !raw.is_empty() && raw.iter().all(Result::is_err) {
+        let first = raw.into_iter().next().and_then(Result::err);
+        return Err(crate::actions::DecryptRejected(
+            first.unwrap_or_default(),
+        )
+        .into());
+    }
     raw.into_iter()
         .map(|res| {
-            let raw = res.map_err(crate::actions::DecryptRejected)?;
+            let Ok(raw) = res else {
+                return Ok(Zeroizing::new(UNDECRYPTABLE.to_string()));
+            };
             let mut out = Zeroizing::new(String::new());
             crate::commands::strip_unprintable_into(&raw, &mut out);
             Ok(out)
@@ -716,6 +725,36 @@ mod test {
         assert_eq!(out[0].as_str(), "x\u{fffd}y");
         let fail = |_: Vec<DecryptItem>| Ok(vec![Err("nope".to_string())]);
         assert!(reveal(&items, &fail).is_err());
+    }
+
+    #[test]
+    fn test_reveal_partial() {
+        let item = |s: &str| DecryptItem {
+            cipherstring: s.to_string(),
+            entry_key: None,
+            org_id: None,
+        };
+        let items = vec![item("a"), item("b"), item("c")];
+        let some = |items: Vec<DecryptItem>| {
+            Ok(items
+                .into_iter()
+                .map(|i| {
+                    if i.cipherstring == "b" {
+                        Err("nope".to_string())
+                    } else {
+                        Ok(i.cipherstring)
+                    }
+                })
+                .collect())
+        };
+        let out = reveal(&items, &some).unwrap();
+        let out: Vec<_> = out.iter().map(|s| s.as_str()).collect();
+        assert_eq!(out, ["a", UNDECRYPTABLE, "c"]);
+        let all = |items: Vec<DecryptItem>| {
+            Ok(items.iter().map(|_| Err("nope".to_string())).collect())
+        };
+        assert!(reveal(&items, &all).is_err());
+        assert_eq!(reveal(&[], &all).unwrap().len(), 0);
     }
 
     #[test]

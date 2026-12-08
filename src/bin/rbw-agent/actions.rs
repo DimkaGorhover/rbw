@@ -1177,6 +1177,10 @@ pub async fn sync(
     sock: Option<&mut crate::sock::Sock>,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
+    // one sync at a time, so an older server reply can't overwrite a newer one
+    static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let guard = SYNC.lock().await;
+
     let db = load_db()?;
 
     let access_token = if let Some(access_token) = &db.access_token {
@@ -1239,6 +1243,7 @@ pub async fn sync(
     }
     apply_sync(&mut db, data);
     save_db(&db).await?;
+    drop(guard);
 
     if let Err(e) = subscribe_to_notifications(state.clone()).await {
         eprintln!("failed to subscribe to notifications: {e}");
@@ -1909,17 +1914,34 @@ fn ssh_key_entries(
     })
 }
 
-pub async fn get_ssh_public_keys(
+// Listing must not keep an already-unlocked vault alive; signing does.
+fn resets_timer(signing: bool, was_locked: bool) -> bool {
+    signing || was_locked
+}
+
+async fn ssh_prologue(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
-) -> anyhow::Result<Vec<String>> {
-    let environment = {
+    signing: bool,
+) -> anyhow::Result<rbw::protocol::Environment> {
+    let (environment, was_locked) = {
         let state = state.lock().await;
-        state.set_timeout();
-        state.last_environment().clone()
+        if signing {
+            state.set_timeout();
+        }
+        (state.last_environment().clone(), state.needs_unlock())
     };
     unlock_state(None, state.clone(), &environment, true).await?;
     // The lock timer may have fired while the unlock prompt was open.
-    state.lock().await.set_timeout();
+    if resets_timer(signing, was_locked) {
+        state.lock().await.set_timeout();
+    }
+    Ok(environment)
+}
+
+pub async fn get_ssh_public_keys(
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) -> anyhow::Result<Vec<String>> {
+    let environment = ssh_prologue(state.clone(), false).await?;
 
     let db = load_db()?;
     let mut pubkeys = Vec::new();
@@ -1957,14 +1979,7 @@ pub async fn find_ssh_private_key(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     request_public_key: ssh_agent_lib::ssh_key::PublicKey,
 ) -> anyhow::Result<ssh_agent_lib::ssh_key::PrivateKey> {
-    let environment = {
-        let state = state.lock().await;
-        state.set_timeout();
-        state.last_environment().clone()
-    };
-    unlock_state(None, state.clone(), &environment, true).await?;
-    // The lock timer may have fired while the unlock prompt was open.
-    state.lock().await.set_timeout();
+    let environment = ssh_prologue(state.clone(), true).await?;
 
     let request_bytes = request_public_key.to_bytes();
 
@@ -2028,7 +2043,16 @@ pub async fn find_ssh_private_key(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_sync;
+    use super::{apply_sync, resets_timer};
+
+    #[test]
+    fn test_ssh_resets_timer() {
+        assert!(resets_timer(true, true));
+        assert!(resets_timer(true, false));
+        assert!(resets_timer(false, true));
+        assert!(!resets_timer(false, false));
+    }
+
     use super::Attempts;
     use super::{
         getpin, is_pinentry_failure, mark_rejected, no_prompt_gate,

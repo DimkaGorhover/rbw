@@ -24,6 +24,15 @@ pub fn pwgen(
     if len == 0 {
         return Err(crate::error::Error::InvalidPasswordLength);
     }
+    if matches!(ty, Type::AllChars | Type::NoSymbols) && LENGTH.contains(&len)
+    {
+        // guarantees one character of each enabled class
+        return Ok(generate(&Options {
+            length: len,
+            symbols: ty == Type::AllChars,
+            ..Options::default()
+        }));
+    }
     let mut rng = rand::rng();
 
     let alphabet = match ty {
@@ -206,6 +215,24 @@ mod test {
         let pw = pwgen(Type::NonConfusables, 100).unwrap();
         assert_eq!(pw.len(), 100);
         assert_duplicates(&pw);
+    }
+
+    #[test]
+    fn test_pwgen_classes() {
+        for _ in 0..200 {
+            let pw = pwgen(Type::AllChars, 5).unwrap();
+            assert!(pw.bytes().any(|b| b.is_ascii_uppercase()));
+            assert!(pw.bytes().any(|b| b.is_ascii_lowercase()));
+            assert!(pw.bytes().any(|b| b.is_ascii_digit()));
+            assert!(pw.bytes().any(|b| SYMBOLS.contains(&b)));
+            let pw = pwgen(Type::NoSymbols, 5).unwrap();
+            assert!(pw.bytes().any(|b| b.is_ascii_uppercase()));
+            assert!(pw.bytes().any(|b| b.is_ascii_lowercase()));
+            assert!(pw.bytes().any(|b| b.is_ascii_digit()));
+            assert!(!pw.bytes().any(|b| SYMBOLS.contains(&b)));
+        }
+        assert_eq!(pwgen(Type::AllChars, 4).unwrap().len(), 4);
+        assert_eq!(pwgen(Type::AllChars, 129).unwrap().len(), 129);
     }
 
     #[test]

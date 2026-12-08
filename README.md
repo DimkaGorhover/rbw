@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.1"
+rbw = "tag:v1.26.2"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.1 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.2 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -124,7 +124,8 @@ or the note associated, you can use the flag `--full`. You can also use the flag
 `--field={field}` to get whatever default or custom field you want. The `--raw`
 flag will show the output as JSON. In addition to matching against the name,
 you can pass a UUID as the name to search for the entry with that id, or a
-URL to search for an entry with a matching website entry.
+URL to search for an entry with a matching website entry. A user or
+`--folder` given with a UUID must match that item, or no entry is found.
 
 Items in the Bitwarden archive are hidden from `rbw list`, `rbw search` and
 `rbw get`. Pass `--archived` to any of them to see only archived items. A

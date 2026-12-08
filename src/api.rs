@@ -1217,20 +1217,7 @@ impl Client {
         if res.status() == reqwest::StatusCode::OK {
             webauthn_login_from_res(res.json_with_path().await?)
         } else {
-            let code = res.status().as_u16();
-            match res.text().await {
-                Ok(body) => match body.clone().json_with_path() {
-                    Ok(json) => Err(classify_login_error(&json, code)),
-                    Err(e) => {
-                        log::warn!("{e}: {body}");
-                        Err(Error::RequestFailed { status: code })
-                    }
-                },
-                Err(e) => {
-                    log::warn!("failed to read response body: {e}");
-                    Err(Error::RequestFailed { status: code })
-                }
-            }
+            Err(login_error(res).await)
         }
     }
 
@@ -1272,20 +1259,7 @@ impl Client {
         if res.status() == reqwest::StatusCode::OK {
             Ok(())
         } else {
-            let code = res.status().as_u16();
-            match res.text().await {
-                Ok(body) => match body.clone().json_with_path() {
-                    Ok(json) => Err(classify_login_error(&json, code)),
-                    Err(e) => {
-                        log::warn!("{e}: {body}");
-                        Err(Error::RequestFailed { status: code })
-                    }
-                },
-                Err(e) => {
-                    log::warn!("failed to read response body: {e}");
-                    Err(Error::RequestFailed { status: code })
-                }
-            }
+            Err(login_error(res).await)
         }
     }
 
@@ -1361,20 +1335,7 @@ impl Client {
                 connect_res.key,
             ))
         } else {
-            let code = res.status().as_u16();
-            match res.text().await {
-                Ok(body) => match body.clone().json_with_path() {
-                    Ok(json) => Err(classify_login_error(&json, code)),
-                    Err(e) => {
-                        log::warn!("{e}: {body}");
-                        Err(Error::RequestFailed { status: code })
-                    }
-                },
-                Err(e) => {
-                    log::warn!("failed to read response body: {e}");
-                    Err(Error::RequestFailed { status: code })
-                }
-            }
+            Err(login_error(res).await)
         }
     }
 
@@ -1934,6 +1895,23 @@ fn classify_refresh_error(
         Ok(json) => classify_login_error(&json, code),
         Err(e) => {
             log::warn!("{e}: {body}");
+            Error::RequestFailed { status: code }
+        }
+    }
+}
+
+async fn login_error(res: reqwest::Response) -> Error {
+    let code = res.status().as_u16();
+    match res.text().await {
+        Ok(body) => match body.clone().json_with_path() {
+            Ok(json) => classify_login_error(&json, code),
+            Err(e) => {
+                log::warn!("{e}: {body}");
+                Error::RequestFailed { status: code }
+            }
+        },
+        Err(e) => {
+            log::warn!("failed to read response body: {e}");
             Error::RequestFailed { status: code }
         }
     }

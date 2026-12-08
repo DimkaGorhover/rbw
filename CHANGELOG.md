@@ -2,6 +2,76 @@
 
 ## [Unreleased]
 
+## [1.26.2] - 2026-12-08
+
+## 🔒 Security
+
+* 🔌 `rbw` checks that the agent's socket folder is yours before it
+  connects. Without `XDG_RUNTIME_DIR` that folder is `/tmp/rbw-<uid>`, and
+  another user on the machine could create it first, then read the new
+  passwords `rbw add` sends and fake what `rbw get` shows. If the folder
+  can't be created or locked down, commands now fail with an error that
+  names it, instead of "agent not running".
+* ⏲️ Listing SSH keys no longer restarts the lock timer. An IDE or `ssh -A`
+  that lists keys every few minutes used to keep the vault unlocked for
+  good; now only an unlock or a signature keeps it open.
+* 📝 `vi`, and an editor given with arguments such as `EDITOR="vim -f"`,
+  now get the same flags as `vim` and `nvim` that turn off undo files,
+  backups and viminfo, so the password you edit is not saved there. A `vi`
+  that is not Vim (nvi, busybox vi) may reject these flags.
+* 📝 The editor's temporary file now goes in `$XDG_RUNTIME_DIR`, which
+  lives in memory, when that is set, instead of `/tmp`, which is a real
+  disk on many Linux systems.
+* 🖥️ Warning lines no longer pass terminal escape sequences from vault
+  data to your terminal.
+
+## 🐛 Fixed
+
+* ⚙️ `rbw config set` and `rbw config unset` no longer replace a config
+  file they can't read with defaults. A typo in `config.json` used to wipe
+  `email`, `base_url` and the rest; now the command fails and the file is
+  left alone.
+* 🔑 A successful token refresh clears the "refresh token rejected" mark.
+  Two syncs at once could leave a valid login marked rejected, which turned
+  sync off until the next `rbw login`.
+* 📡 Live sync on the Bitwarden cloud stays connected. rbw now answers the
+  server's keepalive, which drops clients that stay silent for 30 s.
+* 🔃 Two syncs at once no longer save the older server reply over the
+  newer one.
+* 🆔 `rbw stop-agent` works again after the agent was started with
+  `--no-daemonize` and got a shorter process id than last time. The pid
+  file used to keep stale digits.
+* 🔍 `rbw get` shows an item even when one of its custom fields or history
+  entries fails to decrypt. The bad one is left out with a warning; it used
+  to fail the whole item.
+* 🖥️ `rbw tui`:
+  * cancelling a master password prompt right after an unlock no longer
+    closes the TUI;
+  * after the agent locks itself, moving the selection asks you to unlock
+    and then shows the details, instead of showing nothing. If you cancel,
+    it doesn't ask again on every key until your next action;
+  * Ctrl+R shows the secrets that decrypt and marks the others, instead of
+    showing none when one fails;
+  * the sidebar scrolls, so every folder and "No folder" can be seen and
+    clicked;
+  * a `lock_timeout` of 0 in the config warns once, not four times a
+    second over the screen.
+* 🔢 `rbw generate` with a length from 5 to 128 always includes an upper
+  case letter, a lower case letter, a digit and (unless `--no-symbols`) a
+  symbol. It used to leave out the digit in about 1 run in 6 at length 16.
+* 📝 An `$EDITOR` that starts with a space works again.
+
+## 🔄 Changed
+
+* ✂️ `rbw rm` and `rbw edit` refuse a name that matches two items exactly
+  and list each match with its id. They used to pick the one with no user
+  or folder. Such an item can now only be picked by its id.
+* 🆔 A UUID given with a user or `--folder` that doesn't match that item
+  now gives "no entry found". A UUID that matches no item still searches
+  by name, as before.
+* ➕ `rbw add` refuses to create an item with no password and no notes,
+  including from an empty stdin (`rbw add name user </dev/null`).
+
 ## [1.26.1] - 2026-12-07
 
 ## 🔒 Security

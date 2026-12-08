@@ -3,6 +3,10 @@ use futures_util::{SinkExt as _, StreamExt as _};
 // SignalR pings about every 15 s, so 60 s of silence means a dead link.
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+// SignalR messagepack ping: length 2, array of one element, type 6. The
+// server drops clients that stay silent for about 30 s.
+const PING: &[u8] = &[0x02, 0x91, 0x06];
+
 #[derive(Clone, Copy, Debug)]
 pub enum Message {
     Sync,
@@ -10,14 +14,6 @@ pub enum Message {
 }
 
 pub struct Handler {
-    write: Option<
-        futures_util::stream::SplitSink<
-            tokio_tungstenite::WebSocketStream<
-                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-            >,
-            tokio_tungstenite::tungstenite::Message,
-        >,
-    >,
     read_handle: Option<tokio::task::JoinHandle<()>>,
     sending_channels: std::sync::Arc<
         tokio::sync::RwLock<Vec<tokio::sync::mpsc::UnboundedSender<Message>>>,
@@ -27,7 +23,6 @@ pub struct Handler {
 impl Handler {
     pub fn new() -> Self {
         Self {
-            write: None,
             read_handle: None,
             sending_channels: std::sync::Arc::new(tokio::sync::RwLock::new(
                 Vec::new(),
@@ -46,19 +41,15 @@ impl Handler {
     // the connection is made without holding the agent's state lock, so two
     // syncs can race to connect: keep the first, drop the second's reader
     pub fn set_connection(&mut self, conn: Connection) {
-        let (write, read_handle) = conn;
         if self.is_connected() {
-            read_handle.abort();
+            conn.abort();
             return;
         }
-        self.write = Some(write);
-        self.read_handle = Some(read_handle);
+        self.read_handle = Some(conn);
     }
 
     pub fn is_connected(&self) -> bool {
-        self.write.is_some()
-            && self.read_handle.is_some()
-            && !self.read_handle.as_ref().unwrap().is_finished()
+        self.read_handle.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     pub async fn get_channel(
@@ -70,15 +61,7 @@ impl Handler {
     }
 }
 
-pub type Connection = (
-    futures_util::stream::SplitSink<
-        tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-        tokio_tungstenite::tungstenite::Message,
-    >,
-    tokio::task::JoinHandle<()>,
-);
+pub type Connection = tokio::task::JoinHandle<()>;
 
 pub async fn subscribe_to_notifications(
     url: String,
@@ -103,7 +86,7 @@ pub async fn subscribe_to_notifications(
 
     let read_future = async move {
         let sending_channels = &sending_channels;
-        let mut read = read;
+        let (mut write, mut read) = (write, read);
         loop {
             match tokio::time::timeout(READ_TIMEOUT, read.next()).await {
                 Err(_) => {
@@ -112,6 +95,17 @@ pub async fn subscribe_to_notifications(
                 }
                 Ok(None) => break,
                 Ok(Some(Ok(message))) => {
+                    if write
+                        .send(
+                            tokio_tungstenite::tungstenite::Message::Binary(
+                                PING.to_vec().into(),
+                            ),
+                        )
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                     if let Some(message) = parse_message(message) {
                         let sending_channels = sending_channels.read().await;
                         let sending_channels = sending_channels.as_slice();
@@ -125,9 +119,10 @@ pub async fn subscribe_to_notifications(
                 }
             }
         }
+        log::debug!("notifications: reader ended");
     };
 
-    Ok((write, tokio::spawn(read_future)))
+    Ok(tokio::spawn(read_future))
 }
 
 fn parse_message(
@@ -222,6 +217,12 @@ mod tests {
         };
         assert!(data[0] & 0x80 != 0 && data[1] & 0x80 == 0);
         assert!(matches!(parse_message(msg), Some(Message::Logout)));
+    }
+
+    #[test]
+    fn test_ping_bytes_parse_as_ping() {
+        assert_eq!(PING, &[0x02, 0x91, 0x06]);
+        assert!(parse_message(Ws::Binary(PING.to_vec().into())).is_none());
     }
 
     #[test]

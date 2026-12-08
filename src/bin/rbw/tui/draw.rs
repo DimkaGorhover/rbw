@@ -9,6 +9,7 @@ use ratatui::widgets::{
 use super::app::{App, Focus, Hits, Popup, StatusKind};
 use super::feed::{FieldValue, Kind, ListEntry};
 use super::icons;
+use super::query::host;
 use super::sidebar;
 use rbw::config::{TuiIcons, TuiSort};
 
@@ -93,16 +94,6 @@ fn truncate(s: &str, width: usize) -> String {
     }
     out.push('…');
     out
-}
-
-fn host(uri: &str) -> String {
-    url::Url::parse(uri)
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .map(|h| h.trim_start_matches("www.").to_string())
-        })
-        .unwrap_or_else(|| uri.to_string())
 }
 
 fn pane(focused: bool, title: &str) -> Block<'_> {
@@ -289,7 +280,16 @@ fn draw_sidebar(f: &mut ratatui::Frame, area: Rect, app: &App) {
         h.sidebar = block.inner(area);
         h.sidebar_area = area;
     }
-    f.render_widget(List::new(items).block(block), area);
+    let inner = block.inner(area);
+    let off = app
+        .sidebar_offset
+        .get()
+        .min(items.len().saturating_sub(usize::from(inner.height)));
+    let mut state = ListState::default()
+        .with_offset(off)
+        .with_selected(views.iter().position(|(v, _, _)| *v == app.view));
+    f.render_stateful_widget(List::new(items).block(block), area, &mut state);
+    app.sidebar_offset.set(state.offset());
 }
 
 // on a selected row a dim span takes the row style: DarkGray would vanish

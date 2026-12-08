@@ -203,6 +203,7 @@ pub struct App {
     pub hits: std::cell::RefCell<Hits>,
     /// the list's first visible row, kept across frames
     pub list_offset: std::cell::Cell<usize>,
+    pub sidebar_offset: std::cell::Cell<usize>,
     pub popup: Option<Popup>,
     /// a dirty form asked "quit and discard?"
     quit_pending: bool,
@@ -213,6 +214,9 @@ pub struct App {
     db: rbw::db::Db,
     usage: rbw::usage::Usage,
     stale: bool,
+    // the user cancelled an unlock from `on_select` or `reload`; they do
+    // not prompt again until an unlock succeeds
+    unlock_declined: bool,
 }
 
 // what a lock or a failed unlock says when it drops `form`
@@ -271,6 +275,30 @@ fn ask<T>(
     }
 }
 
+// `f`, unlocking a locked agent once and retrying, unless the user
+// declined an unlock before; sets `declined` when the unlock fails or the
+// retry still finds the agent locked
+fn unlock_retry<T>(
+    b: &dyn Backend,
+    declined: &mut bool,
+    f: &dyn Fn() -> anyhow::Result<anyhow::Result<T>>,
+) -> anyhow::Result<anyhow::Result<T>> {
+    let res = f()?;
+    if res.is_ok() {
+        *declined = false;
+    }
+    if res.is_ok() || *declined || !b.is_locked() {
+        return Ok(res);
+    }
+    if let Err(e) = suspended(b, &|| b.unlock())? {
+        *declined = true;
+        return Ok(Err(e));
+    }
+    let res = f()?;
+    *declined = res.is_err() && b.is_locked();
+    Ok(res)
+}
+
 // the new cursor for a movement key in a pane of `len` rows
 fn step(cur: usize, len: usize, code: KeyCode) -> Option<usize> {
     let last = len.checked_sub(1)?;
@@ -317,6 +345,7 @@ impl App {
             sort,
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
+            sidebar_offset: std::cell::Cell::new(0),
             popup: None,
             quit_pending: false,
             lock_checked: std::time::Instant::now(),
@@ -324,6 +353,7 @@ impl App {
             db,
             usage,
             stale: false,
+            unlock_declined: false,
         };
         app.refilter(b)?;
         Ok(app)
@@ -336,13 +366,20 @@ impl App {
     /// Reads the db again, keeping the query and the selected entry.
     pub fn reload(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         let id = self.current().map(|e| e.id.clone());
-        let db = b.reload()?;
+        let (db, mut entries) =
+            unlock_retry(b, &mut self.unlock_declined, &|| {
+                let db = match b.reload() {
+                    Ok(db) => db,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let entries =
+                    ask(b, &|p| feed::entries(&db, &decrypt_with(b, p)))?;
+                Ok(entries.map(|e| (db, e)))
+            })??;
         #[cfg(not(test))]
         let usage = rbw::usage::Usage::load();
         #[cfg(test)]
         let usage = rbw::usage::Usage::default();
-        let mut entries =
-            ask(b, &|p| feed::entries(&db, &decrypt_with(b, p)))??;
         sort::sort(&mut entries, self.sort, &usage);
         (self.db, self.usage, self.entries) = (db, usage, entries);
         self.filter();
@@ -354,8 +391,8 @@ impl App {
         self.on_select(b)
     }
 
-    /// `Err` only when the TUI must end: the terminal failed, or the retry
-    /// after an unlock failed.
+    /// `Err` only when the TUI must end: the terminal failed, or the agent
+    /// is still locked after an unlock.
     pub fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -530,7 +567,10 @@ impl App {
         self.focus = focus;
         let hit = match (focus, row) {
             (Focus::Sidebar, Some(n)) => {
-                match sidebar::views(&self.entries).into_iter().nth(n) {
+                match sidebar::views(&self.entries)
+                    .into_iter()
+                    .nth(self.sidebar_offset.get() + n)
+                {
                     Some((view, _, _)) => {
                         if view != self.view {
                             self.view = view;
@@ -1134,7 +1174,9 @@ impl App {
             return Ok(());
         };
         let db = &self.db;
-        match ask(b, &|p| feed::details(db, &id, &decrypt_with(b, p)))? {
+        match unlock_retry(b, &mut self.unlock_declined, &|| {
+            ask(b, &|p| feed::details(db, &id, &decrypt_with(b, p)))
+        })? {
             Ok(details) => self.details = details,
             Err(e) => self.fail(&e),
         }
@@ -1143,7 +1185,7 @@ impl App {
 
     // a key action, asked as `ask` does; a locked agent is unlocked and the
     // action retried once. `None`: the error is in status. `fatal`: a
-    // failed retry ends the TUI (secret actions)
+    // retry still locked ends the TUI (secret actions)
     fn act<T>(
         &mut self,
         b: &dyn Backend,
@@ -1162,9 +1204,12 @@ impl App {
             self.fail(&e);
             return Ok(None);
         }
+        self.unlock_declined = false;
         match ask(b, f)? {
             Ok(v) => Ok(Some(v)),
-            Err(e) if fatal => Err(e),
+            // still locked: the unlock did not take; else (a cancelled
+            // reprompt) the error goes to the status line
+            Err(e) if fatal && b.is_locked() => Err(e),
             Err(e) => {
                 self.fail(&e);
                 Ok(None)
@@ -1413,6 +1458,10 @@ pub mod test_support {
         pub after_create: Vec<ListEntry>,
         pub sync_fails: bool,
         pub reload_fails: bool,
+        /// `reload` succeeds while locked; only the decrypt after it fails
+        pub reload_ignores_lock: bool,
+        /// `copy` fails after the agent call, as a cancelled reprompt
+        pub copy_fails: bool,
         pub folders: Vec<(String, String)>,
         pub folders_fail: bool,
         pub generator: rbw::pwgen::Options,
@@ -1483,7 +1532,9 @@ pub mod test_support {
             item: DecryptItem,
             prompt: bool,
         ) -> anyhow::Result<()> {
-            self.secret(&format!("copy {}", item.cipherstring), prompt)
+            self.secret(&format!("copy {}", item.cipherstring), prompt)?;
+            anyhow::ensure!(!self.copy_fails, "copy failed");
+            Ok(())
         }
         fn copy_text(&self, text: &str) -> anyhow::Result<()> {
             self.call(format!("copy_text {text}"))
@@ -1539,7 +1590,11 @@ pub mod test_support {
             self.call(format!("open {url}"))
         }
         fn reload(&self) -> anyhow::Result<rbw::db::Db> {
-            self.call("reload".to_string())?;
+            if self.reload_ignores_lock {
+                self.calls.borrow_mut().push("reload".to_string());
+            } else {
+                self.call("reload".to_string())?;
+            }
             anyhow::ensure!(!self.reload_fails, "disk");
             let mut entries = self.entries.clone();
             if !self.drafts.borrow().is_empty() {
@@ -1726,12 +1781,14 @@ pub mod test_support {
             sort: rbw::config::TuiSort::default(),
             hits: std::cell::RefCell::default(),
             list_offset: std::cell::Cell::new(0),
+            sidebar_offset: std::cell::Cell::new(0),
             popup: None,
             quit_pending: false,
             lock_checked: std::time::Instant::now(),
             last_click: None,
             usage: rbw::usage::Usage::default(),
             stale: false,
+            unlock_declined: false,
         };
         app.refilter(&FakeBackend::default()).unwrap();
         app
@@ -2491,15 +2548,150 @@ mod tests {
     #[test]
     fn test_failed_stale_reload_is_retried() {
         let mut app = app_with(vec![login("a", "a")]);
-        let b = FakeBackend::default();
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
         app.mark_stale();
         b.locked.set(true);
         press(&mut app, &b, &[key(KeyCode::Tab)]);
+        assert_eq!(calls(&b), ["reload", "suspend", "unlock", "resume"]);
         b.locked.set(false);
         press(&mut app, &b, &[key(KeyCode::Tab)]);
-        assert_eq!(calls(&b), ["reload", "reload"]);
+        assert_eq!(calls(&b), ["reload"]);
         press(&mut app, &b, &[key(KeyCode::Tab)]);
         assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_retry_fail_not_fatal() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            copy_fails: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        press(&mut app, &b, &[ctrl('p')]);
+        assert!(calls(&b).iter().any(|c| c == "unlock"));
+        assert_eq!(status(&app), Some((StatusKind::Err, "copy failed")));
+    }
+
+    #[test]
+    fn test_locked_select_unlocks() {
+        let mut app = app_with(logins(4));
+        let b = FakeBackend::default();
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        assert_eq!(calls(&b), ["suspend", "unlock", "resume"]);
+        assert!(!app.details.is_empty());
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        let c = calls(&b);
+        assert!(c.iter().any(|c| c.starts_with("copy ")));
+        assert!(!c.iter().any(|c| c == "unlock"));
+    }
+
+    fn unlocks(b: &FakeBackend) -> usize {
+        calls(b).iter().filter(|c| *c == "unlock").count()
+    }
+
+    #[test]
+    fn test_declined_no_reprompt() {
+        for stays_locked in [false, true] {
+            let mut app = app_with(logins(4));
+            let b = FakeBackend {
+                unlock_fails: !stays_locked,
+                stays_locked,
+                ..FakeBackend::default()
+            };
+            b.locked.set(true);
+            let down = key(KeyCode::Down);
+            press(&mut app, &b, &[down, down, down]);
+            assert_eq!(unlocks(&b), 1, "stays_locked {stays_locked}");
+            assert_eq!(app.selected, 3);
+            if !stays_locked {
+                press(&mut app, &b, &[ctrl('p')]);
+                assert_eq!(unlocks(&b), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn test_declined_clears_once_decrypting_works() {
+        let mut app = app_with(logins(6));
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        let down = key(KeyCode::Down);
+        press(&mut app, &b, &[down]);
+        assert_eq!(unlocks(&b), 1);
+        b.locked.set(false);
+        press(&mut app, &b, &[down]);
+        b.locked.set(true);
+        press(&mut app, &b, &[down]);
+        assert_eq!(unlocks(&b), 1);
+    }
+
+    #[test]
+    fn test_locked_reload_unlocks() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            entries: logins(2),
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Tab)]);
+        assert_eq!(
+            calls(&b),
+            ["reload", "suspend", "unlock", "resume", "reload"]
+        );
+        assert_eq!(app.entries.len(), 2);
+    }
+
+    #[test]
+    fn test_reload_decrypt_locked() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            entries: logins(2),
+            reload_ignores_lock: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Tab)]);
+        assert_eq!(unlocks(&b), 1);
+        assert_eq!(app.entries.len(), 2);
+    }
+
+    #[test]
+    fn test_reload_cancel_keeps_list() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            entries: logins(2),
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        assert!(app.reload(&b).is_err());
+        assert_eq!(unlocks(&b), 1);
+        assert_eq!(app.entries.len(), 1);
+        assert_eq!(app.entries[0].id, "a");
+    }
+
+    #[test]
+    fn test_stale_declined_no_reprompt() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        app.mark_stale();
+        let tab = key(KeyCode::Tab);
+        press(&mut app, &b, &[tab, tab, tab]);
+        assert_eq!(unlocks(&b), 1);
     }
 
     fn frame(app: &App, w: u16, h: u16) {
@@ -2576,6 +2768,50 @@ mod tests {
         click(&mut app, &b, x, y);
         assert_eq!(app.focus, Focus::List);
         assert_eq!(app.selected, 2);
+    }
+
+    fn many_folders() -> App {
+        let mut es: Vec<ListEntry> = (0..17)
+            .map(|i| ListEntry {
+                folder: Some(format!("f{i:02}")),
+                ..login(&format!("a{i}"), &format!("n{i}"))
+            })
+            .collect();
+        es.push(login("z", "nofolder"));
+        let mut app = app_with(es);
+        app.view = View::Folder(None);
+        app
+    }
+
+    #[test]
+    fn test_sidebar_click_offset() {
+        let mut app = many_folders();
+        let b = FakeBackend::default();
+        frame(&app, 100, 12);
+        let k = app.sidebar_offset.get();
+        assert!(k > 0);
+        let s = app.hits.borrow().sidebar;
+        click(&mut app, &b, s.x, s.y + 2);
+        let want = sidebar::views(&app.entries).remove(k + 2).0;
+        assert_eq!(app.view, want);
+    }
+
+    #[test]
+    fn test_sidebar_selected_visible() {
+        let app = many_folders();
+        let mut t = ratatui::Terminal::new(
+            ratatui::backend::TestBackend::new(100, 12),
+        )
+        .unwrap();
+        t.draw(|f| super::super::draw::draw(f, &app)).unwrap();
+        let text: String = t
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(text.contains("No folder"));
     }
 
     #[test]
@@ -2916,13 +3152,17 @@ mod tests {
     #[test]
     fn test_failed_reload_click_still_acts() {
         let mut app = app_with(logins(3));
-        let b = FakeBackend::default();
+        let b = FakeBackend {
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
         frame(&app, 100, 30);
         let (x, y) = row(&app, 1);
         b.locked.set(true);
         app.mark_stale();
         click(&mut app, &b, x, y);
         assert_eq!(app.selected, 1);
+        assert_eq!(calls(&b).iter().filter(|c| *c == "unlock").count(), 1);
     }
 
     #[test]

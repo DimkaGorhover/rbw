@@ -196,6 +196,20 @@ struct DecryptedSearchCipher {
     text: Vec<String>,
 }
 
+fn match_str(
+    field: &str,
+    term: &str,
+    ignore_case: bool,
+    exact: bool,
+) -> bool {
+    match (ignore_case, exact) {
+        (true, true) => field.to_lowercase() == term.to_lowercase(),
+        (true, false) => field.to_lowercase().contains(&term.to_lowercase()),
+        (false, true) => field == term,
+        (false, false) => field.contains(term),
+    }
+}
+
 impl DecryptedSearchCipher {
     fn display_name(&self) -> String {
         self.user.as_ref().map_or_else(
@@ -214,65 +228,20 @@ impl DecryptedSearchCipher {
         strict_folder: bool,
         exact: bool,
     ) -> bool {
-        let match_str = match (ignore_case, exact) {
-            (true, true) => |field: &str, search_term: &str| {
-                field.to_lowercase() == search_term.to_lowercase()
-            },
-            (true, false) => |field: &str, search_term: &str| {
-                field.to_lowercase().contains(&search_term.to_lowercase())
-            },
-            (false, true) => {
-                |field: &str, search_term: &str| field == search_term
-            }
-            (false, false) => {
-                |field: &str, search_term: &str| field.contains(search_term)
-            }
-        };
-
-        match (self.folder.as_deref(), folder) {
-            (Some(folder), Some(given_folder)) => {
-                if !match_str(folder, given_folder) {
-                    return false;
-                }
-            }
-            (Some(_), None) => {
-                if strict_folder {
-                    return false;
-                }
-            }
-            (None, Some(_)) => {
-                return false;
-            }
-            (None, None) => {}
+        if strict_folder && folder.is_none() && self.folder.is_some() {
+            return false;
         }
-
-        match (&self.user, username) {
-            (Some(username), Some(given_username)) => {
-                if !match_str(username, given_username) {
-                    return false;
-                }
-            }
-            (Some(_), None) => {
-                if strict_username {
-                    return false;
-                }
-            }
-            (None, Some(_)) => {
-                return false;
-            }
-            (None, None) => {}
+        if strict_username && username.is_none() && self.user.is_some() {
+            return false;
+        }
+        if !self.matches_owner(username, folder, ignore_case, exact) {
+            return false;
         }
 
         match needle {
-            Needle::Uuid(uuid, s) => {
-                if uuid::Uuid::parse_str(&self.id) != Ok(*uuid)
-                    && !match_str(&self.name, s)
-                {
-                    return false;
-                }
-            }
-            Needle::Name(name) => {
-                if !match_str(&self.name, name) {
+            // an id is looked up by find_by_uuid; here it is only a name
+            Needle::Name(name) | Needle::Uuid(_, name) => {
+                if !match_str(&self.name, name, ignore_case, exact) {
                     return false;
                 }
             }
@@ -286,6 +255,26 @@ impl DecryptedSearchCipher {
         }
 
         true
+    }
+
+    // the given user and folder must match the entry's; a missing one
+    // matches anything here, `matches` applies the strict rules itself
+    fn matches_owner(
+        &self,
+        username: Option<&str>,
+        folder: Option<&str>,
+        ignore_case: bool,
+        exact: bool,
+    ) -> bool {
+        let field_ok = |field: Option<&str>, given: Option<&str>| {
+            given.is_none_or(|given| {
+                field.is_some_and(|field| {
+                    match_str(field, given, ignore_case, exact)
+                })
+            })
+        };
+        field_ok(self.folder.as_deref(), folder)
+            && field_ok(self.user.as_deref(), username)
     }
 
     fn search_match(&self, term: &str, folder: Option<&str>) -> bool {
@@ -1164,9 +1153,23 @@ fn stops_agent(key: &str) -> bool {
     !matches!(key, "tui_icons" | "tui_sort")
 }
 
+// only a missing file means "start fresh"; a config that fails to read or
+// parse must not be overwritten with defaults
+fn config_or_new(
+    res: rbw::error::Result<rbw::config::Config>,
+) -> anyhow::Result<rbw::config::Config> {
+    match res {
+        Err(rbw::error::Error::LoadConfig { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(rbw::config::Config::new())
+        }
+        res => Ok(res?),
+    }
+}
+
 pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
-    let mut config = rbw::config::Config::load()
-        .unwrap_or_else(|_| rbw::config::Config::new());
+    let mut config = config_or_new(rbw::config::Config::load())?;
     match key {
         "email" => config.email = Some(value.to_string()),
         "sso_id" => config.sso_id = Some(value.to_string()),
@@ -1229,8 +1232,7 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
 }
 
 pub fn config_unset(key: &str) -> anyhow::Result<()> {
-    let mut config = rbw::config::Config::load()
-        .unwrap_or_else(|_| rbw::config::Config::new());
+    let mut config = config_or_new(rbw::config::Config::load())?;
     match key {
         "email" => config.email = None,
         "sso_id" => config.sso_id = None,
@@ -1633,6 +1635,16 @@ fn add_login(
     Ok(())
 }
 
+fn check_not_empty(
+    password: Option<&str>,
+    notes: Option<&str>,
+) -> anyhow::Result<()> {
+    if password.is_none() && notes.is_none() {
+        anyhow::bail!("aborting: empty password and notes");
+    }
+    Ok(())
+}
+
 pub fn add(
     name: &str,
     username: Option<&str>,
@@ -1643,6 +1655,7 @@ pub fn add(
         let contents = rbw::edit::edit("", HELP_PW, false)?;
 
         let (password, notes) = parse_editor(&contents, HELP_PW);
+        check_not_empty(password.as_deref(), notes.as_deref())?;
         let password = password
             .map(|password| crate::actions::encrypt(&password, None))
             .transpose()?;
@@ -2102,7 +2115,23 @@ fn find_entry_undecrypted(
     // an exact id is a deliberate pick, so it finds archived entries too
     if let Needle::Uuid(uuid, s) = needle {
         if let Some(entry) = find_by_uuid(&db.entries, uuid) {
-            return Ok(entry.clone());
+            return uuid_pick(
+                entry,
+                username,
+                folder,
+                ignore_case,
+                exact_only,
+                || {
+                    Ok(decrypt_entries(
+                        std::iter::once(entry),
+                        |entry| search_items(entry, false),
+                        search_cipher,
+                    )?
+                    .into_iter()
+                    .next()
+                    .map(|(_, cipher)| cipher))
+                },
+            );
         }
         needle = Needle::Name(s);
     }
@@ -2163,6 +2192,34 @@ fn find_by_uuid(
         .find(|entry| uuid::Uuid::parse_str(&entry.id) == Ok(uuid))
 }
 
+// an id found in the db is the pick; a user or folder given with it must
+// match too, and only then is the entry decrypted to check them
+fn uuid_pick(
+    entry: &rbw::db::Entry,
+    username: Option<&str>,
+    folder: Option<&str>,
+    ignore_case: bool,
+    exact_only: bool,
+    cipher: impl FnOnce() -> anyhow::Result<Option<DecryptedSearchCipher>>,
+) -> anyhow::Result<rbw::db::Entry> {
+    if username.is_none() && folder.is_none() {
+        return Ok(entry.clone());
+    }
+    match cipher()? {
+        Some(cipher)
+            if cipher.matches_owner(
+                username,
+                folder,
+                ignore_case,
+                exact_only,
+            ) =>
+        {
+            Ok(entry.clone())
+        }
+        _ => Err(anyhow::anyhow!("no entry found")),
+    }
+}
+
 fn find_entry_raw(
     entries: &[(rbw::db::Entry, DecryptedSearchCipher)],
     needle: &Needle,
@@ -2191,28 +2248,36 @@ fn find_entry_raw(
             .collect()
     };
 
-    let rounds: &[bool] = if exact_only { &[true] } else { &[true, false] };
-    for &exact in rounds {
-        matches = find_matches(true, true, exact);
+    // rm and edit take only an exact match: the tie-breaks below prefer an
+    // entry with no user or folder, which would pick one of two silently
+    if exact_only {
+        matches = find_matches(false, false, true);
         if matches.len() == 1 {
             return Ok(matches[0].clone());
         }
+    } else {
+        for exact in [true, false] {
+            matches = find_matches(true, true, exact);
+            if matches.len() == 1 {
+                return Ok(matches[0].clone());
+            }
 
-        let strict_folder_matches = find_matches(false, true, exact);
-        let strict_username_matches = find_matches(true, false, exact);
-        if strict_folder_matches.len() == 1
-            && strict_username_matches.len() != 1
-        {
-            return Ok(strict_folder_matches[0].clone());
-        } else if strict_folder_matches.len() != 1
-            && strict_username_matches.len() == 1
-        {
-            return Ok(strict_username_matches[0].clone());
-        }
+            let strict_folder_matches = find_matches(false, true, exact);
+            let strict_username_matches = find_matches(true, false, exact);
+            if strict_folder_matches.len() == 1
+                && strict_username_matches.len() != 1
+            {
+                return Ok(strict_folder_matches[0].clone());
+            } else if strict_folder_matches.len() != 1
+                && strict_username_matches.len() == 1
+            {
+                return Ok(strict_username_matches[0].clone());
+            }
 
-        matches = find_matches(false, false, exact);
-        if matches.len() == 1 {
-            return Ok(matches[0].clone());
+            matches = find_matches(false, false, exact);
+            if matches.len() == 1 {
+                return Ok(matches[0].clone());
+            }
         }
     }
 
@@ -2224,7 +2289,16 @@ fn find_entry_raw(
             // errors end up on the terminal, so the names are always stripped
             // here, regardless of where stdout goes
             .map(|(_, decrypted)| {
-                strip_unprintable(&decrypted.display_name())
+                // rm and edit can only tell two exact matches apart by id
+                if exact_only {
+                    strip_unprintable(&format!(
+                        "{} ({})",
+                        decrypted.display_name(),
+                        decrypted.id
+                    ))
+                } else {
+                    strip_unprintable(&decrypted.display_name())
+                }
             })
             .collect();
         let entries = entries.join(", ");
@@ -2264,6 +2338,24 @@ fn skip_undecryptable<T>(
         }
         res => Some(res),
     }
+}
+
+// a field the agent rejects is dropped with a warning; any other error
+// aborts
+fn keep_decrypted<T>(
+    id: &str,
+    items: Vec<anyhow::Result<T>>,
+) -> anyhow::Result<Vec<T>> {
+    let mut out = vec![];
+    for item in items {
+        match item {
+            Err(e) if e.is::<crate::actions::DecryptRejected>() => {
+                log::warn!("skipping a field of {id}: {e:#}");
+            }
+            item => out.push(item?),
+        }
+    }
+    Ok(out)
 }
 
 // which value of an entry a `DecryptItem` holds, so its plaintext lands in
@@ -2527,7 +2619,7 @@ fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
             None
         }
     };
-    let fields = entry
+    let fields: Vec<anyhow::Result<_>> = entry
         .fields
         .iter()
         .map(|field| {
@@ -2557,7 +2649,8 @@ fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
                 ty: field.ty,
             })
         })
-        .collect::<anyhow::Result<_>>()?;
+        .collect();
+    let fields = keep_decrypted(&entry.id, fields)?;
     let notes = entry
         .notes
         .as_ref()
@@ -2576,10 +2669,10 @@ fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
             None
         }
     };
-    let history = entry
+    let history: Vec<anyhow::Result<_>> = entry
         .history
         .iter()
-        .map(|history_entry| {
+        .map(|history_entry| -> anyhow::Result<_> {
             Ok(DecryptedHistoryEntry {
                 last_used_date: history_entry.last_used_date.clone(),
                 password: crate::actions::decrypt(
@@ -2589,7 +2682,8 @@ fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
                 )?,
             })
         })
-        .collect::<anyhow::Result<_>>()?;
+        .collect();
+    let history = keep_decrypted(&entry.id, history)?;
 
     let data = match &entry.data {
         rbw::db::EntryData::Login {
@@ -2951,6 +3045,44 @@ mod test {
     use super::*;
 
     #[test]
+    fn test_keep_decrypted() {
+        let rejected = || {
+            Err(anyhow::Error::new(crate::actions::DecryptRejected(
+                "bad".into(),
+            )))
+        };
+        let out = keep_decrypted("id", vec![Ok(1), rejected(), Ok(3)]);
+        assert_eq!(out.unwrap(), vec![1, 3]);
+        let out =
+            keep_decrypted("id", vec![Ok(1), Err(anyhow::anyhow!("x"))]);
+        assert!(out.is_err());
+    }
+
+    #[test]
+    fn test_config_or_new() {
+        use std::io::{Error as Io, ErrorKind};
+        let file = std::path::PathBuf::from("config.json");
+        let c = config_or_new(Err(rbw::error::Error::LoadConfig {
+            source: Io::from(ErrorKind::NotFound),
+            file: file.clone(),
+        }))
+        .unwrap();
+        assert!(c.email.is_none());
+        assert!(config_or_new(Err(rbw::error::Error::LoadConfig {
+            source: Io::from(ErrorKind::PermissionDenied),
+            file: file.clone(),
+        }))
+        .is_err());
+        let source =
+            serde_json::from_str::<rbw::config::Config>("{,").unwrap_err();
+        assert!(config_or_new(Err(rbw::error::Error::LoadConfigJson {
+            source,
+            file,
+        }))
+        .is_err());
+    }
+
+    #[test]
     fn test_stops_agent() {
         assert!(!stops_agent("tui_icons"));
         assert!(!stops_agent("tui_sort"));
@@ -3102,6 +3234,14 @@ mod test {
     }
 
     #[test]
+    fn test_check_not_empty() {
+        let e = check_not_empty(None, None).unwrap_err();
+        assert_eq!(e.to_string(), "aborting: empty password and notes");
+        assert!(check_not_empty(Some("p"), None).is_ok());
+        assert!(check_not_empty(None, Some("n")).is_ok());
+    }
+
+    #[test]
     fn test_check_editable_password() {
         assert!(check_editable_password("a\nb").is_err());
         assert!(check_editable_password("ab").is_ok());
@@ -3172,6 +3312,66 @@ mod test {
         let err = find("github", true).unwrap_err();
         assert!(err.to_string().contains("no entry found"));
         assert!(find("github-work", true).is_ok());
+    }
+
+    #[test]
+    fn test_exact_only_ambiguous() {
+        let entries = &[
+            make_entry("codeberg", Some("foo"), None, &[]),
+            make_entry("codeberg", None, None, &[]),
+        ];
+        let needle = Needle::Name("codeberg".into());
+        let err = find_entry_raw(entries, &needle, None, None, false, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("multiple entries found"), "{err}");
+        assert!(err.contains(&entries[0].0.id), "{err}");
+        assert!(err.contains(&entries[1].0.id), "{err}");
+        assert!(entries_eq(
+            &find_entry_raw(entries, &needle, Some("foo"), None, false, true)
+                .unwrap(),
+            &entries[0],
+        ));
+    }
+
+    #[test]
+    fn test_uuid_owner_filter() {
+        let (_, alice) = make_entry("n", Some("alice"), Some("Work"), &[]);
+        assert!(!alice.matches_owner(Some("bob"), None, false, false));
+        assert!(alice.matches_owner(Some("ali"), None, false, false));
+        assert!(!alice.matches_owner(Some("ali"), None, false, true));
+        assert!(alice.matches_owner(None, Some("work"), true, true));
+        assert!(!alice.matches_owner(None, Some("work"), false, true));
+        let (_, nobody) = make_entry("n", None, None, &[]);
+        assert!(!nobody.matches_owner(Some("bob"), None, false, false));
+        assert!(!nobody.matches_owner(None, Some("Work"), false, false));
+        assert!(nobody.matches_owner(None, None, false, true));
+    }
+
+    #[test]
+    fn test_uuid_pick() {
+        let (entry, cipher) = make_entry("n", Some("alice"), None, &[]);
+        let picked = uuid_pick(&entry, None, None, false, false, || {
+            panic!("decrypted without a user or folder")
+        })
+        .unwrap();
+        assert_eq!(picked, entry);
+        let err = uuid_pick(&entry, Some("bob"), None, false, false, || {
+            Ok(Some(cipher.clone()))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("no entry found"));
+        assert_eq!(
+            uuid_pick(&entry, Some("alice"), None, false, true, || {
+                Ok(Some(cipher.clone()))
+            })
+            .unwrap(),
+            entry
+        );
+        let err =
+            uuid_pick(&entry, Some("alice"), None, false, false, || Ok(None))
+                .unwrap_err();
+        assert!(err.to_string().contains("no entry found"));
     }
 
     #[test]
@@ -3427,43 +3627,26 @@ mod test {
             make_entry("123456781234123412341234567890AD", None, None, &[]),
         ];
 
-        assert!(
-            one_match(entries, &entries[0].0.id, None, None, 0, false),
-            "foo@github"
-        );
-        assert!(
-            one_match(entries, &entries[1].0.id, None, None, 1, false),
-            "foo@gitlab"
-        );
-        assert!(
-            one_match(entries, &entries[2].0.id, None, None, 2, false),
-            "bar@gitlab"
-        );
+        let db: Vec<rbw::db::Entry> =
+            entries.iter().map(|(entry, _)| entry.clone()).collect();
+        // the real id path: find_by_uuid, then the user and folder check
+        let by_id = |id: &str, idx: usize| {
+            let Needle::Uuid(uuid, _) = parse_needle(id).unwrap() else {
+                panic!("{id} is not a uuid");
+            };
+            let entry = find_by_uuid(&db, uuid).unwrap();
+            uuid_pick(entry, None, None, false, false, || unreachable!())
+                .unwrap()
+                == entries[idx].0
+        };
 
-        assert!(
-            one_match(
-                entries,
-                &entries[0].0.id.to_uppercase(),
-                None,
-                None,
-                0,
-                false
-            ),
-            "foo@github"
-        );
-        assert!(
-            one_match(
-                entries,
-                &entries[0].0.id.to_lowercase(),
-                None,
-                None,
-                0,
-                false
-            ),
-            "foo@github"
-        );
+        assert!(by_id(&entries[0].0.id, 0), "foo@github");
+        assert!(by_id(&entries[1].0.id, 1), "foo@gitlab");
+        assert!(by_id(&entries[2].0.id, 2), "bar@gitlab");
+        assert!(by_id(&entries[0].0.id.to_uppercase(), 0), "foo@github");
+        assert!(by_id(&entries[0].0.id.to_lowercase(), 0), "foo@github");
 
-        assert!(one_match(entries, &entries[3].0.id, None, None, 3, false));
+        assert!(by_id(&entries[3].0.id, 3));
         assert!(one_match(
             entries,
             "12345678-1234-1234-1234-1234567890ab",
@@ -3487,7 +3670,7 @@ mod test {
             3,
             true
         ));
-        assert!(one_match(entries, &entries[4].0.id, None, None, 4, false));
+        assert!(by_id(&entries[4].0.id, 4));
         assert!(one_match(
             entries,
             "12345678-1234-1234-1234-1234567890AC",
@@ -3496,7 +3679,7 @@ mod test {
             4,
             false
         ));
-        assert!(one_match(entries, &entries[5].0.id, None, None, 5, false));
+        assert!(by_id(&entries[5].0.id, 5));
         assert!(one_match(
             entries,
             "123456781234123412341234567890AD",

@@ -222,15 +222,13 @@ pub async fn sync(
         refresh_token,
         |access_token| {
             let access_token = access_token.to_string();
-            Box::pin(async move { sync_once(&access_token).await })
+            Box::pin(async move {
+                let (client, _) = api_client()?;
+                client.sync(&access_token).await
+            })
         },
     )
     .await
-}
-
-async fn sync_once(access_token: &str) -> Result<crate::api::SyncData> {
-    let (client, _) = api_client()?;
-    client.sync(access_token).await
 }
 
 pub fn add(
@@ -243,20 +241,9 @@ pub fn add(
     folder_id: Option<&str>,
 ) -> (Option<RefreshedTokens>, Result<Option<String>>) {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        add_once(access_token, name, data, fields, notes, folder_id)
+        let (client, _) = api_client()?;
+        client.add(access_token, name, data, fields, notes, folder_id)
     })
-}
-
-fn add_once(
-    access_token: &str,
-    name: &str,
-    data: &crate::db::EntryData,
-    fields: &[crate::db::Field],
-    notes: Option<&str>,
-    folder_id: Option<&str>,
-) -> Result<Option<String>> {
-    let (client, _) = api_client()?;
-    client.add(access_token, name, data, fields, notes, folder_id)
 }
 
 pub fn get_cipher(
@@ -288,14 +275,10 @@ pub fn remove(
     id: &str,
 ) -> (Option<RefreshedTokens>, Result<()>) {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        remove_once(access_token, id)
+        let (client, _) = api_client()?;
+        client.remove(access_token, id)?;
+        Ok(())
     })
-}
-
-fn remove_once(access_token: &str, id: &str) -> Result<()> {
-    let (client, _) = api_client()?;
-    client.remove(access_token, id)?;
-    Ok(())
 }
 
 pub fn list_folders(
@@ -303,13 +286,9 @@ pub fn list_folders(
     refresh_token: &str,
 ) -> (Option<RefreshedTokens>, Result<Vec<(String, String)>>) {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        list_folders_once(access_token)
+        let (client, _) = api_client()?;
+        client.folders(access_token)
     })
-}
-
-fn list_folders_once(access_token: &str) -> Result<Vec<(String, String)>> {
-    let (client, _) = api_client()?;
-    client.folders(access_token)
 }
 
 pub fn create_folder(
@@ -318,13 +297,9 @@ pub fn create_folder(
     name: &str,
 ) -> (Option<RefreshedTokens>, Result<String>) {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        create_folder_once(access_token, name)
+        let (client, _) = api_client()?;
+        client.create_folder(access_token, name)
     })
-}
-
-fn create_folder_once(access_token: &str, name: &str) -> Result<String> {
-    let (client, _) = api_client()?;
-    client.create_folder(access_token, name)
 }
 
 // the tokens from a successful refresh. refresh_token is None if the server
@@ -337,6 +312,7 @@ pub struct RefreshedTokens {
 
 impl RefreshedTokens {
     pub fn store(self, db: &mut crate::db::Db) {
+        db.refresh_token_rejected = false;
         db.access_token = Some(self.access_token);
         if let Some(refresh_token) = self.refresh_token {
             db.refresh_token = Some(refresh_token);
@@ -624,5 +600,31 @@ mod tests {
         )
         .unwrap();
         assert!(org_keys.is_empty());
+    }
+
+    #[test]
+    fn test_store_clears_rejected() {
+        let mut db = crate::db::Db {
+            refresh_token: Some("old-refresh".to_string()),
+            refresh_token_rejected: true,
+            ..Default::default()
+        };
+        RefreshedTokens {
+            access_token: "new-access".to_string(),
+            refresh_token: Some("new-refresh".to_string()),
+        }
+        .store(&mut db);
+        assert!(!db.refresh_token_rejected);
+        assert_eq!(db.refresh_token.as_deref(), Some("new-refresh"));
+
+        db.refresh_token_rejected = true;
+        RefreshedTokens {
+            access_token: "newer-access".to_string(),
+            refresh_token: None,
+        }
+        .store(&mut db);
+        assert!(!db.refresh_token_rejected);
+        assert_eq!(db.refresh_token.as_deref(), Some("new-refresh"));
+        assert_eq!(db.access_token.as_deref(), Some("newer-access"));
     }
 }

@@ -5,7 +5,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use super::feed::ListEntry;
 
-fn host(uri: &str) -> String {
+pub(super) fn host(uri: &str) -> String {
     url::Url::parse(uri)
         .ok()
         .and_then(|u| {

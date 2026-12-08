@@ -146,7 +146,8 @@ enum Opt {
             the password and notes. The editor to use is determined \
             by the value of the $VISUAL or $EDITOR environment variables.
             The first line will be saved as the password and the \
-            remainder will be saved as a note."
+            remainder will be saved as a note. If both are empty, \
+            nothing is added."
     )]
     Add {
         #[arg(help = "Name of the password entry")]
@@ -349,6 +350,15 @@ impl Config {
     }
 }
 
+// log messages can carry vault data, so escapes are stripped first
+fn format_log(level: log::Level, msg: &str, width: Option<usize>) -> String {
+    let out = format!("{level}: {}", commands::strip_unprintable(msg));
+    match width {
+        Some(w) => textwrap::fill(&out, w.saturating_sub(1)),
+        None => out,
+    }
+}
+
 fn main() {
     let opt = Opt::try_parse().unwrap_or_else(|e| {
         // clap always starts with the bare name, so add the lock here; only
@@ -366,14 +376,13 @@ fn main() {
         env_logger::Env::default().default_filter_or("info"),
     )
     .format(|buf, record| {
-        if let Some((terminal_size::Width(w), _)) =
-            terminal_size::terminal_size()
-        {
-            let out = format!("{}: {}", record.level(), record.args());
-            writeln!(buf, "{}", textwrap::fill(&out, usize::from(w) - 1))
-        } else {
-            writeln!(buf, "{}: {}", record.level(), record.args())
-        }
+        let width = terminal_size::terminal_size()
+            .map(|(terminal_size::Width(w), _)| usize::from(w));
+        writeln!(
+            buf,
+            "{}",
+            format_log(record.level(), &record.args().to_string(), width)
+        )
     })
     .init();
 
@@ -630,4 +639,16 @@ fn debug_edit(id: &str) -> anyhow::Result<()> {
         }
     );
     actions::sync()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_log_strips() {
+        let out = format_log(log::Level::Warn, "a\x1b]0;x\x07b", Some(80));
+        assert!(!out.contains('\x1b') && !out.contains('\x07'));
+        assert!(out.starts_with("WARN: "));
+    }
 }

@@ -4,10 +4,14 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
 pub fn make_all() -> Result<()> {
     create_dir_all_with_permissions(&cache_dir(), 0o700)?;
-    create_dir_all_with_permissions(&runtime_dir(), 0o700)?;
+    make_runtime()?;
     create_dir_all_with_permissions(&data_dir(), 0o700)?;
 
     Ok(())
+}
+
+pub fn make_runtime() -> Result<()> {
+    create_dir_all_with_permissions(&runtime_dir(), 0o700)
 }
 
 fn create_dir_all_with_permissions(
@@ -114,5 +118,22 @@ pub fn profile() -> String {
     match std::env::var("RBW_PROFILE") {
         Ok(profile) if !profile.is_empty() => format!("rbw-{profile}"),
         _ => "rbw".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_create_dir_sets_0700() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("sub");
+        std::fs::DirBuilder::new().mode(0o755).create(&p).unwrap();
+        create_dir_all_with_permissions(&p, 0o700).unwrap();
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }

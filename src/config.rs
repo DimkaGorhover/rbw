@@ -219,7 +219,11 @@ impl Config {
         let mut slf: Self = serde_json::from_str(&json)
             .map_err(|source| Error::LoadConfigJson { source, file })?;
         if slf.lock_timeout == 0 {
-            log::warn!("lock_timeout must be greater than 0");
+            // once per process: the TUI reloads the config every tick
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                log::warn!("lock_timeout must be greater than 0");
+            });
             slf.lock_timeout = default_lock_timeout();
         }
         Ok(slf)

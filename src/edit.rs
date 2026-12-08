@@ -24,8 +24,10 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
         std::env::var_os(var).unwrap_or_else(|| "/usr/bin/vim".into())
     });
 
-    let dir =
-        tempfile::tempdir().map_err(|err| Error::EditTempFile { err })?;
+    let dir = tempfile::Builder::new()
+        .tempdir_in(temp_parent())
+        .or_else(|_| tempfile::tempdir())
+        .map_err(|err| Error::EditTempFile { err })?;
     let file = dir.path().join("rbw");
     let mut fh = std::fs::File::create(&file)
         .map_err(|err| Error::EditTempFile { err })?;
@@ -34,47 +36,13 @@ pub fn edit(contents: &str, help: &str, existing: bool) -> Result<String> {
         .map_err(|err| Error::EditTempFile { err })?;
     drop(fh);
 
-    let (cmd, args) = if contains_shell_metacharacters(&editor) {
-        let mut cmdline = std::ffi::OsString::new();
-        cmdline.extend([
-            editor.as_ref(),
-            std::ffi::OsStr::new(" "),
-            file.as_os_str(),
-        ]);
-
-        let editor_args = vec![std::ffi::OsString::from("-c"), cmdline];
-        (std::path::Path::new("/bin/sh"), editor_args)
-    } else {
-        let editor = std::path::Path::new(&editor);
-        let mut editor_args = vec![];
-
-        #[allow(clippy::single_match_else)] // more to come
-        match editor.file_name() {
-            Some(editor) => match editor.to_str() {
-                Some("vim" | "nvim") => {
-                    // disable swap, undo and backup files and viminfo for
-                    // password entry
-                    editor_args.push(std::ffi::OsString::from("-ni"));
-                    editor_args.push(std::ffi::OsString::from("NONE"));
-                    editor_args.push(std::ffi::OsString::from("-c"));
-                    editor_args.push(std::ffi::OsString::from(
-                        "set noundofile nobackup nowritebackup",
-                    ));
-                }
-                _ => {
-                    // other editor support welcomed
-                }
-            },
-            None => {
-                return Err(Error::InvalidEditor {
-                    var: var.to_string(),
-                    editor: editor.as_os_str().to_os_string(),
-                })
-            }
-        }
-        editor_args.push(file.clone().into_os_string());
-        (editor, editor_args)
+    let Some((cmd, args)) = editor_command(&editor, &file) else {
+        return Err(Error::InvalidEditor {
+            var: var.to_string(),
+            editor,
+        });
     };
+    let cmd = cmd.as_path();
 
     let mut child = std::process::Command::new(cmd)
         .args(&args)
@@ -130,6 +98,53 @@ impl Drop for IgnoreSignals {
     }
 }
 
+// the runtime dir is private to the user and usually a tmpfs
+fn temp_parent() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+}
+
+// disable swap, undo and backup files and viminfo for password entry
+const VIM_FLAGS: [&str; 4] =
+    ["-ni", "NONE", "-c", "set noundofile nobackup nowritebackup"];
+
+fn is_vim(name: &std::ffi::OsStr) -> bool {
+    matches!(name.to_str(), Some("vi" | "vim" | "nvim"))
+}
+
+fn editor_command(
+    editor: &std::ffi::OsStr,
+    file: &std::path::Path,
+) -> Option<(std::path::PathBuf, Vec<std::ffi::OsString>)> {
+    if contains_shell_metacharacters(editor) {
+        // to_str() is Some, as contains_shell_metacharacters checked
+        let editor = editor.to_str()?.trim_start();
+        let (first, rest) = editor
+            .split_once(char::is_whitespace)
+            .unwrap_or((editor, ""));
+        let name = std::path::Path::new(first).file_name()?;
+        let mut cmdline = std::ffi::OsString::from(first);
+        if is_vim(name) {
+            cmdline
+                .push(" -ni NONE -c 'set noundofile nobackup nowritebackup'");
+        }
+        cmdline.push(" ");
+        cmdline.push(rest);
+        cmdline.push(" ");
+        cmdline.push(file);
+        Some(("/bin/sh".into(), vec!["-c".into(), cmdline]))
+    } else {
+        let path = std::path::Path::new(editor);
+        let mut args = vec![];
+        if is_vim(path.file_name()?) {
+            args.extend(VIM_FLAGS.map(std::ffi::OsString::from));
+        }
+        args.push(file.as_os_str().to_owned());
+        Some((path.to_path_buf(), args))
+    }
+}
+
 fn contains_shell_metacharacters(cmd: &std::ffi::OsStr) -> bool {
     cmd.to_str()
         .is_some_and(|s| s.contains(&[' ', '$', '\'', '"'][..]))
@@ -138,6 +153,35 @@ fn contains_shell_metacharacters(cmd: &std::ffi::OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_editor_command() {
+        let f = std::path::Path::new("/t/rbw");
+        let vim = |c: &str| {
+            let mut a: Vec<std::ffi::OsString> =
+                VIM_FLAGS.map(Into::into).into();
+            a.push("/t/rbw".into());
+            (std::path::PathBuf::from(c), a)
+        };
+        let sh = |c: &str| {
+            Some((
+                std::path::PathBuf::from("/bin/sh"),
+                vec!["-c".into(), std::ffi::OsString::from(c)],
+            ))
+        };
+        let cmd = |e: &str| editor_command(e.as_ref(), f);
+        assert_eq!(cmd("vi"), Some(vim("vi")));
+        assert_eq!(cmd("/usr/bin/vim"), Some(vim("/usr/bin/vim")));
+        assert_eq!(
+            cmd("vim -f"),
+            sh("vim -ni NONE -c 'set noundofile nobackup nowritebackup' -f /t/rbw")
+        );
+        assert_eq!(cmd("nano"), Some(("nano".into(), vec!["/t/rbw".into()])));
+        assert_eq!(cmd("code --wait"), sh("code --wait /t/rbw"));
+        assert_eq!(cmd(" vim -f"), cmd("vim -f"));
+        assert_eq!(cmd(" "), None);
+        assert_eq!(cmd(""), None);
+    }
 
     const SIGS: [libc::c_int; 3] =
         [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
