@@ -213,10 +213,16 @@ pub fn prf_unlock<S: std::hash::BuildHasher>(
     unlock_with_user_key(key, protected_private_key, protected_org_keys)
 }
 
-pub async fn sync(
+// on_tokens gets the rotated tokens before the /sync request, so the
+// caller can save them: the old refresh token may already be consumed
+pub async fn sync<H>(
     access_token: &str,
     refresh_token: &str,
-) -> (Option<RefreshedTokens>, Result<crate::api::SyncData>) {
+    on_tokens: H,
+) -> (Option<RefreshedTokens>, Result<crate::api::SyncData>)
+where
+    H: Fn(RefreshedTokens) -> BoxFuture<()> + Send + Sync,
+{
     with_exchange_refresh_token_async(
         access_token,
         refresh_token,
@@ -227,9 +233,20 @@ pub async fn sync(
                 client.sync(&access_token).await
             })
         },
+        |refresh_token| {
+            let refresh_token = refresh_token.to_string();
+            Box::pin(async move {
+                exchange_refresh_token_async(&refresh_token).await
+            })
+        },
+        on_tokens,
     )
     .await
 }
+
+/// A boxed future that resolves to `Result<T>` (not a plain `T`).
+pub type BoxFuture<T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>;
 
 pub fn add(
     access_token: &str,
@@ -345,25 +362,27 @@ where
     }
 }
 
-async fn with_exchange_refresh_token_async<F, T>(
+async fn with_exchange_refresh_token_async<F, T, E, H>(
     access_token: &str,
     refresh_token: &str,
     f: F,
+    exchange: E,
+    on_tokens: H,
 ) -> (Option<RefreshedTokens>, Result<T>)
 where
-    F: Fn(
-            &str,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<T>> + Send>,
-        > + Send
-        + Sync,
+    F: Fn(&str) -> BoxFuture<T> + Send + Sync,
+    E: Fn(&str) -> BoxFuture<RefreshedTokens> + Send + Sync,
+    H: Fn(RefreshedTokens) -> BoxFuture<()> + Send + Sync,
     T: Send,
 {
     match f(access_token).await {
         Ok(t) => (None, Ok(t)),
         Err(Error::RequestUnauthorized) => {
-            match exchange_refresh_token_async(refresh_token).await {
+            match exchange(refresh_token).await {
                 Ok(tokens) => {
+                    if let Err(e) = on_tokens(tokens.clone()).await {
+                        return (Some(tokens), Err(e));
+                    }
                     let res = f(&tokens.access_token).await;
                     (Some(tokens), res)
                 }
@@ -626,5 +645,67 @@ mod tests {
         assert!(!db.refresh_token_rejected);
         assert_eq!(db.refresh_token.as_deref(), Some("new-refresh"));
         assert_eq!(db.access_token.as_deref(), Some("newer-access"));
+    }
+
+    // the rotated tokens must be saved before the retry: if the process
+    // dies during the retry, the old refresh token is already consumed
+    #[tokio::test]
+    async fn test_tokens_handed_off_before_retry() {
+        use std::sync::{Arc, Mutex};
+
+        async fn run(
+            fail_handoff: bool,
+        ) -> (Vec<&'static str>, Option<RefreshedTokens>, Result<()>)
+        {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let (f_log, h_log) = (log.clone(), log.clone());
+            let (tokens, res) = with_exchange_refresh_token_async(
+                "old-access",
+                "old-refresh",
+                move |access_token| {
+                    let log = f_log.clone();
+                    let first = access_token == "old-access";
+                    Box::pin(async move {
+                        if first {
+                            return Err(Error::RequestUnauthorized);
+                        }
+                        log.lock().unwrap().push("retry");
+                        Ok(())
+                    })
+                },
+                |_| {
+                    Box::pin(async {
+                        Ok(RefreshedTokens {
+                            access_token: "new-access".to_string(),
+                            refresh_token: Some("new-refresh".to_string()),
+                        })
+                    })
+                },
+                move |tokens| {
+                    let log = h_log.clone();
+                    assert_eq!(tokens.access_token, "new-access");
+                    Box::pin(async move {
+                        log.lock().unwrap().push("handoff");
+                        if fail_handoff {
+                            return Err(Error::RequestUnauthorized);
+                        }
+                        Ok(())
+                    })
+                },
+            )
+            .await;
+            let log = log.lock().unwrap().clone();
+            (log, tokens, res)
+        }
+
+        let (log, tokens, res) = run(false).await;
+        assert_eq!(log, ["handoff", "retry"]);
+        assert_eq!(tokens.unwrap().access_token, "new-access");
+        assert!(res.is_ok());
+
+        let (log, tokens, res) = run(true).await;
+        assert_eq!(log, ["handoff"]);
+        assert_eq!(tokens.unwrap().access_token, "new-access");
+        assert!(matches!(res, Err(Error::RequestUnauthorized)));
     }
 }

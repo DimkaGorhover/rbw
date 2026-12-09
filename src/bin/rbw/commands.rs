@@ -1386,6 +1386,38 @@ pub fn get(
     Ok(())
 }
 
+/// Keep a vault value on one tab-separated line.
+fn row_cell(v: &str) -> String {
+    v.replace(['\t', '\n', '\r'], " ")
+}
+
+fn list_row(entry: &DecryptedListCipher, fields: &[ListField]) -> String {
+    let values: Vec<String> = fields
+        .iter()
+        .map(|field| {
+            let v = match field {
+                ListField::Id => entry.id.clone(),
+                ListField::Name => entry.name.clone().unwrap_or_default(),
+                ListField::User => entry.user.clone().unwrap_or_default(),
+                ListField::Folder => entry.folder.clone().unwrap_or_default(),
+                ListField::Uri => {
+                    // "uri" is not listed in the TryFrom
+                    // implementation, so there's no way to try to
+                    // print it (and it's not clear what that would
+                    // look like, since it's a list and not a single
+                    // string)
+                    unreachable!()
+                }
+                ListField::EntryType => {
+                    entry.entry_type.clone().unwrap_or_default()
+                }
+            };
+            row_cell(&v)
+        })
+        .collect();
+    values.join("\t")
+}
+
 fn print_entry_list(
     entries: &[DecryptedListCipher],
     fields: &[ListField],
@@ -1397,45 +1429,12 @@ fn print_entry_list(
         println!("{}", raw_json(&json, stdout_is_terminal()));
     } else {
         for entry in entries {
-            let values: Vec<String> = fields
-                .iter()
-                .map(|field| match field {
-                    ListField::Id => entry.id.clone(),
-                    ListField::Name => entry.name.as_ref().map_or_else(
-                        String::new,
-                        std::string::ToString::to_string,
-                    ),
-                    ListField::User => entry.user.as_ref().map_or_else(
-                        String::new,
-                        std::string::ToString::to_string,
-                    ),
-                    ListField::Folder => entry.folder.as_ref().map_or_else(
-                        String::new,
-                        std::string::ToString::to_string,
-                    ),
-                    ListField::Uri => {
-                        // "uri" is not listed in the TryFrom
-                        // implementation, so there's no way to try to
-                        // print it (and it's not clear what that would
-                        // look like, since it's a list and not a single
-                        // string)
-                        unreachable!()
-                    }
-                    ListField::EntryType => {
-                        entry.entry_type.as_ref().map_or_else(
-                            String::new,
-                            std::string::ToString::to_string,
-                        )
-                    }
-                })
-                .collect();
-
             // write to stdout but don't panic when pipe get's closed
             // this happens when piping stdout in a shell
             match writeln!(
                 &mut std::io::stdout(),
                 "{}",
-                for_terminal(&values.join("\t"))
+                for_terminal(&list_row(entry, fields))
             ) {
                 Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
                     Ok(())
@@ -1580,59 +1579,72 @@ fn entry_desc(needle: &Needle, user: Option<&str>) -> String {
     )
 }
 
-// `secrets` runs after the name and username are encrypted and returns the
-// already encrypted (password, notes)
-fn add_login(
+pub fn login_draft(
+    name: &str,
+    username: Option<&str>,
+    uris: &[(String, Option<rbw::api::UriMatchType>)],
+    password: Option<&str>,
+    notes: Option<&str>,
+    folder_id: Option<String>,
+) -> crate::draft::Draft {
+    let text = |s: Option<&str>| {
+        zeroize::Zeroizing::new(s.unwrap_or_default().to_string())
+    };
+    crate::draft::Draft {
+        kind: crate::draft::DraftKind::Login,
+        name: text(Some(name)),
+        username: text(username),
+        password: text(password),
+        totp: text(None),
+        notes: text(notes),
+        uris: uris
+            .iter()
+            .map(|(uri, match_type)| crate::draft::DraftUri {
+                uri: zeroize::Zeroizing::new(uri.clone()),
+                match_type: *match_type,
+                origin: None,
+            })
+            .collect(),
+        fields: vec![],
+        folder_id,
+    }
+}
+
+fn check_name(name: &str) -> anyhow::Result<()> {
+    if name.trim().is_empty() {
+        anyhow::bail!("name is required");
+    }
+    Ok(())
+}
+
+// the folder lookup runs here, after the editor, so an aborted add creates
+// no folder and the folder calls use current tokens
+fn create_login(
     name: &str,
     username: Option<&str>,
     uris: &[(String, Option<rbw::api::UriMatchType>)],
     folder: Option<&str>,
-    secrets: impl FnOnce() -> anyhow::Result<(Option<String>, Option<String>)>,
+    password: Option<&str>,
+    notes: Option<&str>,
 ) -> anyhow::Result<()> {
-    unlock()?;
-
     let mut db = load_db()?;
-
-    let name = crate::actions::encrypt(name, None)?;
-
-    let username = username
-        .map(|username| crate::actions::encrypt(username, None))
-        .transpose()?;
-
-    let (password, notes) = secrets()?;
-    let uris: Vec<_> = uris
-        .iter()
-        .map(|uri| {
-            Ok(rbw::db::Uri {
-                uri: crate::actions::encrypt(&uri.0, None)?,
-                match_type: uri.1,
-            })
-        })
-        .collect::<anyhow::Result<_>>()?;
-
     let folder_id = folder.map(|f| folder_id(&mut db, f)).transpose()?;
-
-    let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, res) = rbw::actions::add(
-        access_token,
-        refresh_token,
-        &name,
-        &rbw::db::EntryData::Login {
-            username,
-            password,
-            uris,
-            totp: None,
-        },
-        &[],
-        notes.as_deref(),
-        folder_id.as_deref(),
-    );
-    store_tokens(&mut db, tokens)?;
-    res?;
-
-    crate::actions::sync()?;
-
-    Ok(())
+    let draft = login_draft(name, username, uris, password, notes, folder_id);
+    match create(&draft) {
+        Ok(created) => {
+            if let Some(warning) = created.warning {
+                eprintln!("{warning}");
+            }
+            crate::actions::sync()
+        }
+        Err(e) => {
+            if e.is::<crate::draft::MayExist>() {
+                // so an item the server did create shows up
+                let _ = crate::actions::sync();
+            }
+            Err(e)
+        }
+    }
 }
 
 fn check_not_empty(
@@ -1651,19 +1663,21 @@ pub fn add(
     uris: &[(String, Option<rbw::api::UriMatchType>)],
     folder: Option<&str>,
 ) -> anyhow::Result<()> {
-    add_login(name, username, uris, folder, || {
-        let contents = rbw::edit::edit("", HELP_PW, false)?;
+    check_name(name)?;
+    unlock()?;
 
-        let (password, notes) = parse_editor(&contents, HELP_PW);
-        check_not_empty(password.as_deref(), notes.as_deref())?;
-        let password = password
-            .map(|password| crate::actions::encrypt(&password, None))
-            .transpose()?;
-        let notes = notes
-            .map(|notes| crate::actions::encrypt(&notes, None))
-            .transpose()?;
-        Ok((password, notes))
-    })
+    let contents = rbw::edit::edit("", HELP_PW, false)?;
+    let (password, notes) = parse_editor(&contents, HELP_PW);
+    check_not_empty(password.as_deref(), notes.as_deref())?;
+
+    create_login(
+        name,
+        username,
+        uris,
+        folder,
+        password.as_deref(),
+        notes.as_deref(),
+    )
 }
 
 // creates the item as drafted; never prompts (no unlock, no folder lookup
@@ -1707,6 +1721,7 @@ pub fn folders() -> anyhow::Result<Vec<(String, String)>> {
 pub fn edit_open(
     id: &str,
     prompt: bool,
+    hint: &str,
 ) -> anyhow::Result<crate::draft::Opened> {
     let mut db = load_db()?;
     let (access_token, refresh_token) = logged_in_tokens(&db)?;
@@ -1720,7 +1735,7 @@ pub fn edit_open(
     crate::draft::check_open(
         &cipher,
         db.entries.iter().find(|e| e.id == id),
-        "Ctrl+S to sync, then F2",
+        hint,
     )?;
     let plain = crate::actions::decrypt_many(
         crate::draft::decrypt_items(&cipher),
@@ -1790,16 +1805,37 @@ pub fn generate(
     len: usize,
     ty: rbw::pwgen::Type,
 ) -> anyhow::Result<()> {
+    if let Some(name) = name {
+        check_name(name)?;
+        unlock()?;
+    }
+
     let password = rbw::pwgen::pwgen(ty, len)?;
     println!("{}", *password);
 
     if let Some(name) = name {
-        add_login(name, username, uris, folder, || {
-            Ok((Some(crate::actions::encrypt(&password, None)?), None))
-        })?;
+        create_login(name, username, uris, folder, Some(&password), None)?;
     }
 
     Ok(())
+}
+
+fn refuse_uri(needle: &Needle) -> anyhow::Result<()> {
+    if matches!(needle, Needle::Uri(_)) {
+        anyhow::bail!("rm and edit take a name or UUID: use the item's UUID");
+    }
+    Ok(())
+}
+
+pub const EDIT_HINT: &str = "run `rbw sync`, then edit again";
+
+// a stale save gets the same hint a stale open does
+fn with_edit_hint(e: anyhow::Error) -> anyhow::Error {
+    if e.is::<crate::draft::Stale>() {
+        anyhow::anyhow!("{e}: {EDIT_HINT}")
+    } else {
+        e
+    }
 }
 
 pub fn edit(
@@ -1808,9 +1844,10 @@ pub fn edit(
     folder: Option<&str>,
     ignore_case: bool,
 ) -> anyhow::Result<()> {
+    refuse_uri(&name)?;
     unlock()?;
 
-    let mut db = load_db()?;
+    let db = load_db()?;
 
     let desc = entry_desc(&name, username);
 
@@ -1825,123 +1862,52 @@ pub fn edit(
     )
     .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
-    // edit the entry as the server currently has it, and only change the
-    // values that were edited, so that everything else (including anything
-    // rbw doesn't know about, like passkeys or attachments) is sent back
-    // untouched
-    let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, res) =
-        rbw::actions::get_cipher(access_token, refresh_token, &entry.id);
-    store_tokens(&mut db, tokens)?;
-    let mut cipher = res?;
-    if !cipher.is_object() {
-        return Err(anyhow::anyhow!("unexpected response from the server"));
-    }
-    crate::draft::check_open(
-        &cipher,
-        Some(&entry),
-        "run `rbw sync`, then edit again",
-    )?;
-
-    let entry_key = cipher["key"].as_str().map(str::to_string);
-    let org_id = cipher["organizationId"].as_str().map(str::to_string);
-    let decrypt = |cipherstring: &serde_json::Value| {
-        cipherstring
-            .as_str()
-            .map(|cipherstring| {
-                crate::actions::decrypt(
-                    cipherstring,
-                    entry_key.as_deref(),
-                    org_id.as_deref(),
-                )
-            })
-            .transpose()
-    };
-    let encrypt = |plaintext: Option<String>| {
-        plaintext.map_or(Ok(serde_json::Value::Null), |plaintext| {
-            crate::actions::encrypt_with_key(
-                &plaintext,
-                entry_key.as_deref(),
-                org_id.as_deref(),
-            )
-            .map(serde_json::Value::String)
-        })
-    };
-
-    let old_notes = decrypt(&cipher["notes"])?;
-    let new_notes = match cipher["type"].as_u64() {
-        Some(1) => {
-            let old_password = decrypt(&cipher["login"]["password"])?;
-            check_editable_password(old_password.as_deref().unwrap_or(""))?;
-            let sent =
-                edit_contents(old_password.as_deref(), old_notes.as_deref());
-
+    let opened = edit_open(&entry.id, true, EDIT_HINT)?;
+    let old = &opened.draft;
+    // fail before the editor opens, not after the user has typed
+    check_name(&old.name)?;
+    let mut new = old.clone();
+    let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    match old.kind {
+        crate::draft::DraftKind::Login => {
+            check_editable_password(&old.password)?;
+            let sent = edit_contents(
+                non_empty(&old.password).as_deref(),
+                non_empty(&old.notes).as_deref(),
+            );
             let contents = rbw::edit::edit(&sent, HELP_PW, true)?;
             if unchanged(&sent, HELP_PW, &contents) {
                 eprintln!("no changes");
                 return Ok(());
             }
-            let (new_password, new_notes) = parse_editor(&contents, HELP_PW);
-
-            // an empty and a missing password are the same here
-            if new_password.as_deref().unwrap_or("")
-                != old_password.as_deref().unwrap_or("")
-            {
-                crate::draft::set_password(
-                    &mut cipher,
-                    encrypt(new_password)?,
-                    &humantime::format_rfc3339(std::time::SystemTime::now())
-                        .to_string(),
-                );
-            }
-            new_notes
+            let (password, notes) = parse_editor(&contents, HELP_PW);
+            new.password = password.unwrap_or_default().into();
+            new.notes = notes.unwrap_or_default().into();
         }
-        Some(2) => {
-            let editor_content = old_notes.as_ref().map_or_else(
-                || "\n".to_string(),
-                |notes| format!("{notes}\n"),
-            );
-            let contents =
-                rbw::edit::edit(&editor_content, HELP_NOTES, true)?;
-            if unchanged(&editor_content, HELP_NOTES, &contents) {
+        crate::draft::DraftKind::SecureNote => {
+            let sent = format!("{}\n", *old.notes);
+            let contents = rbw::edit::edit(&sent, HELP_NOTES, true)?;
+            if unchanged(&sent, HELP_NOTES, &contents) {
                 eprintln!("no changes");
                 return Ok(());
             }
-
             // prepend blank line to be parsed as pw by `parse_editor`
             let (_, notes) =
                 parse_editor(&format!("\n{contents}\n"), HELP_NOTES);
-            notes
+            new.notes = notes.unwrap_or_default().into();
         }
-        Some(_) => {
-            return Err(anyhow::anyhow!(
-                "modifications are only supported for login and note entries"
-            ));
-        }
-        None => {
-            return Err(anyhow::anyhow!(
-                "failed to find the type of the entry in the server response"
-            ));
-        }
-    };
-    if new_notes != old_notes {
-        cipher["notes"] = encrypt(new_notes)?;
     }
 
-    prepare_cipher_update(&mut cipher);
-
-    let (access_token, refresh_token) = api_tokens(&db);
-    let (tokens, res) = rbw::actions::update_cipher(
-        access_token,
-        refresh_token,
-        &entry.id,
-        &cipher,
-    );
-    store_tokens(&mut db, tokens)?;
-    res?;
-
-    crate::actions::sync()?;
-    Ok(())
+    let updated = update(&entry.id, &opened.cipher, old, &new)
+        .map_err(with_edit_hint)?;
+    if !updated.changed {
+        eprintln!("no changes");
+        return Ok(());
+    }
+    if let Some(warning) = updated.warning {
+        eprintln!("{warning}");
+    }
+    crate::actions::sync()
 }
 
 pub fn remove(
@@ -1950,6 +1916,7 @@ pub fn remove(
     folder: Option<&str>,
     ignore_case: bool,
 ) -> anyhow::Result<()> {
+    refuse_uri(&name)?;
     unlock()?;
 
     let mut db = load_db()?;
@@ -2278,6 +2245,11 @@ fn find_entry_raw(
             if matches.len() == 1 {
                 return Ok(matches[0].clone());
             }
+            // several exact matches are ambiguous; a substring match must not
+            // be tried instead
+            if exact && matches.len() > 1 {
+                break;
+            }
         }
     }
 
@@ -2303,25 +2275,6 @@ fn find_entry_raw(
             .collect();
         let entries = entries.join(", ");
         Err(anyhow::anyhow!("multiple entries found: {entries}"))
-    }
-}
-
-fn decrypt_field(
-    name: Field,
-    field: Option<&str>,
-    entry_key: Option<&str>,
-    org_id: Option<&str>,
-) -> Option<String> {
-    let field = field
-        .as_ref()
-        .map(|field| crate::actions::decrypt(field, entry_key, org_id))
-        .transpose();
-    match field {
-        Ok(field) => field,
-        Err(e) => {
-            log::warn!("failed to decrypt {name}: {e}");
-            None
-        }
     }
 }
 
@@ -2604,128 +2557,54 @@ fn search_text_cipherstrings(entry: &rbw::db::Entry) -> Vec<(Part, &str)> {
         .collect()
 }
 
-fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
-    // folder name should always be decrypted with the local key because
-    // folders are local to a specific user's vault, not the organization
-    let folder = entry
-        .folder
-        .as_ref()
-        .map(|folder| crate::actions::decrypt(folder, None, None))
-        .transpose();
-    let folder = match folder {
-        Ok(folder) => folder,
-        Err(e) => {
-            log::warn!("failed to decrypt folder name: {e}");
-            None
-        }
-    };
-    let fields: Vec<anyhow::Result<_>> = entry
-        .fields
-        .iter()
-        .map(|field| {
-            Ok(DecryptedField {
-                name: field
-                    .name
-                    .as_ref()
-                    .map(|name| {
-                        crate::actions::decrypt(
-                            name,
-                            entry.key.as_deref(),
-                            entry.org_id.as_deref(),
-                        )
-                    })
-                    .transpose()?,
-                value: field
-                    .value
-                    .as_ref()
-                    .map(|value| {
-                        crate::actions::decrypt(
-                            value,
-                            entry.key.as_deref(),
-                            entry.org_id.as_deref(),
-                        )
-                    })
-                    .transpose()?,
-                ty: field.ty,
-            })
-        })
-        .collect();
-    let fields = keep_decrypted(&entry.id, fields)?;
-    let notes = entry
-        .notes
-        .as_ref()
-        .map(|notes| {
-            crate::actions::decrypt(
-                notes,
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            )
-        })
-        .transpose();
-    let notes = match notes {
-        Ok(notes) => notes,
-        Err(e) => {
-            log::warn!("failed to decrypt notes: {e}");
-            None
-        }
-    };
-    let history: Vec<anyhow::Result<_>> = entry
-        .history
-        .iter()
-        .map(|history_entry| -> anyhow::Result<_> {
-            Ok(DecryptedHistoryEntry {
-                last_used_date: history_entry.last_used_date.clone(),
-                password: crate::actions::decrypt(
-                    &history_entry.password,
-                    entry.key.as_deref(),
-                    entry.org_id.as_deref(),
-                )?,
-            })
-        })
-        .collect();
-    let history = keep_decrypted(&entry.id, history)?;
+// which `DecryptedCipher` value a `cipher_items` item fills
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    // a failure is an error
+    Name,
+    // a failure drops the value with a warning
+    Folder,
+    Data(Field),
+    Uri(Option<rbw::api::UriMatchType>),
+    FieldName(usize),
+    FieldValue(usize),
+    Notes,
+    History(usize),
+}
 
+// every encrypted value of the entry, for one agent round trip
+fn cipher_items(
+    entry: &rbw::db::Entry,
+) -> (Vec<rbw::protocol::DecryptItem>, Vec<Slot>) {
+    let mut out = vec![(Slot::Name, entry_item(entry, &entry.name))];
+    if let Some(folder) = &entry.folder {
+        // folder name should always be decrypted with the local key because
+        // folders are local to a specific user's vault, not the organization
+        out.push((
+            Slot::Folder,
+            rbw::protocol::DecryptItem {
+                cipherstring: folder.clone(),
+                entry_key: None,
+                org_id: None,
+            },
+        ));
+    }
     let data = match &entry.data {
         rbw::db::EntryData::Login {
             username,
             password,
             totp,
             uris,
-        } => DecryptedData::Login {
-            username: decrypt_field(
-                Field::Username,
-                username.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            password: decrypt_field(
-                Field::Password,
-                password.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            totp: decrypt_field(
-                Field::Totp,
-                totp.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            uris: uris
-                .iter()
-                .map(|s| {
-                    decrypt_field(
-                        Field::Uris,
-                        Some(&s.uri),
-                        entry.key.as_deref(),
-                        entry.org_id.as_deref(),
-                    )
-                    .map(|uri| DecryptedUri {
-                        uri,
-                        match_type: s.match_type,
-                    })
-                })
-                .collect(),
-        },
+        } => {
+            out.extend(uris.iter().map(|uri| {
+                (Slot::Uri(uri.match_type), entry_item(entry, &uri.uri))
+            }));
+            vec![
+                (Field::Username, username),
+                (Field::Password, password),
+                (Field::Totp, totp),
+            ]
+        }
         rbw::db::EntryData::Card {
             cardholder_name,
             number,
@@ -2733,44 +2612,14 @@ fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
             exp_month,
             exp_year,
             code,
-        } => DecryptedData::Card {
-            cardholder_name: decrypt_field(
-                Field::Cardholder,
-                cardholder_name.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            number: decrypt_field(
-                Field::CardNumber,
-                number.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            brand: decrypt_field(
-                Field::Brand,
-                brand.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            exp_month: decrypt_field(
-                Field::ExpMonth,
-                exp_month.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            exp_year: decrypt_field(
-                Field::ExpYear,
-                exp_year.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            code: decrypt_field(
-                Field::Cvv,
-                code.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-        },
+        } => vec![
+            (Field::Cardholder, cardholder_name),
+            (Field::CardNumber, number),
+            (Field::Brand, brand),
+            (Field::ExpMonth, exp_month),
+            (Field::ExpYear, exp_year),
+            (Field::Cvv, code),
+        ],
         rbw::db::EntryData::Identity {
             title,
             first_name,
@@ -2789,150 +2638,190 @@ fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
             license_number,
             passport_number,
             username,
-        } => DecryptedData::Identity {
-            title: decrypt_field(
-                Field::Title,
-                title.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            first_name: decrypt_field(
-                Field::FirstName,
-                first_name.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            middle_name: decrypt_field(
-                Field::MiddleName,
-                middle_name.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            last_name: decrypt_field(
-                Field::LastName,
-                last_name.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            address1: decrypt_field(
-                Field::Address1,
-                address1.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            address2: decrypt_field(
-                Field::Address2,
-                address2.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            address3: decrypt_field(
-                Field::Address3,
-                address3.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            city: decrypt_field(
-                Field::City,
-                city.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            state: decrypt_field(
-                Field::State,
-                state.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            postal_code: decrypt_field(
-                Field::PostalCode,
-                postal_code.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            country: decrypt_field(
-                Field::Country,
-                country.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            phone: decrypt_field(
-                Field::Phone,
-                phone.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            email: decrypt_field(
-                Field::Email,
-                email.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            ssn: decrypt_field(
-                Field::Ssn,
-                ssn.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            license_number: decrypt_field(
-                Field::License,
-                license_number.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            passport_number: decrypt_field(
-                Field::Passport,
-                passport_number.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            username: decrypt_field(
-                Field::Username,
-                username.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-        },
-        rbw::db::EntryData::SecureNote => DecryptedData::SecureNote {},
+        } => vec![
+            (Field::Title, title),
+            (Field::FirstName, first_name),
+            (Field::MiddleName, middle_name),
+            (Field::LastName, last_name),
+            (Field::Address1, address1),
+            (Field::Address2, address2),
+            (Field::Address3, address3),
+            (Field::City, city),
+            (Field::State, state),
+            (Field::PostalCode, postal_code),
+            (Field::Country, country),
+            (Field::Phone, phone),
+            (Field::Email, email),
+            (Field::Ssn, ssn),
+            (Field::License, license_number),
+            (Field::Passport, passport_number),
+            (Field::Username, username),
+        ],
+        rbw::db::EntryData::SecureNote => vec![],
         rbw::db::EntryData::SshKey {
             public_key,
             fingerprint,
             private_key,
-        } => DecryptedData::SshKey {
-            public_key: decrypt_field(
-                Field::PublicKey,
-                public_key.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            fingerprint: decrypt_field(
-                Field::Fingerprint,
-                fingerprint.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
-            private_key: decrypt_field(
-                Field::PrivateKey,
-                private_key.as_deref(),
-                entry.key.as_deref(),
-                entry.org_id.as_deref(),
-            ),
+        } => vec![
+            (Field::PublicKey, public_key),
+            (Field::Fingerprint, fingerprint),
+            (Field::PrivateKey, private_key),
+        ],
+    };
+    out.extend(data.into_iter().filter_map(|(field, value)| {
+        value
+            .as_deref()
+            .map(|value| (Slot::Data(field), entry_item(entry, value)))
+    }));
+    if let Some(notes) = &entry.notes {
+        out.push((Slot::Notes, entry_item(entry, notes)));
+    }
+    for (i, field) in entry.fields.iter().enumerate() {
+        if let Some(name) = &field.name {
+            out.push((Slot::FieldName(i), entry_item(entry, name)));
+        }
+        if let Some(value) = &field.value {
+            out.push((Slot::FieldValue(i), entry_item(entry, value)));
+        }
+    }
+    for (i, history) in entry.history.iter().enumerate() {
+        out.push((Slot::History(i), entry_item(entry, &history.password)));
+    }
+    let (slots, items) = out.into_iter().unzip();
+    (items, slots)
+}
+
+fn fill_cipher(
+    entry: &rbw::db::Entry,
+    slots: Vec<Slot>,
+    results: Vec<Result<String, String>>,
+) -> anyhow::Result<DecryptedCipher> {
+    let mut name = None;
+    let mut folder = None;
+    let mut data = std::collections::HashMap::new();
+    let mut uris = vec![];
+    let unset = || -> Vec<Result<Option<String>, _>> {
+        entry.fields.iter().map(|_| Ok(None)).collect()
+    };
+    let mut field_names = unset();
+    let mut field_values = unset();
+    let mut notes = None;
+    let mut history = vec![];
+    for (slot, res) in slots.into_iter().zip(results) {
+        let res = res.map_err(crate::actions::DecryptRejected);
+        match slot {
+            Slot::Name => name = Some(res?),
+            Slot::Folder => match res {
+                Ok(f) => folder = Some(f),
+                Err(e) => log::warn!("failed to decrypt folder name: {e}"),
+            },
+            Slot::Data(field) => match res {
+                Ok(v) => {
+                    data.insert(field, v);
+                }
+                Err(e) => log::warn!("failed to decrypt {field}: {e}"),
+            },
+            Slot::Uri(match_type) => match res {
+                Ok(uri) => uris.push(DecryptedUri { uri, match_type }),
+                Err(e) => {
+                    log::warn!("failed to decrypt {}: {e}", Field::Uris);
+                }
+            },
+            Slot::FieldName(i) => field_names[i] = res.map(Some),
+            Slot::FieldValue(i) => field_values[i] = res.map(Some),
+            Slot::Notes => match res {
+                Ok(n) => notes = Some(n),
+                Err(e) => log::warn!("failed to decrypt notes: {e}"),
+            },
+            Slot::History(i) => {
+                history.push(res.map_err(Into::into).map(|password| {
+                    DecryptedHistoryEntry {
+                        last_used_date: entry.history[i]
+                            .last_used_date
+                            .clone(),
+                        password,
+                    }
+                }));
+            }
+        }
+    }
+    // a field with a name or value it cannot decrypt is skipped whole
+    let fields = entry
+        .fields
+        .iter()
+        .zip(field_names.into_iter().zip(field_values))
+        .map(|(field, (name, value))| -> anyhow::Result<_> {
+            Ok(DecryptedField {
+                name: name?,
+                value: value?,
+                ty: field.ty,
+            })
+        })
+        .collect();
+    let fields = keep_decrypted(&entry.id, fields)?;
+    let history = keep_decrypted(&entry.id, history)?;
+
+    let mut get = |field| data.remove(&field);
+    let data = match &entry.data {
+        rbw::db::EntryData::Login { .. } => DecryptedData::Login {
+            username: get(Field::Username),
+            password: get(Field::Password),
+            totp: get(Field::Totp),
+            // one bad URI skips only itself; none at all is no field
+            uris: (!uris.is_empty()).then_some(uris),
+        },
+        rbw::db::EntryData::Card { .. } => DecryptedData::Card {
+            cardholder_name: get(Field::Cardholder),
+            number: get(Field::CardNumber),
+            brand: get(Field::Brand),
+            exp_month: get(Field::ExpMonth),
+            exp_year: get(Field::ExpYear),
+            code: get(Field::Cvv),
+        },
+        rbw::db::EntryData::Identity { .. } => DecryptedData::Identity {
+            title: get(Field::Title),
+            first_name: get(Field::FirstName),
+            middle_name: get(Field::MiddleName),
+            last_name: get(Field::LastName),
+            address1: get(Field::Address1),
+            address2: get(Field::Address2),
+            address3: get(Field::Address3),
+            city: get(Field::City),
+            state: get(Field::State),
+            postal_code: get(Field::PostalCode),
+            country: get(Field::Country),
+            phone: get(Field::Phone),
+            email: get(Field::Email),
+            ssn: get(Field::Ssn),
+            license_number: get(Field::License),
+            passport_number: get(Field::Passport),
+            username: get(Field::Username),
+        },
+        rbw::db::EntryData::SecureNote => DecryptedData::SecureNote {},
+        rbw::db::EntryData::SshKey { .. } => DecryptedData::SshKey {
+            public_key: get(Field::PublicKey),
+            fingerprint: get(Field::Fingerprint),
+            private_key: get(Field::PrivateKey),
         },
     };
 
     Ok(DecryptedCipher {
         id: entry.id.clone(),
         folder,
-        name: crate::actions::decrypt(
-            &entry.name,
-            entry.key.as_deref(),
-            entry.org_id.as_deref(),
-        )?,
+        // cipher_items always sends the name
+        name: name.unwrap_or_default(),
         data,
         fields,
         notes,
         history,
     })
+}
+
+fn decrypt_cipher(entry: &rbw::db::Entry) -> anyhow::Result<DecryptedCipher> {
+    let (items, slots) = cipher_items(entry);
+    // decrypt_many checks one plaintext came back per item
+    let results = crate::actions::decrypt_many(items, true)?;
+    fill_cipher(entry, slots, results)
 }
 
 // unwrap is safe here because unlock() is guaranteed to populate these or
@@ -2976,7 +2865,7 @@ fn edit_contents(password: Option<&str>, notes: Option<&str>) -> String {
 }
 
 fn check_editable_password(password: &str) -> anyhow::Result<()> {
-    if password.contains('\n') {
+    if password.contains(['\n', '\r']) {
         return Err(anyhow::anyhow!(
             "this password has a line break: edit it in `rbw tui` or the web vault"
         ));
@@ -3043,6 +2932,84 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_login_draft() {
+        let draft = login_draft(
+            "github ",
+            Some("me"),
+            &[("https://github.com".into(), None)],
+            Some("pw"),
+            Some("n"),
+            Some("f1".into()),
+        );
+        assert!(matches!(draft.kind, crate::draft::DraftKind::Login));
+        assert_eq!(draft.name.as_str(), "github ");
+        assert_eq!(draft.username.as_str(), "me");
+        assert_eq!(draft.password.as_str(), "pw");
+        assert_eq!(draft.notes.as_str(), "n");
+        assert_eq!(draft.totp.as_str(), "");
+        assert!(draft.fields.is_empty());
+        assert_eq!(draft.folder_id.as_deref(), Some("f1"));
+        assert_eq!(draft.uris.len(), 1);
+        assert_eq!(draft.uris[0].uri.as_str(), "https://github.com");
+        assert_eq!(draft.uris[0].match_type, None);
+        assert_eq!(draft.uris[0].origin, None);
+
+        let enc = crate::draft::encrypt_draft(&draft, &|s| Ok(s.to_string()))
+            .unwrap();
+        assert_eq!(enc.name, "github");
+
+        let bare = login_draft("x", None, &[], None, None, None);
+        assert_eq!(bare.username.as_str(), "");
+        assert_eq!(bare.password.as_str(), "");
+        assert_eq!(bare.notes.as_str(), "");
+        assert!(bare.uris.is_empty());
+        assert_eq!(bare.folder_id, None);
+    }
+
+    #[test]
+    fn test_with_edit_hint() {
+        let stale = with_edit_hint(anyhow::Error::new(crate::draft::Stale));
+        assert_eq!(
+            stale.to_string(),
+            "the item changed on the server: run `rbw sync`, then edit again"
+        );
+        assert_eq!(
+            with_edit_hint(anyhow::anyhow!("boom")).to_string(),
+            "boom"
+        );
+    }
+
+    #[test]
+    fn test_row_cell() {
+        assert_eq!(row_cell("Personal\nbank\tx\r"), "Personal bank x ");
+        let entry = DecryptedListCipher {
+            id: "id".to_string(),
+            name: Some("Per\nsonal\tbank".to_string()),
+            user: Some("me".to_string()),
+            folder: Some("f".to_string()),
+            uris: None,
+            entry_type: None,
+        };
+        let row = list_row(
+            &entry,
+            &[ListField::Name, ListField::User, ListField::Folder],
+        );
+        assert!(!row.contains('\n'));
+        assert_eq!(row.split('\t').count(), 3);
+    }
+
+    #[test]
+    fn test_refuse_uri() {
+        let uri = parse_needle("https://github.com").unwrap();
+        assert!(refuse_uri(&uri).is_err());
+        let name = parse_needle("github").unwrap();
+        assert!(refuse_uri(&name).is_ok());
+        let uuid =
+            parse_needle("2f3b0f0e-8c1d-4e0a-9b52-1d6f6c1a7e11").unwrap();
+        assert!(refuse_uri(&uuid).is_ok());
+    }
 
     #[test]
     fn test_keep_decrypted() {
@@ -3245,6 +3212,8 @@ mod test {
     fn test_check_editable_password() {
         assert!(check_editable_password("a\nb").is_err());
         assert!(check_editable_password("ab").is_ok());
+        assert!(check_editable_password("abc\r").is_err());
+        assert!(check_editable_password("abc").is_ok());
     }
 
     #[test]
@@ -3312,6 +3281,26 @@ mod test {
         let err = find("github", true).unwrap_err();
         assert!(err.to_string().contains("no entry found"));
         assert!(find("github-work", true).is_ok());
+    }
+
+    #[test]
+    fn test_find_entry_two_exact_one_substring() {
+        let entries = &[
+            make_entry("github", Some("alice"), None, &[]),
+            make_entry("github", Some("bob"), None, &[]),
+            make_entry("github-old", None, None, &[]),
+        ];
+        let err = find_entry_raw(
+            entries,
+            &Needle::Name("github".into()),
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("multiple entries found"), "{err}");
     }
 
     #[test]
@@ -4785,6 +4774,96 @@ mod test {
         assert!(search_items(&entry, false)
             .iter()
             .all(|(_, item)| item.entry_key.as_deref() == Some("enc-key")));
+    }
+
+    #[test]
+    fn test_cipher_items_identity_one_batch() {
+        let (mut entry, _) = make_entry("n", None, Some("f"), &[]);
+        let enc = |s: &str| Some(format!("enc-{s}"));
+        entry.data = rbw::db::EntryData::Identity {
+            title: enc("title"),
+            first_name: enc("first"),
+            middle_name: enc("middle"),
+            last_name: enc("last"),
+            address1: enc("a1"),
+            address2: enc("a2"),
+            address3: enc("a3"),
+            city: enc("city"),
+            state: enc("state"),
+            postal_code: enc("zip"),
+            country: enc("country"),
+            phone: enc("phone"),
+            email: enc("email"),
+            ssn: enc("ssn"),
+            license_number: enc("license"),
+            passport_number: enc("passport"),
+            username: enc("user"),
+        };
+        entry.notes = enc("notes");
+        entry.fields = vec![rbw::db::Field {
+            ty: None,
+            name: enc("field name"),
+            value: enc("field value"),
+            linked_id: None,
+        }];
+        entry.key = Some("enc-key".to_string());
+        let (items, slots) = cipher_items(&entry);
+        assert_eq!(items.len(), 22);
+        assert_eq!(slots.len(), 22);
+        // folders belong to the user, never to an entry key or org
+        let folder = items
+            .iter()
+            .find(|i| i.cipherstring == "encrypted folder name")
+            .unwrap();
+        assert_eq!((&folder.entry_key, &folder.org_id), (&None, &None));
+
+        // an absent value sends nothing
+        if let rbw::db::EntryData::Identity { ssn, .. } = &mut entry.data {
+            *ssn = None;
+        }
+        entry.notes = None;
+        assert_eq!(cipher_items(&entry).0.len(), 20);
+    }
+
+    #[test]
+    fn test_uris_absent_when_empty() {
+        let fill = |entry: &rbw::db::Entry, bad: usize| {
+            let (items, slots) = cipher_items(entry);
+            let results = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    if i == bad {
+                        Err("bad".to_string())
+                    } else {
+                        Ok(format!("{}-{i}", item.cipherstring))
+                    }
+                })
+                .collect();
+            fill_cipher(entry, slots, results).unwrap()
+        };
+        let uris = |c: DecryptedCipher| match c.data {
+            DecryptedData::Login { uris, .. } => uris,
+            _ => panic!("not a login"),
+        };
+
+        let (entry, _) = make_entry("n", None, None, &[]);
+        assert_eq!(uris(fill(&entry, usize::MAX)), None);
+        // a name it cannot decrypt is an error, as before
+        let (items, slots) = cipher_items(&entry);
+        let failed = items.iter().map(|_| Err("bad".to_string())).collect();
+        assert!(fill_cipher(&entry, slots, failed).is_err());
+
+        let (entry, _) =
+            make_entry("n", None, None, &[("https://a", None), ("b", None)]);
+        // items: name, uri, uri
+        assert_eq!(
+            uris(fill(&entry, 1)),
+            Some(vec![DecryptedUri {
+                uri: "this is the encrypted uri-2".to_string(),
+                match_type: None,
+            }])
+        );
     }
 
     #[track_caller]

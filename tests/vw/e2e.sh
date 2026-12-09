@@ -232,9 +232,9 @@ check_favorites() {
 }
 
 check_create() {
-  local id fid codes code
+  local id fid codes code out
   echo "== create"
-  rbw add folder-seed --folder Work </dev/null
+  printf 'seedpw\n' | rbw add folder-seed --folder Work
   id="$(rbw get --raw folder-seed | jq -r .id)"
   fid="$(jq -r --arg id "${id}" \
     '.entries[] | select(.id == $id) | .folder_id' "$(db_file)")"
@@ -270,6 +270,43 @@ EOF
   check "  text field" "tv" "$(rbw get made-note --field t)"
   check "  in the folder" "$(printf 'made-note\tWork')" \
     "$(rbw list --fields name,folder | grep '^made-note')"
+  printf 'pw1\n' | rbw add 'spaced '
+  check "add trims the name" spaced "$(rbw get --raw spaced | jq -r .name)"
+  code=0
+  err="$(printf 'pw1\n' | rbw add '  ' 2>&1)" || code=$?
+  check "add refuses a blank name" 1 "$(( code != 0 ))"
+  check "  with the name error" 1 "$(( $(grep -c 'name is required' <<<"$err") > 0 ))"
+  code=0
+  out="$(rbw generate 20 '' 2>/dev/null)" || code=$?
+  check "generate refuses a blank name" 1 "$(( code != 0 ))"
+  check "  and prints no password" "" "${out}"
+  # last: later checks count prompts from a fresh agent
+  rbw stop-agent
+  code=0
+  out="$(rbw generate 20)" || code=$?
+  check "generate without a name" 0 "${code}"
+  check "  prints the password" 20 "${#out}"
+  code=0
+  rbw unlocked 2>/dev/null || code=$?
+  check "  and does not unlock" 1 "$(( code != 0 ))"
+}
+
+check_cli_edit() {
+  local before out cmd code
+  echo "== cli edit"
+  before="$(rbw get --raw made-login | jq -c '[(.data.uris | length), (.fields | length)]')"
+  printf 'newpw\nnew notes\n' | rbw edit made-login
+  check "cli edit password" "newpw" "$(rbw get made-login)"
+  check "  notes, uris and fields kept, history" \
+    "$(jq -nc --argjson b "${before}" '["new notes", $b, "p1"]')" \
+    "$(rbw get --raw made-login | jq -c \
+      '[.notes, [(.data.uris | length), (.fields | length)], .history[0].password]')"
+  for cmd in rm edit; do
+    code=0
+    out="$(rbw "${cmd}" https://made.example 2>&1 </dev/null)" || code=$?
+    check "${cmd} refuses a url" "1 1" \
+      "$(( code != 0 )) $([[ "${out}" == *UUID* ]] && echo 1 || echo 0)"
+  done
 }
 
 check_edit() {
@@ -361,6 +398,7 @@ main() {
   check_code
   check_favorites
   check_create
+  check_cli_edit
   check_edit
 
   echo "${passed} passed, ${failed} failed"

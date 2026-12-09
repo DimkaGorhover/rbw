@@ -10,8 +10,10 @@ targets = [
 version = 2
 yanked = "deny"
 ignore = [
-    # this is a timing attack against using the rsa crate for encryption, but
-    # we only use rsa decryption here
+    # Marvin: a timing attack against rsa decryption. rsa 0.10 (our direct
+    # dependency) is patched; the ignore stays for rsa 0.9.10, pulled in by
+    # ssh-key 0.6 through ssh-agent-lib 0.6, which only signs with local ssh
+    # keys
     "RUSTSEC-2023-0071",
     # this is only a warning about being unmaintained, the only known
     # undefined behavior is in a function we don't use

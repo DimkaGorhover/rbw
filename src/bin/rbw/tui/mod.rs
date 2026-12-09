@@ -299,7 +299,7 @@ impl Backend for Real {
         id: &str,
         prompt: bool,
     ) -> anyhow::Result<crate::draft::Opened> {
-        crate::commands::edit_open(id, prompt)
+        crate::commands::edit_open(id, prompt, "Ctrl+S to sync, then F2")
     }
 
     fn update(

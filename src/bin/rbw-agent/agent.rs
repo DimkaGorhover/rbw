@@ -331,7 +331,15 @@ async fn dispatch(
             .await?;
             true
         }
-        rbw::protocol::Action::Quit => std::process::exit(0),
+        rbw::protocol::Action::Quit => {
+            // let a running sync finish its save, but don't hang on a stuck one
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                crate::actions::SYNC.lock(),
+            )
+            .await;
+            std::process::exit(0)
+        }
         rbw::protocol::Action::Version => {
             crate::actions::version(sock).await?;
             false

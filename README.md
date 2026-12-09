@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.2"
+rbw = "tag:v1.26.3"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.2 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.3 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -197,8 +197,8 @@ These work in the search box and in the text rows of the item forms.
 | Ctrl+U | delete to the start of the line (Cmd+Backspace on macOS) |
 | Ctrl+K | delete to the end of the line |
 
-Ctrl+U used to copy the username; that is Ctrl+Y now. A masked row (a
-password, say) counts as one word. Long form rows wrap at the edge of the
+Ctrl+U used to copy the username; that is Ctrl+Y now. Each line of a
+masked row (a password, a note) counts as one word. Long form rows wrap at the edge of the
 box, by character.
 
 Terminal setup. Terminal.app needs "Use Option as Meta key" for the Alt keys.

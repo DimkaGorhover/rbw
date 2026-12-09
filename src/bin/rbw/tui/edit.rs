@@ -43,7 +43,12 @@ pub fn insert(buf: &mut Zeroizing<String>, cursor: &mut usize, c: char) {
 
 fn word_left(buf: &str, cur: usize, masked: bool) -> usize {
     if masked {
-        return 0;
+        let start = line_start(buf, cur);
+        return if start == cur {
+            cur.saturating_sub(1)
+        } else {
+            start
+        };
     }
     let mut i = cur;
     let mut it = buf[..cur].char_indices().rev().peekable();
@@ -65,7 +70,12 @@ fn word_left(buf: &str, cur: usize, masked: bool) -> usize {
 
 fn word_right(buf: &str, cur: usize, masked: bool) -> usize {
     if masked {
-        return buf.len();
+        let end = line_end(buf, cur);
+        return if end == cur && cur < buf.len() {
+            cur + 1
+        } else {
+            end
+        };
     }
     let mut i = cur;
     let mut it = buf[cur..].char_indices().peekable();
@@ -184,6 +194,17 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_masked_word_moves_by_line() {
+        let b = "aa\nbb\ncc";
+        assert_eq!(word_left(b, 8, true), 6);
+        assert_eq!(word_left(b, 6, true), 5);
+        assert_eq!(word_right(b, 0, true), 2);
+        assert_eq!(word_right(b, 2, true), 3);
+        assert_eq!(word_left("secret", 6, true), 0);
+        assert_eq!(word_right("secret", 0, true), 6);
+    }
 
     fn k(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, m)

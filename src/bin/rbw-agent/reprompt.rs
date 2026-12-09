@@ -20,7 +20,16 @@ pub struct Reprompt {
 
 impl Reprompt {
     pub fn fill(&mut self, entries: &[rbw::db::Entry]) {
-        self.entries.clear();
+        // copies taken before an agent restart are not protected. a hash goes
+        // only when its entry is still present and no longer protected, so
+        // the old cipherstring of a re-encrypted entry stays prompted
+        let unprotected: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter(|e| !e.master_password_reprompt())
+            .map(|e| e.id.as_str())
+            .collect();
+        self.entries
+            .retain(|_, id| !unprotected.contains(id.as_str()));
         self.grace.clear();
 
         let mut hasher = sha2::Sha256::new();
@@ -282,5 +291,34 @@ pub mod tests {
         r.clear_grace();
         assert!(r.needs_prompt(&h, t));
         assert!(!r.live(&h, t));
+    }
+
+    #[test]
+    fn test_fill_keeps_old_copies() {
+        let t = Instant::now();
+        let set = |e: &mut rbw::db::Entry, p: &str| {
+            if let rbw::db::EntryData::Login { password, .. } = &mut e.data {
+                *password = Some(p.to_string());
+            }
+        };
+
+        let mut e = entry("p", true);
+        set(&mut e, "2.a|b|c");
+        let mut r = Reprompt::default();
+        r.fill(&[e.clone()]);
+        set(&mut e, "2.d|e|f");
+        r.fill(&[e]);
+        assert!(r.needs_prompt(&hash("2.a|b|c"), t));
+        assert!(r.needs_prompt(&hash("2.d|e|f"), t));
+
+        let mut off = entry("p", false);
+        set(&mut off, "2.d|e|f");
+        r.fill(&[off]);
+        assert!(!r.needs_prompt(&hash("2.a|b|c"), t));
+
+        let mut r = Reprompt::default();
+        r.fill(&[entry("p", true)]);
+        r.fill(&[]);
+        assert!(r.needs_prompt(&hash("p-password"), t));
     }
 }

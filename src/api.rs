@@ -409,8 +409,17 @@ struct ConnectTokenClientCredentials {
 struct ConnectTokenRes {
     access_token: String,
     refresh_token: String,
-    #[serde(rename = "Key", alias = "key")]
-    key: String,
+    #[serde(rename = "Key", alias = "key", default)]
+    key: Option<String>,
+}
+
+impl ConnectTokenRes {
+    // a token reply without a key (e.g. an sso account with no master
+    // password) cannot unlock the vault
+    fn into_parts(self) -> Result<(String, String, String)> {
+        let key = self.key.ok_or(Error::NoMasterPassword)?;
+        Ok((self.access_token, self.refresh_token, key))
+    }
 }
 
 /// Holds a secret-ish value (the WebAuthn challenge) and keeps it out of logs.
@@ -430,7 +439,12 @@ struct ConnectErrorRes {
     error_description: Option<String>,
     #[serde(rename = "ErrorModel", alias = "errorModel")]
     error_model: Option<ConnectErrorResErrorModel>,
-    #[serde(rename = "TwoFactorProviders", alias = "twoFactorProviders")]
+    #[serde(
+        rename = "TwoFactorProviders",
+        alias = "twoFactorProviders",
+        default,
+        deserialize_with = "lenient_providers"
+    )]
     two_factor_providers: Option<Vec<TwoFactorProviderType>>,
     #[serde(rename = "TwoFactorProviders2", alias = "twoFactorProviders2")]
     two_factor_providers2: Option<
@@ -445,8 +459,11 @@ struct ConnectErrorRes {
 
 impl ConnectErrorRes {
     fn provider_types(&self) -> Option<Vec<TwoFactorProviderType>> {
-        if let Some(providers) = &self.two_factor_providers {
-            return Some(providers.clone());
+        match &self.two_factor_providers {
+            Some(providers) if !providers.is_empty() => {
+                return Some(providers.clone());
+            }
+            _ => {}
         }
         let metadata = self.two_factor_providers2.as_ref()?;
         let mut providers: Vec<_> = metadata
@@ -516,6 +533,28 @@ struct SyncResUserDecryption {
     )]
     #[serde(deserialize_with = "lenient_prf_options")]
     web_authn_prf_options: Option<Vec<crate::db::PrfOption>>,
+}
+
+// one provider id this client does not know must not fail the whole reply
+fn lenient_providers<'de, D>(
+    d: D,
+) -> std::result::Result<Option<Vec<TwoFactorProviderType>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<Vec<serde_json::Value>> =
+        serde::Deserialize::deserialize(d)?;
+    Ok(raw.map(|raw| {
+        raw.into_iter()
+            .filter_map(|v| match serde_json::from_value(v) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    log::warn!("skipping unknown two factor provider: {e}");
+                    None
+                }
+            })
+            .collect()
+    }))
 }
 
 // one malformed option must not fail the whole sync
@@ -1329,11 +1368,7 @@ impl Client {
 
         if res.status() == reqwest::StatusCode::OK {
             let connect_res: ConnectTokenRes = res.json_with_path().await?;
-            Ok((
-                connect_res.access_token,
-                connect_res.refresh_token,
-                connect_res.key,
-            ))
+            connect_res.into_parts()
         } else {
             Err(login_error(res).await)
         }
@@ -1975,6 +2010,12 @@ fn classify_login_error(error_res: &ConnectErrorRes, code: u16) -> Error {
     }
 
     log::warn!("unexpected error received during login: {error_res:?}");
+    if let Some(error_model) = error_res.error_model.as_ref() {
+        return Error::RequestFailedWithMessage {
+            status: code,
+            message: error_model.message.clone(),
+        };
+    }
     Error::RequestFailed { status: code }
 }
 
@@ -2198,6 +2239,57 @@ mod test {
         assert!(!format!("{res:?}").contains("AQID"));
         let err = classify_login_error(&res, 400);
         assert!(!format!("{err:?}").contains("AQID"));
+    }
+
+    #[test]
+    fn test_login_error_unknown_message() {
+        let res: ConnectErrorRes =
+            serde_json::from_value(serde_json::json!({
+                "error": "invalid_grant",
+                "ErrorModel": {"Message": "new device verification required"},
+            }))
+            .unwrap();
+        let Error::RequestFailedWithMessage { status, message } =
+            classify_login_error(&res, 400)
+        else {
+            panic!("expected message error");
+        };
+        assert_eq!(status, 400);
+        assert_eq!(message, "new device verification required");
+    }
+
+    #[test]
+    fn test_two_factor_unknown_id() {
+        let (providers, _) =
+            two_factor(serde_json::json!({"TwoFactorProviders": ["0", "8"]}));
+        assert_eq!(providers, [TwoFactorProviderType::Authenticator]);
+        let (providers, _) = two_factor(serde_json::json!({
+            "TwoFactorProviders": ["8"],
+            "TwoFactorProviders2": {"0": null},
+        }));
+        assert_eq!(providers, [TwoFactorProviderType::Authenticator]);
+    }
+
+    #[test]
+    fn test_token_without_key() {
+        let res: ConnectTokenRes =
+            serde_json::from_value(serde_json::json!({
+                "access_token": "a",
+                "refresh_token": "r",
+            }))
+            .unwrap();
+        assert!(matches!(res.into_parts(), Err(Error::NoMasterPassword)));
+        let res: ConnectTokenRes =
+            serde_json::from_value(serde_json::json!({
+                "access_token": "a",
+                "refresh_token": "r",
+                "Key": "k",
+            }))
+            .unwrap();
+        assert_eq!(
+            res.into_parts().unwrap(),
+            ("a".into(), "r".into(), "k".into())
+        );
     }
 
     // rustls panics here, not at compile time, if no crypto provider (or

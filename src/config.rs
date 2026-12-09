@@ -32,7 +32,7 @@ pub struct Config {
     #[serde(default, deserialize_with = "lenient_tui_sort")]
     pub tui_sort: TuiSort,
     // backcompat, no longer generated in new configs
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
 }
 
@@ -274,57 +274,60 @@ impl Config {
     }
 
     pub fn identity_url(&self) -> String {
-        self.identity_url.clone().unwrap_or_else(|| {
-            self.base_url.clone().map_or_else(
-                || "https://identity.bitwarden.com".to_string(),
-                |url| {
-                    let clean_url = url.trim_end_matches('/');
-                    if clean_url == "https://api.bitwarden.eu" {
-                        "https://identity.bitwarden.eu".to_string()
-                    } else if clean_url == "https://api.bitwarden.com" {
-                        "https://identity.bitwarden.com".to_string()
-                    } else {
-                        format!("{clean_url}/identity")
-                    }
-                },
-            )
-        })
+        if let Some(u) = &self.identity_url {
+            return u.trim_end_matches('/').to_string();
+        }
+        self.base_url.clone().map_or_else(
+            || "https://identity.bitwarden.com".to_string(),
+            |url| {
+                let clean_url = url.trim_end_matches('/');
+                if clean_url == "https://api.bitwarden.eu" {
+                    "https://identity.bitwarden.eu".to_string()
+                } else if clean_url == "https://api.bitwarden.com" {
+                    "https://identity.bitwarden.com".to_string()
+                } else {
+                    format!("{clean_url}/identity")
+                }
+            },
+        )
     }
 
     pub fn ui_url(&self) -> String {
-        self.ui_url.clone().unwrap_or_else(|| {
-            self.base_url.clone().map_or_else(
-                || "https://vault.bitwarden.com".to_string(),
-                |url| {
-                    let clean_url = url.trim_end_matches('/');
-                    if clean_url == "https://api.bitwarden.eu" {
-                        "https://vault.bitwarden.eu".to_string()
-                    } else if clean_url == "https://api.bitwarden.com" {
-                        "https://vault.bitwarden.com".to_string()
-                    } else {
-                        clean_url.to_string()
-                    }
-                },
-            )
-        })
+        if let Some(u) = &self.ui_url {
+            return u.trim_end_matches('/').to_string();
+        }
+        self.base_url.clone().map_or_else(
+            || "https://vault.bitwarden.com".to_string(),
+            |url| {
+                let clean_url = url.trim_end_matches('/');
+                if clean_url == "https://api.bitwarden.eu" {
+                    "https://vault.bitwarden.eu".to_string()
+                } else if clean_url == "https://api.bitwarden.com" {
+                    "https://vault.bitwarden.com".to_string()
+                } else {
+                    clean_url.to_string()
+                }
+            },
+        )
     }
 
     pub fn notifications_url(&self) -> String {
-        self.notifications_url.clone().unwrap_or_else(|| {
-            self.base_url.clone().map_or_else(
-                || "https://notifications.bitwarden.com".to_string(),
-                |url| {
-                    let clean_url = url.trim_end_matches('/');
-                    if clean_url == "https://api.bitwarden.eu" {
-                        "https://notifications.bitwarden.eu".to_string()
-                    } else if clean_url == "https://api.bitwarden.com" {
-                        "https://notifications.bitwarden.com".to_string()
-                    } else {
-                        format!("{clean_url}/notifications")
-                    }
-                },
-            )
-        })
+        if let Some(u) = &self.notifications_url {
+            return u.trim_end_matches('/').to_string();
+        }
+        self.base_url.clone().map_or_else(
+            || "https://notifications.bitwarden.com".to_string(),
+            |url| {
+                let clean_url = url.trim_end_matches('/');
+                if clean_url == "https://api.bitwarden.eu" {
+                    "https://notifications.bitwarden.eu".to_string()
+                } else if clean_url == "https://api.bitwarden.com" {
+                    "https://notifications.bitwarden.com".to_string()
+                } else {
+                    format!("{clean_url}/notifications")
+                }
+            },
+        )
     }
 
     pub fn client_cert_path(&self) -> Option<&std::path::Path> {
@@ -346,17 +349,26 @@ async fn device_id_at(
     file: &std::path::Path,
     config: &Config,
 ) -> Result<String> {
-    if let Ok(mut fh) = tokio::fs::File::open(file).await {
-        let mut s = String::new();
-        fh.read_to_string(&mut s)
-            .await
-            .map_err(|e| Error::LoadDeviceId {
+    match tokio::fs::File::open(file).await {
+        Ok(mut fh) => {
+            let mut s = String::new();
+            fh.read_to_string(&mut s).await.map_err(|e| {
+                Error::LoadDeviceId {
+                    source: e,
+                    file: file.to_path_buf(),
+                }
+            })?;
+            // an empty file (a crashed earlier write) is treated as missing
+            if !s.trim().is_empty() {
+                return Ok(s.trim().to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(Error::LoadDeviceId {
                 source: e,
                 file: file.to_path_buf(),
-            })?;
-        // an empty file (a crashed earlier write) is treated as missing
-        if !s.trim().is_empty() {
-            return Ok(s.trim().to_string());
+            })
         }
     }
     let id = config.device_id.as_ref().map_or_else(
@@ -392,6 +404,41 @@ pub fn save_password_generator_at(
 mod tests {
     use super::*;
     use crate::pwgen::Options;
+
+    #[test]
+    fn test_explicit_urls_trimmed() {
+        let cfg: Config = serde_json::from_str(
+            r#"{"identity_url":"https://i.x/","ui_url":"https://u.x//","notifications_url":"https://n.x/"}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.identity_url(), "https://i.x");
+        assert_eq!(cfg.ui_url(), "https://u.x");
+        assert_eq!(cfg.notifications_url(), "https://n.x");
+    }
+
+    #[test]
+    fn test_legacy_device_id_kept() {
+        let cfg: Config =
+            serde_json::from_str(r#"{"device_id":"abc"}"#).unwrap();
+        let v = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(v["device_id"], "abc");
+        let back: Config = serde_json::from_value(v).unwrap();
+        assert_eq!(back.device_id.as_deref(), Some("abc"));
+        let v = serde_json::to_value(Config::default()).unwrap();
+        assert!(v.get("device_id").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_device_id_other_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular = dir.path().join("regular");
+        std::fs::write(&regular, "x").unwrap();
+        let file = regular.join("device_id");
+        let err = device_id_at(&file, &Config::default()).await.unwrap_err();
+        assert!(matches!(err, Error::LoadDeviceId { .. }));
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(&regular).unwrap(), "x");
+    }
 
     #[tokio::test]
     async fn test_device_id_empty_file_is_regenerated() {

@@ -398,6 +398,7 @@ impl App {
         key: KeyEvent,
         b: &dyn Backend,
     ) -> anyhow::Result<Outcome> {
+        let shown = self.revealed.is_some();
         self.begin_input(b);
         self.last_click = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -434,6 +435,7 @@ impl App {
                 self.copy(b, value, "no password")?;
             }
             KeyCode::Char('y') if ctrl => {
+                self.retry_declined(b)?;
                 // custom fields are secrets: a plain one is the built-in
                 let value = self
                     .details
@@ -446,6 +448,12 @@ impl App {
                 self.copy(b, value, "no username")?;
             }
             KeyCode::Char('t') if ctrl => self.copy_totp(b)?,
+            // a stale reload above may have hidden them already: hide
+            // stays hide
+            KeyCode::Char('r') if ctrl && shown => {
+                self.drop_secrets();
+                self.totp_paused = self.reprompt();
+            }
             KeyCode::Char('r') if ctrl => self.toggle_reveal(b)?,
             KeyCode::Char('o') if ctrl => self.open(b)?,
             KeyCode::Char('s') if ctrl => {
@@ -1273,12 +1281,28 @@ impl App {
         Ok(())
     }
 
+    // after a declined unlock the details are empty: ask again on the
+    // next key that needs them. Details empty for another reason (a
+    // decrypt error) are left alone.
+    fn retry_declined(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        if self.unlock_declined
+            && self.details.is_empty()
+            && self.current().is_some()
+        {
+            self.unlock_declined = false;
+            self.on_select(b)?;
+        }
+        Ok(())
+    }
+
     fn enter(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
+        if self.focus == Focus::Sidebar {
+            self.focus = Focus::List;
+            return Ok(());
+        }
+        self.retry_declined(b)?;
         let field = match self.focus {
-            Focus::Sidebar => {
-                self.focus = Focus::List;
-                return Ok(());
-            }
+            Focus::Sidebar => None,
             Focus::Details => Some(self.field_cursor),
             Focus::Search | Focus::List => {
                 let mut secrets = self
@@ -1362,6 +1386,7 @@ impl App {
             self.totp_paused = self.reprompt();
             return Ok(());
         }
+        self.retry_declined(b)?;
         let Some(e) = self.current() else {
             return Ok(());
         };
@@ -1440,6 +1465,8 @@ pub mod test_support {
         pub stays_locked: bool,
         /// `unlock` fails, as when pinentry is cancelled
         pub unlock_fails: bool,
+        /// `decrypt_many` fails while unlocked
+        pub decrypt_fails: bool,
         /// secrets need the master password: `prompt: false` fails
         pub needs_master_password: bool,
         /// `totp(prompt: false)` fails, as outside the reprompt grace
@@ -1515,6 +1542,7 @@ pub mod test_support {
         ) -> anyhow::Result<Vec<Result<String, String>>> {
             self.decrypts.set(self.decrypts.get() + 1);
             anyhow::ensure!(!self.locked.get(), "agent is locked");
+            anyhow::ensure!(!self.decrypt_fails, "decrypt failed");
             let refuse = !prompt && self.needs_master_password;
             Ok(items
                 .into_iter()
@@ -2592,6 +2620,56 @@ mod tests {
 
     fn unlocks(b: &FakeBackend) -> usize {
         calls(b).iter().filter(|c| *c == "unlock").count()
+    }
+
+    #[test]
+    fn test_ctrl_r_hides_after_stale_reload() {
+        let mut app = app_with(vec![protected("a")]);
+        let b = FakeBackend {
+            entries: vec![protected("a")],
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(app.revealed.is_some());
+        calls(&b);
+        app.mark_stale();
+        let before = b.decrypts.get();
+        press(&mut app, &b, &[ctrl('r')]);
+        assert!(app.revealed.is_none());
+        // the reload's own: entries and details
+        assert_eq!(b.decrypts.get() - before, 2);
+        assert!(!calls(&b).iter().any(|c| c.starts_with("totp(")));
+    }
+
+    #[test]
+    fn test_declined_unlock_enter_retries() {
+        let mut app = app_with(logins(4));
+        let mut b = FakeBackend {
+            unlock_fails: true,
+            ..FakeBackend::default()
+        };
+        b.locked.set(true);
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        let first = unlocks(&b);
+        b.unlock_fails = false;
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        let c = calls(&b);
+        assert_eq!(first + c.iter().filter(|c| *c == "unlock").count(), 2);
+        assert!(c.iter().any(|c| c.starts_with("copy ")));
+    }
+
+    #[test]
+    fn test_empty_details_unlocked_no_retry() {
+        let mut app = app_with(logins(4));
+        let b = FakeBackend {
+            decrypt_fails: true,
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        assert!(app.details.is_empty() && !app.unlock_declined);
+        let before = b.decrypts.get();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert_eq!(b.decrypts.get(), before);
     }
 
     #[test]

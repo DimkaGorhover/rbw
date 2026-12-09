@@ -133,11 +133,38 @@ fn parse_message(
         return None;
     };
 
-    // the first few bytes with the 0x80 bit set, plus one byte terminating the length contain the length of the message
-    let len_buffer_length = data.iter().position(|&x| (x & 0x80) == 0)? + 1;
+    // a frame holds several messages, each behind a varint length (7 bits
+    // per byte, low group first); a sync must not hide behind a ping
+    let mut rest: &[u8] = &data;
+    let mut result = None;
+    while !rest.is_empty() {
+        let mut len = 0usize;
+        let mut used = 0;
+        loop {
+            let (Some(&b), true) = (rest.get(used), used < 5) else {
+                return result;
+            };
+            len |= usize::from(b & 0x7f) << (7 * used);
+            used += 1;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        let Some(body) = rest.get(used..used.saturating_add(len)) else {
+            break;
+        };
+        rest = &rest[used + len..];
+        match parse_one(body) {
+            Some(Message::Logout) => return Some(Message::Logout),
+            Some(Message::Sync) => result = Some(Message::Sync),
+            None => {}
+        }
+    }
+    result
+}
 
-    let unpacked_messagepack =
-        rmpv::decode::read_value(&mut &data[len_buffer_length..]).ok()?;
+fn parse_one(body: &[u8]) -> Option<Message> {
+    let unpacked_messagepack = rmpv::decode::read_value(&mut &*body).ok()?;
 
     let unpacked_message = unpacked_messagepack.as_array()?;
     let message_type = unpacked_message.first()?.as_u64()?;
@@ -223,6 +250,36 @@ mod tests {
     fn test_ping_bytes_parse_as_ping() {
         assert_eq!(PING, &[0x02, 0x91, 0x06]);
         assert!(parse_message(Ws::Binary(PING.to_vec().into())).is_none());
+    }
+
+    fn bytes(ws: Ws) -> Vec<u8> {
+        let Ws::Binary(data) = ws else { unreachable!() };
+        data.to_vec()
+    }
+
+    #[test]
+    fn test_frame_ping_then_logout() {
+        let mut data = PING.to_vec();
+        data.extend(bytes(frame(11)));
+        assert!(matches!(
+            parse_message(Ws::Binary(data.into())),
+            Some(Message::Logout)
+        ));
+    }
+
+    #[test]
+    fn test_frame_truncated_second() {
+        let mut data = bytes(frame(0));
+        data.extend([0x7f, 0x91]);
+        assert!(matches!(
+            parse_message(Ws::Binary(data.into())),
+            Some(Message::Sync)
+        ));
+    }
+
+    #[test]
+    fn test_frame_overlong_length_stops() {
+        assert!(parse_message(Ws::Binary(vec![0x80; 9].into())).is_none());
     }
 
     #[test]

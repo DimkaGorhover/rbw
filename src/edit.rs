@@ -131,9 +131,12 @@ fn editor_command(
         }
         cmdline.push(" ");
         cmdline.push(rest);
-        cmdline.push(" ");
-        cmdline.push(file);
-        Some(("/bin/sh".into(), vec!["-c".into(), cmdline]))
+        // the path is an argument, not part of the script, so it needs no quoting
+        cmdline.push(" \"$@\"");
+        Some((
+            "/bin/sh".into(),
+            vec!["-c".into(), cmdline, "sh".into(), file.into()],
+        ))
     } else {
         let path = std::path::Path::new(editor);
         let mut args = vec![];
@@ -166,7 +169,12 @@ mod tests {
         let sh = |c: &str| {
             Some((
                 std::path::PathBuf::from("/bin/sh"),
-                vec!["-c".into(), std::ffi::OsString::from(c)],
+                vec![
+                    "-c".into(),
+                    std::ffi::OsString::from(c),
+                    "sh".into(),
+                    "/t/rbw".into(),
+                ],
             ))
         };
         let cmd = |e: &str| editor_command(e.as_ref(), f);
@@ -174,10 +182,23 @@ mod tests {
         assert_eq!(cmd("/usr/bin/vim"), Some(vim("/usr/bin/vim")));
         assert_eq!(
             cmd("vim -f"),
-            sh("vim -ni NONE -c 'set noundofile nobackup nowritebackup' -f /t/rbw")
+            sh("vim -ni NONE -c 'set noundofile nobackup nowritebackup' -f \"$@\"")
         );
         assert_eq!(cmd("nano"), Some(("nano".into(), vec!["/t/rbw".into()])));
-        assert_eq!(cmd("code --wait"), sh("code --wait /t/rbw"));
+        assert_eq!(cmd("code --wait"), sh("code --wait \"$@\""));
+        let spaced = std::path::Path::new("/t/my dir/rbw");
+        assert_eq!(
+            editor_command("code --wait".as_ref(), spaced),
+            Some((
+                "/bin/sh".into(),
+                vec![
+                    "-c".into(),
+                    "code --wait \"$@\"".into(),
+                    "sh".into(),
+                    "/t/my dir/rbw".into()
+                ]
+            ))
+        );
         assert_eq!(cmd(" vim -f"), cmd("vim -f"));
         assert_eq!(cmd(" "), None);
         assert_eq!(cmd(""), None);

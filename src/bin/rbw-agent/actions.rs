@@ -1173,12 +1173,14 @@ pub async fn check_lock(
     Ok(())
 }
 
+// one sync at a time, so an older server reply can't overwrite a newer one;
+// quit also takes it, so it does not exit halfway through a save
+pub static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn sync(
     sock: Option<&mut crate::sock::Sock>,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
-    // one sync at a time, so an older server reply can't overwrite a newer one
-    static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let guard = SYNC.lock().await;
 
     let db = load_db()?;
@@ -1197,16 +1199,17 @@ pub async fn sync(
         return Err(rbw::error::Error::RefreshTokenInvalid)
             .context("failed to sync database from server");
     }
-    let (tokens, res) =
-        rbw::actions::sync(&access_token, &refresh_token).await;
-    // the retry after a token refresh can fail, but the old refresh token
-    // may already be consumed, so persist the new ones regardless. reload
-    // the db so a concurrent sync is not overwritten.
-    if let (Some(tokens), Err(_)) = (&tokens, &res) {
-        let mut current = load_db()?;
-        tokens.clone().store(&mut current);
-        save_db(&current).await?;
-    }
+    // the old refresh token may already be consumed, so save the new ones
+    // before the download. reload so a concurrent CLI save is not undone
+    let (_, res) =
+        rbw::actions::sync(&access_token, &refresh_token, |tokens| {
+            Box::pin(async move {
+                let mut db = rbw::db::Db::load_configured()?;
+                tokens.store(&mut db);
+                db.save_configured_async().await
+            })
+        })
+        .await;
     let data = match res {
         Ok(res) => res,
         // the server will never accept this refresh token again, so
@@ -1235,12 +1238,9 @@ pub async fn sync(
         .lock()
         .await
         .set_master_password_reprompt(&data.entries);
-    // reload: the CLI or another sync may have rotated the tokens while the
-    // request was in flight, and saving the early copy would undo that
+    // reload: the CLI may have rotated the tokens while the request was in
+    // flight, and saving the early copy would undo that
     let mut db = load_db()?;
-    if let Some(tokens) = tokens {
-        tokens.store(&mut db);
-    }
     apply_sync(&mut db, data);
     save_db(&db).await?;
     drop(guard);
@@ -1512,8 +1512,16 @@ pub async fn decrypt(
     Ok(())
 }
 
-// a cancelled prompt stops the batch from opening another one: the rest of
-// the items that would prompt fail instead
+// a cancelled prompt or a wrong master password stops the batch from opening
+// another prompt: the rest of the items that would prompt fail instead
+fn stops_batch(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<PromptCancelled>().is_some()
+        || matches!(
+            e.downcast_ref::<rbw::error::Error>(),
+            Some(rbw::error::Error::IncorrectPassword { .. })
+        )
+}
+
 pub async fn decrypt_many(
     sock: &mut crate::sock::Sock,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
@@ -1538,7 +1546,7 @@ pub async fn decrypt_many(
         )
         .await;
         plaintexts.push(res.map(|p| p.to_string()).map_err(|e| {
-            cancelled |= e.downcast_ref::<PromptCancelled>().is_some();
+            cancelled |= stops_batch(&e);
             format!("{e:#}")
         }));
     }
@@ -1975,6 +1983,18 @@ pub async fn get_ssh_public_keys(
     Ok(pubkeys)
 }
 
+fn key_pairs(
+    private: &ssh_agent_lib::ssh_key::PrivateKey,
+    public: &ssh_agent_lib::ssh_key::PublicKey,
+) -> bool {
+    private.public_key().key_data() == public.key_data()
+}
+
+// true when a private key decrypt error must be returned, not skipped
+fn ssh_decrypt_fatal(e: &anyhow::Error, locked: bool) -> bool {
+    locked || e.downcast_ref::<PromptCancelled>().is_some()
+}
+
 pub async fn find_ssh_private_key(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     request_public_key: ssh_agent_lib::ssh_key::PublicKey,
@@ -2015,26 +2035,66 @@ pub async fn find_ssh_private_key(
                 }
             };
 
-            if public_key_bytes == request_bytes {
-                let private_key_enc =
-                    private_key.as_ref().ok_or_else(|| {
-                        anyhow::anyhow!("Matching entry has no private key")
-                    })?;
-
-                let private_key_plaintext = decrypt_cipher(
-                    state.clone(),
-                    &environment,
-                    private_key_enc,
-                    entry.key.as_deref(),
-                    entry.org_id.as_deref(),
-                )
-                .await?;
-
-                return ssh_agent_lib::ssh_key::PrivateKey::from_openssh(
-                    private_key_plaintext,
-                )
-                .map_err(anyhow::Error::new);
+            if public_key_bytes != request_bytes {
+                continue;
             }
+            // A bad matching item (shared, broken, or wrong key) must not
+            // stop signing with the real key later in the list, so every
+            // failure but a cancelled reprompt or a locked agent skips.
+            // shortcut: a shared item with the same public key, placed
+            // first and flagged for reprompt, still makes each signature ask
+            // for the master password, and cancelling that prompt fails the
+            // sign. A wrong password there is skipped like any bad entry
+            // (the sign ends "No matching private key found"), and a second
+            // entry with the same public key prompts again. In fallback
+            // mode a failed prompt locks the agent, so the sign fails
+            // instead.
+            let Some(private_key_enc) = private_key.as_ref() else {
+                log::warn!(
+                    "skipping ssh key '{}': matching entry has no private key",
+                    entry.id
+                );
+                continue;
+            };
+            let private_key_plaintext = match decrypt_cipher(
+                state.clone(),
+                &environment,
+                private_key_enc,
+                entry.key.as_deref(),
+                entry.org_id.as_deref(),
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    if ssh_decrypt_fatal(
+                        &e,
+                        state.lock().await.needs_unlock(),
+                    ) {
+                        return Err(e);
+                    }
+                    log::warn!("skipping ssh key '{}': {e:#}", entry.id);
+                    continue;
+                }
+            };
+            let private =
+                match ssh_agent_lib::ssh_key::PrivateKey::from_openssh(
+                    private_key_plaintext,
+                ) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        log::warn!("skipping ssh key '{}': {e:#}", entry.id);
+                        continue;
+                    }
+                };
+            if !key_pairs(&private, &request_public_key) {
+                log::warn!(
+                    "skipping ssh key '{}': private key does not match its public key",
+                    entry.id
+                );
+                continue;
+            }
+            return Ok(private);
         }
     }
 
@@ -2051,6 +2111,33 @@ mod tests {
         assert!(resets_timer(true, false));
         assert!(resets_timer(false, true));
         assert!(!resets_timer(false, false));
+    }
+
+    use super::{key_pairs, ssh_decrypt_fatal};
+
+    fn test_key(seed: u8) -> ssh_agent_lib::ssh_key::PrivateKey {
+        ssh_agent_lib::ssh_key::PrivateKey::from(
+            ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(
+                &[seed; 32],
+            ),
+        )
+    }
+
+    #[test]
+    fn test_ssh_key_pairs() {
+        let (a, b) = (test_key(1), test_key(2));
+        assert!(key_pairs(&a, a.public_key()));
+        assert!(!key_pairs(&a, b.public_key()));
+    }
+
+    #[test]
+    fn test_ssh_decrypt_fatal() {
+        let cancelled =
+            anyhow::anyhow!("pinentry failed").context(PromptCancelled);
+        assert!(ssh_decrypt_fatal(&cancelled, false));
+        let mac = anyhow::Error::new(rbw::error::Error::InvalidMac);
+        assert!(ssh_decrypt_fatal(&mac, true));
+        assert!(!ssh_decrypt_fatal(&mac, false));
     }
 
     use super::Attempts;
@@ -2133,6 +2220,20 @@ mod tests {
             })
             .context("failed to unlock database");
         assert!(!is_pinentry_failure(&wrong.unwrap_err()));
+    }
+
+    #[test]
+    fn test_stops_batch() {
+        use super::stops_batch;
+        let wrong = || rbw::error::Error::IncorrectPassword {
+            message: "x".into(),
+        };
+        assert!(stops_batch(
+            &anyhow::anyhow!("pinentry failed").context(PromptCancelled)
+        ));
+        assert!(stops_batch(&anyhow::Error::new(wrong())));
+        assert!(stops_batch(&anyhow::Error::new(wrong()).context("c")));
+        assert!(!stops_batch(&anyhow::anyhow!("other")));
     }
 
     #[tokio::test]

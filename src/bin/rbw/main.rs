@@ -11,7 +11,7 @@ mod tui;
 
 #[derive(Debug, clap::Args)]
 struct FindArgs {
-    #[arg(help = "Name, URI or UUID of the entry to display", value_parser = commands::parse_needle)]
+    #[arg(help = "Name, URI or UUID of the entry (rm and edit: name or UUID only)", value_parser = commands::parse_needle)]
     needle: commands::Needle,
     #[arg(help = "Username of the entry to display")]
     user: Option<String>,
@@ -621,7 +621,7 @@ fn debug_edit(id: &str) -> anyhow::Result<()> {
         .context("failed to parse the draft from stdin")?;
     let new = draft::Draft::try_from(debug)?;
     commands::unlock()?;
-    let opened = commands::edit_open(id, false)?;
+    let opened = commands::edit_open(id, false, commands::EDIT_HINT)?;
     anyhow::ensure!(
         new.kind == opened.draft.kind,
         "the draft's kind does not match the item's"

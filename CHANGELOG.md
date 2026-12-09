@@ -2,6 +2,84 @@
 
 ## [Unreleased]
 
+## [1.26.3] - 2026-12-09
+
+## 🔒 Security
+
+* 👁️ `rbw tui`: Ctrl+R to hide secrets always hides them. When the item had
+  changed on the server, the reload cleared the secrets and the same key
+  press showed them again.
+* 🔁 A reprompt-protected secret stays protected after the item is changed.
+  A sync used to forget older copies, so a password copied before the
+  change could be read without the master password. Copies taken before an
+  agent restart are still not protected.
+* 📝 The path of the editor's temporary file is passed to `sh` as an
+  argument instead of being pasted into the command line.
+* 📦 `serde`, `serde_core` and `serde_derive` are updated to 1.0.230, as
+  1.0.229 was yanked.
+
+## 🐛 Fixed
+
+* 🔍 `rbw get NAME` errors when two items have exactly that name, instead of
+  showing a third item whose name only contains it.
+* 🔑 The SSH agent skips an item whose private key doesn't match the
+  requested public key, or that can't be read or decrypted, and tries the
+  next one. A shared item with a bad key used to break signing for every
+  key. Cancelling a master password prompt still fails the signature.
+* 🔒 A wrong master password three times stops `rbw get` and other batches
+  from asking again for every protected field; the remaining ones fail.
+* 💾 The agent saves new login tokens as soon as the server sends them,
+  before the vault download. Stopping the agent in the middle of a sync used
+  to lose them and log you out.
+* 📡 Live sync reads every message the server packs into one frame, so a
+  logout or sync notice that came after a keepalive is no longer missed.
+* 🔐 Login errors show the server's message instead of a bare status code.
+  An unknown two-step login method from the server no longer breaks
+  two-step login, and an account without a master password (SSO) gets a
+  clear error instead of a JSON one.
+* 🌐 `identity_url`, `ui_url` and `notifications_url` work with a trailing
+  `/`.
+* 🆔 The device id is no longer replaced with a new one when its file can't
+  be read for a reason other than being missing, and a `device_id` in an
+  old config is kept.
+* ➕ `rbw add` and `rbw edit` read your login tokens after the editor
+  closes, so a long edit no longer fails with an expired token. `rbw add
+  --folder` creates the folder only once the item is ready.
+* 🖥️ `rbw tui`:
+  * after you cancel an unlock, Enter, Ctrl+Y and Ctrl+R ask to unlock
+    again instead of doing nothing;
+  * word moves and Ctrl+W in a hidden multi-line field (notes) stop at the
+    line, instead of deleting the whole value.
+* 📋 `rbw ls` and `rbw search` show a tab or newline in a name as a space,
+  so each item stays one row for `rbw-fzf` and `rbw-rofi`.
+* ✏️ `rbw edit` tells you to run `rbw sync` and edit again when the item
+  changed on the server while you were editing.
+
+## 🔄 Changed
+
+* ✂️ `rbw rm` and `rbw edit` take a name or UUID, not a URL, and say so. An
+  item whose name looks like a URL can be removed or edited only by its
+  UUID. `rbw get` still finds items by URL.
+* ➕ `rbw add` and `rbw generate` now save items the same way `rbw tui`
+  does:
+  * names are trimmed, and a blank name (`rbw add ""`, `rbw generate 20
+    ""`) is refused before the editor opens or a password is printed;
+  * an empty username is stored as no username.
+* ✏️ `rbw edit` now saves items the same way `rbw tui` does:
+  * it refuses an item with a custom field or URI it can't decrypt, which
+    it used to edit;
+  * it refuses an item with a blank name before the editor opens;
+  * it refuses a password containing a carriage return, which it used to
+    strip;
+  * when the edited text changes but the values don't, it prints "no
+    changes" and sends nothing.
+* 🔗 A login with no URIs has no `uris` field: `rbw get -f uris` says there
+  is no such field, `--list-fields` leaves it out, and `--raw` prints
+  `"uris": null` instead of `[]`. A URI that fails to decrypt is skipped
+  with a warning instead of hiding the others.
+* ⏹️ `rbw stop-agent` and `rbw config set` may wait up to 10 s for a running
+  sync to finish saving.
+
 ## [1.26.2] - 2026-12-08
 
 ## 🔒 Security
