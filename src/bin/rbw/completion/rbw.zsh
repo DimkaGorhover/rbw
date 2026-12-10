@@ -38,9 +38,9 @@ _rbw_wrapper() {
       # rbw get --folder $folder
       res=$(
         rbw list --fields folder 2>/dev/null \
-          | awk -v folder="$folder" 'NF && $1 ~ folder {print $1}' 2>/dev/null
+          | awk -F'\t' -v folder="$folder" 'NF && $1 ~ folder {print $1}' 2>/dev/null
       )
-    elif [[ "$prev" != --field ]]; then
+    elif [[ "$prev" != --field && "$prev" != -f ]]; then
       if [ -z "$name" ]; then
         # rbw get ... $cur
         res=$(

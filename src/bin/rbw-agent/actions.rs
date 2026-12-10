@@ -189,8 +189,13 @@ pub async fn login(
             )
             .await
             .context("failed to read password from pinentry")?;
-            match rbw::actions::login(&email, password.clone(), None, None)
-                .await
+            match until_gone(rbw::actions::login(
+                &email,
+                password.clone(),
+                None,
+                None,
+            ))
+            .await
             {
                 Ok((
                     access_token,
@@ -268,12 +273,12 @@ pub async fn login(
                                 )
                                 .await
                                 {
-                                    Ok(token) => rbw::actions::login(
+                                    Ok(token) => until_gone(rbw::actions::login(
                                         &email,
                                         password.clone(),
                                         Some(&token),
                                         Some(provider),
-                                    )
+                                    ))
                                     .await
                                     .context(
                                         "security key rejected; run `rbw login` again for a new challenge",
@@ -487,12 +492,12 @@ async fn two_factor(
         .context("failed to read code from pinentry")?;
         let code = std::str::from_utf8(code.password())
             .context("code was not valid utf8")?;
-        match rbw::actions::login(
+        match until_gone(rbw::actions::login(
             email,
             password.clone(),
             Some(code),
             Some(provider),
-        )
+        ))
         .await
         {
             Ok((
@@ -737,9 +742,24 @@ tokio::task_local! {
     pub static CLIENT_GONE: tokio::sync::watch::Receiver<bool>;
 }
 
-// A client gone mid-prompt (Ctrl+C, closed tab) ends its prompt: dropping
-// the pinentry future kills pinentry and frees any lock held around it.
-// Only the prompt is cut short, never the save that follows it.
+// A client gone mid-prompt or mid-login (Ctrl+C, closed tab) ends it:
+// dropping the future kills pinentry and frees any lock held around it.
+// Only the wait is cut short, never the save that follows it.
+pub async fn until_gone<T>(
+    fut: impl std::future::Future<Output = rbw::error::Result<T>>,
+) -> rbw::error::Result<T> {
+    // ssh agent requests have no client socket to watch
+    let Ok(mut gone) = CLIENT_GONE.try_with(Clone::clone) else {
+        return fut.await;
+    };
+    tokio::select! {
+        res = fut => res,
+        Ok(_) = gone.wait_for(|gone| *gone) => {
+            Err(rbw::error::Error::PinentryCancelled)
+        }
+    }
+}
+
 pub async fn getpin(
     pinentry: &str,
     prompt: &str,
@@ -748,18 +768,15 @@ pub async fn getpin(
     environment: &rbw::protocol::Environment,
     grab: bool,
 ) -> rbw::error::Result<rbw::locked::Password> {
-    let pin =
-        rbw::pinentry::getpin(pinentry, prompt, desc, err, environment, grab);
-    // ssh agent requests have no client socket to watch
-    let Ok(mut gone) = CLIENT_GONE.try_with(Clone::clone) else {
-        return pin.await;
-    };
-    tokio::select! {
-        res = pin => res,
-        Ok(_) = gone.wait_for(|gone| *gone) => {
-            Err(rbw::error::Error::PinentryCancelled)
-        }
-    }
+    until_gone(rbw::pinentry::getpin(
+        pinentry,
+        prompt,
+        desc,
+        err,
+        environment,
+        grab,
+    ))
+    .await
 }
 
 // Serializes login and unlock prompts: concurrent CLI calls would each open one.
@@ -2335,8 +2352,8 @@ mod tests {
     use super::Attempts;
     use super::{
         getpin, is_pinentry_failure, mark_rejected, no_prompt_gate,
-        reprompt_decision, reprompt_hash, unlock_guard, PromptCancelled,
-        RepromptDecision, CLIENT_GONE, UNLOCK_PENDING,
+        reprompt_decision, reprompt_hash, unlock_guard, until_gone,
+        PromptCancelled, RepromptDecision, CLIENT_GONE, UNLOCK_PENDING,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
@@ -2457,6 +2474,34 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(res, Err(rbw::error::Error::PinentryCancelled)));
+    }
+
+    #[tokio::test]
+    async fn until_gone_cancels() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let wait = CLIENT_GONE.scope(
+            rx,
+            until_gone(std::future::pending::<rbw::error::Result<()>>()),
+        );
+        let hangup = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tx.send(true).unwrap();
+            std::future::pending::<()>().await;
+        };
+        let res = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! { res = wait => res, () = hangup => unreachable!() }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(res, Err(rbw::error::Error::PinentryCancelled)));
+    }
+
+    #[tokio::test]
+    async fn until_gone_passes_value() {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let res = CLIENT_GONE.scope(rx, until_gone(async { Ok(5) })).await;
+        assert_eq!(res.unwrap(), 5);
+        assert_eq!(until_gone(async { Ok(5) }).await.unwrap(), 5);
     }
 
     #[tokio::test]

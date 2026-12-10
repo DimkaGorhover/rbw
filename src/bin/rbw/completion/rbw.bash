@@ -68,14 +68,17 @@ _rbw_wrapper() {
         folder="${COMP_WORDS[i]}"
       fi
     done
+    # a word with an open quote has no unquoted form to match; bash falls back to its default
+    [[ $cur == [\"\']* ]] || cur=$(_rbw_unquote "$cur")
+    folder=$(_rbw_unquote "$folder")
 
     if [[ "$prev" == --folder ]]; then
       # rbw get --folder $folder
       res=$(
         rbw list --fields folder 2>/dev/null \
-          | awk -v folder="$folder" 'NF && $1 ~ folder && !a[$1]++ {print $1}' 2>/dev/null
+          | awk -F'\t' -v folder="$folder" 'NF && $1 ~ folder && !a[$1]++ {print $1}' 2>/dev/null
       )
-    elif [[ "$prev" != --field ]]; then
+    elif [[ "$prev" != --field && "$prev" != -f ]]; then
       if [ -z "$name" ]; then
         # rbw get ... $cur
         res=$(

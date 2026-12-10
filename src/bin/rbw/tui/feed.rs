@@ -382,8 +382,13 @@ pub fn reveal(
             let Ok(raw) = res else {
                 return Ok(Zeroizing::new(UNDECRYPTABLE.to_string()));
             };
-            let mut out = Zeroizing::new(String::new());
-            crate::commands::strip_unprintable_into(&raw, &mut out);
+            let mut clean = Zeroizing::new(String::new());
+            crate::commands::strip_unprintable_into(&raw, &mut clean);
+            // one byte each way, so the exact capacity never reallocates
+            let mut out = Zeroizing::new(String::with_capacity(clean.len()));
+            out.extend(
+                clean.chars().map(|c| if c == '\t' { ' ' } else { c }),
+            );
             Ok(out)
         })
         .collect()
@@ -725,6 +730,18 @@ mod test {
         assert_eq!(out[0].as_str(), "x\u{fffd}y");
         let fail = |_: Vec<DecryptItem>| Ok(vec![Err("nope".to_string())]);
         assert!(reveal(&items, &fail).is_err());
+    }
+
+    #[test]
+    fn reveal_shows_tab_as_space() {
+        let log = std::cell::RefCell::new(vec![]);
+        let items = vec![DecryptItem {
+            cipherstring: "root\thunter2\nx".to_string(),
+            entry_key: None,
+            org_id: None,
+        }];
+        let out = reveal(&items, &echo(&log)).unwrap();
+        assert_eq!(out[0].as_str(), "root hunter2\nx");
     }
 
     #[test]

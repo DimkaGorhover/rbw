@@ -45,6 +45,8 @@ fn sort_mode<E>(
 
 pub fn run() -> anyhow::Result<()> {
     crate::commands::unlock()?;
+    // before the first load: a write after it is then seen as stale
+    let mtime = real_db_mtime();
     let mut db = crate::commands::load_db()?;
     if !db.favorites_synced {
         crate::commands::sync()?;
@@ -63,6 +65,7 @@ pub fn run() -> anyhow::Result<()> {
         sort_mode(cfg.as_ref()),
         &real,
     )?;
+    app.seen_mtime = mtime;
     app.icons = icons_mode(cfg.as_ref());
     // fetched now so that ^N opens at once
     real.prefetch_folders();
@@ -131,7 +134,6 @@ where
     let _guard = Guard(Some(restore));
 
     let mut events = events;
-    app.seen_mtime = backend.db_mtime();
     loop {
         if RESUMED.swap(false, Ordering::Relaxed) {
             term.clear()?;
@@ -148,6 +150,13 @@ where
         let Some(ev) = next else {
             return Ok(());
         };
+        // a background sync rewrote the db; never decrypt from here, since
+        // every agent request resets the auto-lock timer
+        let now = backend.db_mtime();
+        if now != app.seen_mtime {
+            app.seen_mtime = now;
+            app.mark_stale();
+        }
         // a resize needs only the redraw at the top of the loop
         let outcome = match ev {
             Some(Event::Key(key)) if key.kind == KeyEventKind::Press => {
@@ -160,13 +169,6 @@ where
             return Ok(());
         }
         app.tick(backend);
-        // a background sync rewrote the db; never decrypt from here, since
-        // every agent request resets the auto-lock timer
-        let now = backend.db_mtime();
-        if now != app.seen_mtime {
-            app.seen_mtime = now;
-            app.mark_stale();
-        }
     }
 }
 
@@ -465,6 +467,7 @@ mod tests {
         )
         .unwrap();
         let mut app = app_with(vec![login("a", "Alpha")]);
+        app.seen_mtime = b.db_mtime();
         let restored = Cell::new(0);
         let res =
             run_with(&mut term, &mut app, b, events.into_iter(), || {
@@ -499,6 +502,7 @@ mod tests {
         let b = FakeBackend::default();
         let mut term = term();
         let mut app = app_with(vec![login("a", "Alpha")]);
+        app.seen_mtime = b.db_mtime();
         let mut n = 0;
         let events = std::iter::from_fn(|| {
             n += 1;
@@ -518,6 +522,35 @@ mod tests {
     }
 
     #[test]
+    fn startup_write_reloads_before_first_key() {
+        let b = FakeBackend {
+            entries: vec![login("a", "Alpha")],
+            ..FakeBackend::default()
+        };
+        let mut term = term();
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        app.seen_mtime = b.db_mtime();
+        // a sync that finished while the TUI started
+        b.mtime.set(b.mtime.get() + 1);
+        run_with(
+            &mut term,
+            &mut app,
+            &b,
+            [Some(ctrl_key('p'))].into_iter(),
+            || {},
+        )
+        .unwrap();
+        let calls = b.calls.borrow();
+        assert_eq!(calls.iter().filter(|c| *c == "reload").count(), 1);
+        let reload = calls.iter().position(|c| c == "reload").unwrap();
+        let copy = calls
+            .iter()
+            .position(|c| c == "copy a-password(false)")
+            .unwrap();
+        assert!(reload < copy);
+    }
+
+    #[test]
     fn failed_reload_retries() {
         let b = FakeBackend {
             reload_fails: Cell::new(true),
@@ -525,6 +558,7 @@ mod tests {
         };
         let mut term = term();
         let mut app = app_with(vec![login("a", "Alpha")]);
+        app.seen_mtime = b.db_mtime();
         let events = vec![Some(ctrl_key('s')), Some(plain_key())];
         let mut it = events.into_iter();
         // the first reload fails; let the next one succeed
@@ -608,6 +642,7 @@ mod tests {
         let mut term = term();
         let mut app = app_with(vec![login("a", "Alpha")]);
         let b = FakeBackend::default();
+        app.seen_mtime = b.db_mtime();
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         let events = vec![
             Some(Event::Key(ctrl_p)),
@@ -628,6 +663,7 @@ mod tests {
         let mut term = term();
         let mut app = app_with(vec![login("a", "Alpha")]);
         let b = FakeBackend::default();
+        app.seen_mtime = b.db_mtime();
         run_with(&mut term, &mut app, &b, std::iter::empty(), || {}).unwrap();
         let list = app.hits.borrow().list;
         let ev = Some(mouse(

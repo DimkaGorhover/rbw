@@ -1,12 +1,20 @@
 #!/bin/sh
 set -eu
 
-pass git ls-files | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry; do
+# -z never quotes a name; a newline would split one into two
+if [ "$(pass git ls-files -z | tr -cd '\n' | wc -c)" -ne 0 ]; then
+    echo 'pass-import: entry names with a newline are not supported' >&2
+    exit 1
+fi
+
+pass git ls-files -z | tr '\0' '\n' | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry; do
     printf '%s\n' "$entry"
     pw=$(pass show "$entry" </dev/null)
 
-    user="${entry##*/}"
-    full_name="${entry%/*}"
+    case "$entry" in
+        */*) user="${entry##*/}" full_name="${entry%/*}" ;;
+        *) user="" full_name="$entry" ;;
+    esac
     if printf '%s\n' "$full_name" | grep -q /; then
         name="${full_name##*/}"
         folder="${full_name%/*}"
@@ -16,15 +24,15 @@ pass git ls-files | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry;
     fi
     if printf '%s\n' "$name" | grep -q '\.'; then
         if [ -z "$folder" ]; then
-            printf '%s\n' "$pw" | rbw add --uri "$name" "$name" "$user"
+            printf '%s\n' "$pw" | rbw add --uri "$name" "$name" ${user:+"$user"}
         else
-            printf '%s\n' "$pw" | rbw add --uri "$name" --folder "$folder" "$name" "$user"
+            printf '%s\n' "$pw" | rbw add --uri "$name" --folder "$folder" "$name" ${user:+"$user"}
         fi
     else
         if [ -z "$folder" ]; then
-            printf '%s\n' "$pw" | rbw add "$name" "$user"
+            printf '%s\n' "$pw" | rbw add "$name" ${user:+"$user"}
         else
-            printf '%s\n' "$pw" | rbw add --folder "$folder" "$name" "$user"
+            printf '%s\n' "$pw" | rbw add --folder "$folder" "$name" ${user:+"$user"}
         fi
     fi
 done

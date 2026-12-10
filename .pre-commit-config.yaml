@@ -3,7 +3,7 @@
 # Groups: `modify` = hooks that rewrite files, `validate` = read-only checks.
 # Validate hooks share `priority: 100`: they run concurrently, after every modify hook.
 # Pre-push (slower): the clipboard-only clippy pass, cargo test, and cargo deny (needs the network);
-# they skip pushes that touch no Rust or Cargo file, deny skips unless dependencies changed.
+# they skip pushes that touch no Rust, Cargo, bin/ or tests/scripts.sh file, deny skips unless dependencies changed.
 # Everything, as CI runs it: `mise run pre-commit` (both stages).
 #
 # This is a fork: hooks that rewrite files only touch fork-owned paths (FORK_OWNED below),
@@ -75,7 +75,7 @@ repos:
         language: system
         entry: mise run test
         pass_filenames: false
-        files: ^(src/|Cargo\.(toml|lock)$)|\.rs$
+        files: ^(src/|bin/|tests/scripts\.sh$|Cargo\.(toml|lock)$)|\.rs$
 
       - id: cargo-deny
         groups:
@@ -99,7 +99,7 @@ repos:
         types:
           - shell
         # the scripts; upstream's completion files are zsh (not supported) and the bash completion idiom
-        files: ^(bin|tools)/
+        files: ^((bin|tools)/|tests/scripts\.sh$)
 
       # https://github.com/gitleaks/gitleaks/blob/master/.pre-commit-hooks.yaml
       - id: gitleaks

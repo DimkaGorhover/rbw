@@ -371,10 +371,7 @@ impl App {
     /// Reads the db again, keeping the query and the selected entry.
     pub fn reload(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         let id = self.current().map(|e| e.id.clone());
-        let cursor = (
-            self.field_cursor,
-            self.details.get(self.field_cursor).map(|f| f.label.clone()),
-        );
+        let cursor = self.cursor_field();
         // read first: a write that lands during the reload stays visible
         let mtime = b.db_mtime();
         let (db, mut entries) =
@@ -403,13 +400,33 @@ impl App {
             .unwrap_or(0);
         self.on_select(b)?;
         // on_select resets the cursor: put it back on the field the user saw
-        if self.current().map(|e| &e.id) == id.as_ref()
-            && self.details.get(cursor.0).map(|f| &f.label)
-                == cursor.1.as_ref()
+        if let (true, Some((label, n))) =
+            (self.current().map(|e| &e.id) == id.as_ref(), cursor)
         {
-            self.field_cursor = cursor.0;
+            // the same occurrence of the label, wherever it moved to
+            if let Some(i) = self
+                .details
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.label == label)
+                .nth(n)
+                .map(|(i, _)| i)
+            {
+                self.field_cursor = i;
+            }
         }
         Ok(())
+    }
+
+    /// The label under `field_cursor` and how many fields before it have
+    /// the same label.
+    fn cursor_field(&self) -> Option<(String, usize)> {
+        let label = &self.details.get(self.field_cursor)?.label;
+        let n = self.details[..self.field_cursor]
+            .iter()
+            .filter(|f| &f.label == label)
+            .count();
+        Some((label.clone(), n))
     }
 
     fn sync_reload(&mut self, b: &dyn Backend) -> Result<(), String> {
@@ -425,9 +442,42 @@ impl App {
         b: &dyn Backend,
     ) -> anyhow::Result<Outcome> {
         let shown = self.revealed.is_some();
-        self.begin_input(b);
-        self.last_click = None;
+        let id = self.current().map(|e| e.id.clone());
+        let field = (self.focus == Focus::Details)
+            .then(|| self.cursor_field())
+            .flatten();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // leaving never waits on a reload (it can prompt for the unlock);
+        // `stale` stays set for the next key
+        let leaving = match key.code {
+            KeyCode::Char('c' | 'l') if ctrl => true,
+            KeyCode::Esc => {
+                !self.help && self.popup.is_none() && self.query.is_empty()
+            }
+            _ => false,
+        };
+        if leaving {
+            self.status = None;
+        } else {
+            self.begin_input(b);
+        }
+        self.last_click = None;
+        // a reload moved what the user aimed at: the key is dropped; checked
+        // even when the reload failed, as a late error can already have
+        // replaced the list
+        if !self.help
+            && self.popup.is_none()
+            && (self.current().map(|e| &e.id) != id.as_ref()
+                || field.is_some_and(|f| Some(f) != self.cursor_field()))
+        {
+            self.status.get_or_insert_with(|| {
+                (
+                    StatusKind::Warn,
+                    "the vault changed, press again".to_string(),
+                )
+            });
+            return Ok(Outcome::Continue);
+        }
         // the help hides the panes: only closing it (or ^C) acts
         if self.help {
             match key.code {
@@ -541,6 +591,7 @@ impl App {
         // the press's time: the reload and `on_select` may wait for pinentry
         let now = std::time::Instant::now();
         let reloaded = self.begin_input(b);
+        self.quit_pending = false;
         let last = self.last_click.take();
         let pos = Position::new(event.column, event.row);
         let left = event.kind == MouseEventKind::Down(MouseButton::Left);
@@ -2495,6 +2546,202 @@ mod tests {
         assert!(app.help);
     }
 
+    const CHANGED: (StatusKind, &str) =
+        (StatusKind::Warn, "the vault changed, press again");
+
+    fn no_user(id: &str) -> ListEntry {
+        ListEntry {
+            user: None,
+            ..login(id, id)
+        }
+    }
+
+    fn cursor_on(app: &mut App, label: &str, nth: usize) {
+        app.focus = Focus::Details;
+        app.field_cursor = app
+            .details
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.label == label)
+            .nth(nth)
+            .unwrap()
+            .0;
+    }
+
+    #[test]
+    fn stale_gone_item_ignores_key() {
+        let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
+        let b = FakeBackend {
+            entries: vec![login("a", "Alpha")],
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        calls(&b);
+        app.mark_stale();
+        press(&mut app, &b, &[ctrl('p')]);
+        assert!(!calls(&b).iter().any(|c| c.starts_with("copy")));
+        assert_eq!(status(&app), Some(CHANGED));
+        press(&mut app, &b, &[ctrl('p')]);
+        assert!(calls(&b).contains(&"copy a-password(false)".to_string()));
+    }
+
+    #[test]
+    fn stale_field_moved_enter_copies_it() {
+        let mut app = app_with(vec![no_user("a")]);
+        let b = FakeBackend {
+            entries: vec![login("a", "a")],
+            ..FakeBackend::default()
+        };
+        cursor_on(&mut app, "Password", 0);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert!(calls(&b).contains(&"copy a-password(false)".to_string()));
+    }
+
+    #[test]
+    fn stale_field_gone_ignores_enter() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            entries: vec![no_user("a")],
+            ..FakeBackend::default()
+        };
+        cursor_on(&mut app, "Username", 0);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert!(!calls(&b).iter().any(|c| c.starts_with("copy")));
+        assert_eq!(status(&app), Some(CHANGED));
+    }
+
+    #[test]
+    fn stale_second_same_label_kept() {
+        let twice = |user: bool| ListEntry {
+            field_names: vec!["x".into(), "x".into()],
+            ..if user { login("a", "a") } else { no_user("a") }
+        };
+        let mut app = app_with(vec![twice(false)]);
+        let b = FakeBackend {
+            entries: vec![twice(true)],
+            ..FakeBackend::default()
+        };
+        cursor_on(&mut app, "x", 1);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        let x = |i: usize| app.details[i].label == "x";
+        assert!(x(app.field_cursor) && x(app.field_cursor - 1));
+    }
+
+    #[test]
+    fn stale_unrelated_change_key_acts() {
+        let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
+        let b = FakeBackend {
+            entries: vec![
+                login("a", "Alpha"),
+                login("b", "Beta"),
+                login("c", "Gamma"),
+            ],
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        calls(&b);
+        app.mark_stale();
+        press(&mut app, &b, &[ctrl('p')]);
+        assert!(calls(&b).contains(&"copy b-password(false)".to_string()));
+    }
+
+    #[test]
+    fn stale_failed_reload_keeps_error() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            reload_fails: std::cell::Cell::new(true),
+            ..FakeBackend::default()
+        };
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::F(1))]);
+        assert!(app.help);
+        assert_eq!(status(&app), Some((StatusKind::Err, "disk")));
+    }
+
+    #[test]
+    fn stale_change_keeps_form_key() {
+        let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
+        let b = FakeBackend {
+            entries: vec![login("a", "Alpha")],
+            ..fake()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        open_form(&mut app, &b, false, "ab");
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Char('z'))]);
+        assert_eq!(form(&app).draft().name.as_str(), "abz");
+    }
+
+    #[test]
+    fn stale_locked_ctrl_c_quits() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        b.locked.set(true);
+        app.mark_stale();
+        assert_eq!(app.handle_key(ctrl('c'), &b).unwrap(), Outcome::Quit);
+        assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn stale_locked_esc_quits() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        b.locked.set(true);
+        app.mark_stale();
+        assert_eq!(
+            app.handle_key(key(KeyCode::Esc), &b).unwrap(),
+            Outcome::Quit
+        );
+        assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn stale_locked_ctrl_l_only_locks() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        b.locked.set(true);
+        app.mark_stale();
+        app.handle_key(ctrl('l'), &b).unwrap();
+        assert_eq!(calls(&b), ["lock"]);
+        assert!(app.stale);
+    }
+
+    #[test]
+    fn stale_esc_with_query_reloads() {
+        let entries = vec![login("a", "alpha"), login("b", "beta")];
+        let mut app = app_with(entries.clone());
+        let b = FakeBackend {
+            entries,
+            ..FakeBackend::default()
+        };
+        press(
+            &mut app,
+            &b,
+            &[key(KeyCode::Char('a')), key(KeyCode::Char('l'))],
+        );
+        calls(&b);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert_eq!(calls(&b), ["reload"]);
+        assert!(app.query.is_empty());
+    }
+
+    #[test]
+    fn stale_popup_ctrl_l_only_locks() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        press(&mut app, &b, &[ctrl('n')]);
+        assert!(app.popup.is_some());
+        calls(&b);
+        b.locked.set(true);
+        app.mark_stale();
+        app.handle_key(ctrl('l'), &b).unwrap();
+        assert_eq!(calls(&b), ["lock"]);
+    }
+
     fn screen(app: &App) -> String {
         let mut t = ratatui::Terminal::new(
             ratatui::backend::TestBackend::new(100, 20),
@@ -3866,6 +4113,34 @@ mod tests {
         click_row(&mut app, &b, 1);
         assert_eq!(form(&app).kind(), crate::draft::DraftKind::SecureNote);
         assert!(calls(&b).iter().all(|c| c != "reload"));
+    }
+
+    // Ctrl+C on an edited form, a click on a text row, Ctrl+C again
+    fn quit_after_click(app: &mut App, b: &FakeBackend) {
+        open_form(app, b, false, "x");
+        press(app, b, &[ctrl('c')]);
+        let un = form_row(app, "Username");
+        click_row(app, b, un);
+        assert_eq!(app.handle_key(ctrl('c'), b).unwrap(), Outcome::Continue);
+        assert!(app.popup.is_some());
+        assert_eq!(
+            status(app),
+            Some((StatusKind::Warn, "quit and discard? Ctrl+C again"))
+        );
+    }
+
+    #[test]
+    fn click_resets_quit_warning() {
+        let mut app = app_with(vec![]);
+        quit_after_click(&mut app, &fake());
+    }
+
+    #[test]
+    fn stale_click_resets_quit_warning() {
+        let b = fake();
+        let mut app = app_with(b.entries.clone());
+        app.mark_stale();
+        quit_after_click(&mut app, &b);
     }
 
     #[test]

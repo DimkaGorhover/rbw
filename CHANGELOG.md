@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+## [1.26.5] - 2026-12-10
+
+## 🔒 Security
+
+* 🔍 `rbw get`, `rbw code` and `rbw history` give an error when several items
+  match a URL. They used to pick the one without a username, so a shared
+  item could be returned instead of your own. Add the username, or use the
+  name or UUID.
+* 🐙 `git-credential-rbw` answers only for the account git asks about. It
+  used to send another account's password when the one asked for was
+  missing. An item with no username is still used when it is the only match
+  for the address. When several items match, git asks you.
+* 🎯 `rbw tui`: a key press never acts on another item or field after the
+  vault changed in the background. When the selected one is gone, the key is
+  ignored and the status line says to press again.
+
+## 🐛 Fixed
+
+* 🔑 `rbw-pinentry-keyring`:
+  * a mistyped master password is no longer reused from the keyring: you are
+    asked again and the new value replaces the stored one;
+  * Cancel works as a cancel, and the prompt shows the error text.
+* 🌐 Addresses saved without `https://`, such as `github.com/login` or
+  `GitHub.com`, are found by `rbw get URL`.
+* 🤖 Two commands that start the agent at the same moment both work. One of
+  them could fail with "failed to connect".
+* 🪪 Pressing Ctrl+C during an SSO login no longer blocks the next login for
+  up to 5 minutes.
+* 📁 `rbw add --folder` works when the name of another folder can't be
+  decrypted. That folder is skipped with a warning.
+* 🖥️ `rbw tui`:
+  * a sync that finishes while it starts is shown at the first key press;
+  * quitting or locking no longer asks for the master password first;
+  * a click after "quit and discard?" cancels the quit, so the next Ctrl+C
+    warns again;
+  * a tab in a password or note is shown as a space. Copied and saved values
+    keep the tab.
+* 📥 `pass-import` imports entries with non-ASCII characters or quotes in the
+  name, which it used to skip. A name with a line break stops the import with
+  an error.
+* ⌨️ bash and zsh completion offer folders with spaces in full, and `-f`
+  completes like `--field`. In bash, names with spaces complete after the
+  first word.
+
+## 🔄 Changed
+
+* 📥 `pass-import` adds a top-level entry (`email`, not in a folder) with no
+  username. The entry name used to be saved as the username too.
+
 ## [1.26.4] - 2026-12-09
 
 ## 🔒 Security

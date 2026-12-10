@@ -67,17 +67,14 @@ fn empty() -> Zeroizing<String> {
     Zeroizing::new(String::new())
 }
 
-// sanitised for drawing; single-line rows also map newline and tab to a
-// space, like feed::one_line. Exact reserves: no unwiped reallocation.
+// sanitised for drawing; tab maps to a space, and single-line rows also map
+// newline, like feed::one_line. Exact reserves: no unwiped reallocation.
 fn shown(src: &str, multiline: bool) -> Zeroizing<String> {
     let mut clean = empty();
     crate::commands::strip_unprintable_into(src, &mut clean);
-    if multiline {
-        return clean;
-    }
     let mut out = Zeroizing::new(String::with_capacity(clean.len()));
     out.extend(clean.chars().map(|c| {
-        if c == '\n' || c == '\t' {
+        if c == '\t' || (c == '\n' && !multiline) {
             ' '
         } else {
             c
@@ -702,6 +699,20 @@ mod tests {
         assert_eq!(f.lines()[0].label, "Name");
         assert_eq!(value(&f, "Folder"), "No folder");
         assert_eq!(f.draft().folder_id, None);
+    }
+
+    #[test]
+    fn shown_maps_tab() {
+        assert_eq!(*shown("a\tb\nc", true), "a b\nc");
+        assert_eq!(*shown("a\tb\nc", false), "a b c");
+    }
+
+    #[test]
+    fn note_keeps_tab() {
+        let mut f = Form::new(DraftKind::Login, folders());
+        goto(&mut f, "Note", 0);
+        typ(&mut f, "a\tb");
+        assert_eq!(*f.draft().notes, "a\tb");
     }
 
     #[test]

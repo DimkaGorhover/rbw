@@ -1045,8 +1045,11 @@ fn matches_url(
                     }
                 }
             }
-            url == given_host_port
-                || given_host_port.ends_with(&format!(".{url}"))
+            let Some(bare) = bare_host(url) else {
+                return false;
+            };
+            bare == given_host_port
+                || given_host_port.ends_with(&format!(".{bare}"))
         }
         rbw::api::UriMatchType::Host => {
             let Some(given_host_port) = host_port(given_url) else {
@@ -1061,7 +1064,7 @@ fn matches_url(
                     }
                 }
             }
-            url == given_host_port
+            bare_host(url).is_some_and(|bare| bare == given_host_port)
         }
         rbw::api::UriMatchType::StartsWith => {
             given_url.to_string().starts_with(url)
@@ -1082,6 +1085,13 @@ fn matches_url(
         }
         rbw::api::UriMatchType::Never => false,
     }
+}
+
+// the host[:port] of an address saved without a scheme
+fn bare_host(url: &str) -> Option<String> {
+    let end = url.find(['/', '?', '#']).unwrap_or(url.len());
+    let host = &url[..end];
+    (!host.is_empty()).then(|| host.to_lowercase())
 }
 
 fn host_port(url: &url::Url) -> Option<String> {
@@ -1554,6 +1564,27 @@ pub fn code(
     Ok(())
 }
 
+// a folder name the agent rejects is skipped with a warning; any other error
+// aborts. The last match wins.
+fn find_folder(
+    folders: Vec<(String, String)>,
+    name: &str,
+    decrypt: impl Fn(&str) -> anyhow::Result<String>,
+) -> anyhow::Result<Option<String>> {
+    let mut found = None;
+    for (id, enc) in folders {
+        match decrypt(&enc) {
+            Ok(n) if n == name => found = Some(id),
+            Ok(_) => {}
+            Err(e) if e.is::<crate::actions::DecryptRejected>() => {
+                log::warn!("skipping folder {id}: {e:#}");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
+}
+
 fn folder_id(
     db: &mut rbw::db::Db,
     folder_name: &str,
@@ -1564,13 +1595,9 @@ fn folder_id(
     store_tokens(db, tokens)?;
     let folders = res?;
 
-    let mut found = None;
-    for (id, name) in folders {
-        if crate::actions::decrypt(&name, None, None)? == folder_name {
-            found = Some(id);
-        }
-    }
-    if let Some(id) = found {
+    if let Some(id) = find_folder(folders, folder_name, |name| {
+        crate::actions::decrypt(name, None, None)
+    })? {
         return Ok(id);
     }
 
@@ -2016,8 +2043,41 @@ fn ensure_agent() -> anyhow::Result<()> {
         return Ok(());
     }
     run_agent()?;
+    // another command may be starting the agent and not listen yet; the
+    // result is ignored because check_agent_version reports the error
+    let _ = retry_connect(
+        20,
+        std::time::Duration::from_millis(50),
+        crate::actions::version,
+    );
     check_agent_version()?;
     Ok(())
+}
+
+fn retry_connect<T>(
+    tries: u32,
+    wait: std::time::Duration,
+    mut f: impl FnMut() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let mut tries = tries;
+    loop {
+        tries = tries.saturating_sub(1);
+        let err = match f() {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        let not_up = err.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::NotFound
+            )
+        });
+        if !not_up || tries == 0 {
+            return Err(err);
+        }
+        std::thread::sleep(wait);
+    }
 }
 
 fn run_agent() -> anyhow::Result<()> {
@@ -2248,23 +2308,27 @@ fn find_entry_raw(
         for (exact_name, exact_owner) in
             [(true, true), (true, false), (false, false)]
         {
-            matches = find_matches(true, true, exact_name, exact_owner);
-            if matches.len() == 1 {
-                return Ok(matches[0].clone());
-            }
+            // the strict lookups prefer an item without a user or folder,
+            // which for a URL would silently drop the other matches
+            if !matches!(needle, Needle::Uri(_)) {
+                matches = find_matches(true, true, exact_name, exact_owner);
+                if matches.len() == 1 {
+                    return Ok(matches[0].clone());
+                }
 
-            let strict_folder_matches =
-                find_matches(false, true, exact_name, exact_owner);
-            let strict_username_matches =
-                find_matches(true, false, exact_name, exact_owner);
-            if strict_folder_matches.len() == 1
-                && strict_username_matches.len() != 1
-            {
-                return Ok(strict_folder_matches[0].clone());
-            } else if strict_folder_matches.len() != 1
-                && strict_username_matches.len() == 1
-            {
-                return Ok(strict_username_matches[0].clone());
+                let strict_folder_matches =
+                    find_matches(false, true, exact_name, exact_owner);
+                let strict_username_matches =
+                    find_matches(true, false, exact_name, exact_owner);
+                if strict_folder_matches.len() == 1
+                    && strict_username_matches.len() != 1
+                {
+                    return Ok(strict_folder_matches[0].clone());
+                } else if strict_folder_matches.len() != 1
+                    && strict_username_matches.len() == 1
+                {
+                    return Ok(strict_username_matches[0].clone());
+                }
             }
 
             matches = find_matches(false, false, exact_name, exact_owner);
@@ -2966,6 +3030,77 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 mod test {
     use super::*;
 
+    fn refused() -> anyhow::Error {
+        anyhow::Error::new(std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused,
+        ))
+        .context("failed to connect")
+    }
+
+    #[test]
+    fn retry_connect_until_up() {
+        let mut calls = 0;
+        let res = retry_connect(5, std::time::Duration::ZERO, || {
+            calls += 1;
+            match calls {
+                1 => Err(refused()),
+                2 => Err(anyhow::Error::new(std::io::Error::from(
+                    std::io::ErrorKind::NotFound,
+                ))
+                .context("failed to connect")),
+                _ => Ok(7),
+            }
+        });
+        assert_eq!(res.unwrap(), 7);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn retry_connect_other_error_at_once() {
+        let mut calls = 0;
+        let res: anyhow::Result<()> =
+            retry_connect(5, std::time::Duration::ZERO, || {
+                calls += 1;
+                Err(anyhow::anyhow!("x"))
+            });
+        assert!(res.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn retry_connect_gives_up() {
+        let mut calls = 0;
+        let res: anyhow::Result<()> =
+            retry_connect(4, std::time::Duration::ZERO, || {
+                calls += 1;
+                Err(refused())
+            });
+        assert!(
+            format!("{:#}", res.unwrap_err()).contains("failed to connect")
+        );
+        assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn url_match_without_scheme() {
+        use rbw::api::UriMatchType::{Domain, Host};
+        let given = url::Url::parse("https://github.com/login").unwrap();
+        for t in [Domain, Host] {
+            for yes in ["github.com/login", "GitHub.com", "github.com?x=1"] {
+                assert!(matches_url(yes, Some(t), &given), "{t:?} {yes}");
+            }
+            for no in ["notgithub.com/x", "/login", ""] {
+                assert!(!matches_url(no, Some(t), &given), "{t:?} {no}");
+            }
+            let port = url::Url::parse("https://github.com:8443/").unwrap();
+            assert!(matches_url("github.com:8443/x", Some(t), &port));
+            assert!(!matches_url("github.com:8443/x", Some(t), &given));
+        }
+        let gist = url::Url::parse("https://gist.github.com/").unwrap();
+        assert!(matches_url("github.com/x", Some(Domain), &gist));
+        assert!(!matches_url("github.com/x", Some(Host), &gist));
+    }
+
     #[test]
     fn full_copy_fail_errors() {
         assert!(copy_failed(true, false));
@@ -3049,6 +3184,44 @@ mod test {
         let uuid =
             parse_needle("2f3b0f0e-8c1d-4e0a-9b52-1d6f6c1a7e11").unwrap();
         assert!(refuse_uri(&uuid).is_ok());
+    }
+
+    fn folders() -> Vec<(String, String)> {
+        vec![("1".into(), "bad".into()), ("2".into(), "Work".into())]
+    }
+
+    #[test]
+    fn find_folder_skips_undecryptable() {
+        let decrypt = |s: &str| {
+            if s == "bad" {
+                Err(anyhow::Error::new(crate::actions::DecryptRejected(
+                    "bad".into(),
+                )))
+            } else {
+                Ok(s.to_string())
+            }
+        };
+        let id = find_folder(folders(), "Work", decrypt).unwrap();
+        assert_eq!(id.as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn find_folder_other_error_aborts() {
+        let decrypt = |s: &str| {
+            if s == "bad" {
+                Err(anyhow::anyhow!("gone"))
+            } else {
+                Ok(s.to_string())
+            }
+        };
+        assert!(find_folder(folders(), "Work", decrypt).is_err());
+    }
+
+    #[test]
+    fn find_folder_none() {
+        let id =
+            find_folder(folders(), "Nope", |s| Ok(s.to_string())).unwrap();
+        assert_eq!(id, None);
     }
 
     #[test]
@@ -4740,6 +4913,107 @@ mod test {
         } else {
             false
         }
+    }
+
+    fn url_entries() -> [(rbw::db::Entry, DecryptedSearchCipher); 2] {
+        [
+            make_entry(
+                "mine",
+                Some("alice"),
+                None,
+                &[("https://github.com", None)],
+            ),
+            make_entry(
+                "org-shared",
+                None,
+                None,
+                &[(".*", Some(rbw::api::UriMatchType::RegularExpression))],
+            ),
+        ]
+    }
+
+    #[test]
+    fn get_url_two_matches_is_ambiguous() {
+        let entries = &url_entries();
+        assert!(many_matches(
+            entries,
+            "https://github.com",
+            None,
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn get_url_user_picks_own() {
+        let entries = &url_entries();
+        assert!(one_match(
+            entries,
+            "https://github.com",
+            Some("alice"),
+            None,
+            0,
+            false
+        ));
+    }
+
+    #[test]
+    fn get_url_exact_user_first() {
+        let entries = &[
+            make_entry(
+                "a",
+                Some("bob"),
+                None,
+                &[("https://github.com", None)],
+            ),
+            make_entry(
+                "b",
+                Some("bobby"),
+                None,
+                &[("https://github.com", None)],
+            ),
+        ];
+        assert!(one_match(
+            entries,
+            "https://github.com",
+            Some("bob"),
+            None,
+            0,
+            false
+        ));
+    }
+
+    #[test]
+    fn get_url_single_no_user() {
+        let entries = &url_entries()[1..];
+        assert!(one_match(
+            entries,
+            "https://github.com",
+            None,
+            None,
+            0,
+            false
+        ));
+    }
+
+    #[test]
+    fn get_url_folder_is_no_tie_break() {
+        let entries = &[
+            make_entry(
+                "a",
+                None,
+                Some("Work"),
+                &[("https://github.com", None)],
+            ),
+            make_entry("b", None, None, &[("https://github.com", None)]),
+        ];
+        assert!(many_matches(
+            entries,
+            "https://github.com",
+            None,
+            None,
+            false
+        ));
     }
 
     #[test]

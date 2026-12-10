@@ -34,6 +34,36 @@ function clear() {
     secret-tool clear application rbw profile "$rbw_profile" type master_password
 }
 
+# ask TITLE PROMPT DESC [PINENTRY_ARGS...]: sets secret_value to the entered value, or
+# pinentry_err to the ERR line that must reach the agent. Every line is written with %s,
+# so a backslash in text from the server can't start a new pinentry command.
+function ask() {
+    local out rc
+    pinentry_err=""
+    secret_value=""
+    set +e
+    out="$({
+        printf '%s\n' "SETTITLE $1" "SETPROMPT $2" "SETDESC $3"
+        [[ -n "$error" ]] && printf '%s\n' "SETERROR $error"
+        printf '%s\n' GETPIN
+    } | pinentry "${@:4}")"
+    rc=$?
+    set -e
+
+    # parameter expansion only: a here-string is a temp file on bash before 5.1, and out holds the password
+    local nl=$'\n' rest
+    out="$nl$out"
+    if [[ "$out" == *"${nl}D "* ]]; then
+        rest="${out#*"${nl}D "}"
+        secret_value="${rest%%"$nl"*}"
+    elif [[ "$out" == *"${nl}ERR"* ]]; then
+        rest="${out##*"${nl}ERR"}"
+        pinentry_err="ERR${rest%%"$nl"*}"
+    elif [[ $rc != 0 ]]; then
+        pinentry_err="ERR 1 no answer from pinentry"
+    fi
+}
+
 function getpin() {
     echo 'OK'
 
@@ -42,6 +72,7 @@ function getpin() {
     desc=""
     ok_label=""
     cancel_label=""
+    error=""
 
     while IFS=' ' read -r command args ; do
         case "$command" in
@@ -65,6 +96,10 @@ function getpin() {
                 cancel_label="$args"
                 echo 'OK'
                 ;;
+            SETERROR)
+                error="$args"
+                echo 'OK'
+                ;;
             CONFIRM)
                 cmd="SETTITLE $title\n"
                 cmd+="SETDESC $desc\n"
@@ -82,35 +117,33 @@ function getpin() {
             GETPIN)
                 # the per-item reprompt (text set by rbw-agent's actions.rs) must reach the user
                 if [[ "$prompt" == "Master Password" && "$desc" != "Accessing this entry requires the master password" ]]; then
-                    set +e
-                    secret_value="$(secret-tool lookup application rbw profile "$rbw_profile" type master_password)"
-                    err=$?
-                    set -e
-
-                    if [[ $err == 1 ]]; then
-                        cmd="SETTITLE rbw\n"
-                        cmd+="SETPROMPT Master Password\n"
-                        cmd+="SETDESC Please enter the master password for '$rbw_profile'\n"
-                        cmd+="GETPIN\n"
-                        secret_value="$(printf '%b' "$cmd" | pinentry "$@" | grep -E "^D " | cut -c3-)"
-                        if [ -n "$secret_value" ]; then
-                            echo -n "$secret_value" | secret-tool store --label="$rbw_profile master password" application rbw profile "$rbw_profile" type master_password >/dev/null 2>&1
-                        fi
+                    err=1
+                    pinentry_err=""
+                    # a wrong master password must not come back from the keyring
+                    if [[ -z "$error" ]]; then
+                        set +e
+                        secret_value="$(secret-tool lookup application rbw profile "$rbw_profile" type master_password)"
+                        err=$?
+                        set -e
                     fi
 
-                    printf 'D %s\n' "$secret_value"
-                    echo 'OK'
+                    if [[ $err == 1 ]]; then
+                        ask rbw "Master Password" "Please enter the master password for '$rbw_profile'" "$@"
+                        if [ -n "$secret_value" ]; then
+                            printf '%s' "$secret_value" | secret-tool store --label="$rbw_profile master password" application rbw profile "$rbw_profile" type master_password >/dev/null 2>&1
+                        fi
+                    fi
                 else
-                    cmd="SETTITLE $title\n"
-                    cmd+="SETPROMPT $prompt\n"
-                    cmd+="SETDESC $desc\n"
-                    cmd+="GETPIN\n"
+                    ask "$title" "$prompt" "$desc" "$@"
+                fi
 
-                    secret_value="$(printf '%b' "$cmd" | pinentry "$@" | grep -E "^D " | cut -c3-)"
-
+                if [[ -n "$pinentry_err" ]]; then
+                    echo "$pinentry_err"
+                else
                     printf 'D %s\n' "$secret_value"
                     echo 'OK'
                 fi
+                error=""
                 ;;
             BYE)
                 exit

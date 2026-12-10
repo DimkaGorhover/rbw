@@ -1,0 +1,240 @@
+#!/bin/bash
+# Tests for the scripts in bin/, run against stub secret-tool, pinentry, rbw and pass; never the real ones.
+# Runs on macOS's bash 3.2: no mapfile, associative arrays or ${var,,}.
+# shellcheck disable=SC2046 # the list is words
+unset $(git rev-parse --local-env-vars) # a git hook exports GIT_DIR
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+T="$(mktemp -d)"
+export T
+trap 'rm -rf "$T"' EXIT
+mkdir "$T/bin"
+PATH="$T/bin:$PATH"
+unset RBW_PROFILE
+
+failed=0
+# check NAME EXPECTED ACTUAL
+check() {
+    if [[ "$2" != "$3" ]]; then
+        printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"
+        failed=1
+    fi
+}
+
+cat >"$T/bin/secret-tool" <<'EOS'
+#!/bin/bash
+case "$1" in
+    lookup) if [[ -e "$T/secret" ]]; then cat "$T/secret"; else exit 1; fi ;;
+    store) cat >"$T/secret" ;;
+esac
+EOS
+cat >"$T/bin/pinentry" <<'EOS'
+#!/bin/bash
+printf '%s\n' "$*" >"$T/pinentry.args"
+cat >>"$T/pinentry.log"
+[[ -e "$T/reply" ]] && cat "$T/reply"
+exit "${PINENTRY_RC:-0}"
+EOS
+chmod +x "$T/bin/secret-tool" "$T/bin/pinentry"
+
+lines() { printf '%s\n' "$@"; }
+secret() { if [[ -e "$T/secret" ]]; then printf '%s' "$(cat "$T/secret")"; else printf none; fi; }
+pinentry_called() { if [[ -e "$T/pinentry.log" ]]; then printf yes; else printf no; fi; }
+
+# keyring_run INPUT SECRET|- REPLY... ; sets $out and $rc (not run in a pipe: the variables must survive)
+keyring_run() {
+    rm -f "$T/secret" "$T/reply" "$T/pinentry.log" "$T/pinentry.args"
+    local input="$1"
+    [[ "$2" != - ]] && printf '%s' "$2" >"$T/secret"
+    shift 2
+    [[ $# -gt 0 ]] && lines "$@" >"$T/reply"
+    out="$("$ROOT/bin/rbw-pinentry-keyring" --timeout 120 <<<"$input")"
+    rc=$?
+}
+
+MASTER="SETPROMPT Master Password"
+CANCEL="ERR 83886179 Operation cancelled"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" 'a\b%25c'
+check keyring_stored_value_unchanged "$(lines OK OK 'D a\b%25c' OK)|no" "$out|$(pinentry_called)"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - OK 'D pw' OK
+check keyring_first_use_stores "$(lines OK OK 'D pw' OK)|pw" "$out|$(secret)"
+
+keyring_run "$(lines "$MASTER" 'SETERROR Password is incorrect' GETPIN GETPIN BYE)" typo 'D good'
+check keyring_seterror_asks_again "$(lines OK OK OK 'D good' OK 'D good' OK)|good" "$out|$(secret)"
+check keyring_seterror_passed_on 'SETERROR Password is incorrect' "$(grep -F SETERROR "$T/pinentry.log")"
+check keyring_error_cleared 1 "$(grep -c '^GETPIN$' "$T/pinentry.log")"
+
+keyring_run "$(lines "$MASTER" 'SETERROR a\nb' GETPIN BYE)" - 'D x'
+check keyring_error_text_literal 'SETERROR a\nb' "$(grep -F SETERROR "$T/pinentry.log")"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - "$CANCEL"
+check keyring_cancel_master "$(lines OK OK "$CANCEL")|none|0" "$out|$(secret)|$rc"
+
+keyring_run "$(lines 'SETPROMPT PIN' 'SETERROR wrong pin' GETPIN BYE)" - "$CANCEL"
+check keyring_cancel_pin "$(lines OK OK OK "$CANCEL")|none|0|SETERROR wrong pin" \
+    "$out|$(secret)|$rc|$(grep -F SETERROR "$T/pinentry.log")"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - 'D a*b\c[d] e'
+check keyring_glob_backslash_password "$(lines OK OK 'D a*b\c[d] e' OK)|a*b\c[d] e" "$out|$(secret)"
+# bash before 5.1 writes a here-string to a temp file, which would hold the typed password
+check keyring_no_here_string 0 "$(grep -c '<<<' "$ROOT/bin/rbw-pinentry-keyring")"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - OK OK
+check keyring_empty_entry "$(lines OK OK 'D ' OK)|none" "$out|$(secret)"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - 'ERR 536871187 Unknown IPC command' 'D pw' OK
+check keyring_d_after_err "$(lines OK OK 'D pw' OK)|pw" "$out|$(secret)"
+
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - 'D -n'
+check keyring_dash_n_stored "-n" "$(secret)"
+check keyring_timeout_forwarded "--timeout 120" "$(cat "$T/pinentry.args")"
+
+export PINENTRY_RC=1
+keyring_run "$(lines "$MASTER" GETPIN BYE)" -
+unset PINENTRY_RC
+check keyring_pinentry_dies "$(lines OK OK 'ERR 1 no answer from pinentry')" "$out"
+
+# Stub rbw: logs each call's arguments, one per line, ending with "==", then answers from
+# $T/rbw.map (lines "ARGS|RC|OUTPUT", ARGS without any "--", OUTPUT with \n and \t expanded);
+# an unlisted call exits 1.
+cat >"$T/bin/rbw" <<'EOS'
+#!/bin/bash
+printf '%s\n' "$@" "==" >>"$T/rbw.log"
+[[ "$1" == add ]] && cat >/dev/null && exit 0 # an add always works; its password is on stdin
+args=()
+for a in "$@"; do [[ "$a" == -- ]] || args+=("$a"); done
+while IFS='|' read -r want rc reply; do
+    if [[ "$want" == "${args[*]}" ]]; then
+        [[ -n "$reply" ]] && printf '%b\n' "$reply"
+        exit "$rc"
+    fi
+done <"$T/rbw.map"
+exit 1
+EOS
+chmod +x "$T/bin/rbw"
+
+# git_run ASKED_USER|- MAP_LINE... ; sets $out
+git_run() {
+    rm -f "$T/rbw.log" "$T/rbw.map"
+    touch "$T/rbw.map"
+    local asked="$1"
+    shift
+    [[ $# -gt 0 ]] && lines "$@" >"$T/rbw.map"
+    local input=(protocol=https host=h.example)
+    [[ "$asked" != - ]] && input+=("username=$asked")
+    out="$(lines "${input[@]}" | "$ROOT/bin/git-credential-rbw" get)"
+}
+U=https://h.example
+
+git_run bob "get $U bob|0|bobby-pw" "get -f username $U bob|0|bobby" "get $U|0|bobby-pw" \
+    "get --list-fields $U|0|password\\nusername"
+check git_other_user_refused "" "$out"
+
+git_run bob "get $U bob|0|pw" "get -f username $U bob|0|bob"
+check git_exact_user "password=pw" "$out"
+
+git_run bob "get $U|0|pw" "get --list-fields $U|0|password"
+check git_no_username_item "password=pw" "$out"
+
+# an ambiguous lookup and a locked agent look the same to the script: rbw exits 1
+git_run bob
+check git_ambiguous_url "" "$out"
+
+git_run bob "get $U|0|pw" "get --list-fields $U|1|"
+check git_field_lookup_fails "" "$out"
+
+git_run --clipboard "get $U|0|pw" "get --list-fields $U|0|password"
+check git_user_is_positional ok "$(awk '$0 == "==" { dd = 0 } $0 == "--" { dd = 1 }
+    $0 == "--clipboard" && !dd { bad = 1 } END { print bad ? "bad" : "ok" }' "$T/rbw.log")"
+
+USER=evil user=evil git_run - "get $U|0|pw" "get -f username $U|0|alice"
+check git_env_user_ignored "$(lines password=pw username=alice)|0" "$out|$(grep -c evil "$T/rbw.log")"
+
+git_run - "get $U|0|pw" "get -f username $U|0|alice"
+check git_no_user_asked "$(lines password=pw username=alice)" "$out"
+
+cat >"$T/bin/pass" <<'EOS'
+#!/bin/bash
+case "$1" in
+    git) shift; git -C "$T/store" "$@" ;;
+    show) printf 'pw-%s\n' "$2" ;;
+esac
+EOS
+chmod +x "$T/bin/pass"
+
+# pass_run FILE... ; imports a fresh store tracking FILEs; sets $rc and $log (the rbw calls, one line)
+pass_run() {
+    rm -rf "$T/store" "$T/rbw.log"
+    git init -q "$T/store"
+    local f
+    for f in "$@"; do
+        mkdir -p "$T/store/$(dirname "$f")"
+        : >"$T/store/$f"
+    done
+    git -C "$T/store" add -A
+    "$ROOT/bin/pass-import" >/dev/null 2>&1
+    rc=$?
+    log="$(cat "$T/rbw.log" 2>/dev/null | tr '\n' ' ')"
+}
+
+# the name as the index keeps it: macOS may store the accent decomposed
+cafe="$(printf 'web/caf\303\251.gpg')"
+pass_run "$cafe" 'web/a"b.gpg' email.gpg Work/site.com/me.gpg
+stored="$(git -C "$T/store" ls-files -z 'web/caf*' | tr -d '\0')"
+stored="${stored#web/}"
+check pass_nonascii 1 "$(grep -cxF "${stored%.gpg}" "$T/rbw.log")"
+check pass_quote 1 "$(grep -cxF 'a"b' "$T/rbw.log")"
+check pass_top_level_no_user "add email == " "$(grep -o 'add email == ' <<<"$log")"
+check pass_folder_and_uri "add --uri site.com --folder Work site.com me == " \
+    "$(grep -o 'add --uri site.com --folder Work site.com me == ' <<<"$log")"
+
+pass_run web/ok.gpg $'a\nb.gpg'
+check pass_newline_name_stops "1|" "$([[ $rc -ne 0 ]] && echo 1)|$log"
+
+# Completion: call the function directly with the words as typed. Needs the stub rbw above.
+rm -f "$T/rbw.log" "$T/rbw.map"
+printf '%s\n' 'list --fields folder|0|My Money\nMy Money' \
+    'list --fields name,folder|0|My Bank 1\tMy Money\nMy Bank 2\tMy Money' >"$T/rbw.map"
+COMPL="$ROOT/src/bin/rbw/completion"
+
+# bash_complete WORD... ; the last word is the one being completed; prints COMPREPLY
+bash_complete() {
+    # shellcheck disable=SC2034,SC2329 # the stubs are called by the sourced file
+    (
+        set +u
+        # bash 3.2 has no mapfile: stand in for the one form the file uses
+        type mapfile >/dev/null 2>&1 || mapfile() { local l n=0; eval "$2=()"; while IFS= read -r l; do eval "$2[n++]=\$l"; done; }
+        # shellcheck source=/dev/null
+        source "$COMPL/rbw.bash"
+        _rbw() { echo _rbw; }
+        COMP_WORDS=("$@")
+        COMP_CWORD=$(($# - 1))
+        _rbw_wrapper
+        printf '%s\n' "${COMPREPLY[@]}"
+    )
+}
+
+check bash_folder_space 'My\ Money' "$(bash_complete rbw get --folder '' | sort -u)"
+check bash_name_space "$(lines 'My\ Bank\ 1' 'My\ Bank\ 2')" "$(bash_complete rbw get 'My\ Bank\ ')"
+check bash_name_in_quoted_folder "$(lines 'My\ Bank\ 1' 'My\ Bank\ 2')" \
+    "$(bash_complete rbw get --folder "'My Money'" '')"
+check bash_open_quote "" "$(bash_complete rbw get '"My Ba')"
+check bash_dash_f _rbw "$(bash_complete rbw get -f '')"
+
+if command -v zsh >/dev/null; then
+    # zsh_complete WORD... ; the last word is the one being completed; prints what compadd gets
+    zsh_complete() {
+        zsh -f -c 'compdef() { :; }; compadd() { shift; printf "%s\n" "$@"; }; _rbw() { echo _rbw; }
+            source "$1"; shift; words=("$@"); CURRENT=$#; _rbw_wrapper' zsh "$COMPL/rbw.zsh" "$@"
+    }
+    check zsh_folder_space 'My Money' "$(zsh_complete rbw get --folder '' | sort -u)"
+    check zsh_dash_f _rbw "$(zsh_complete rbw get -f '')"
+else
+    echo "skipped zsh completion cases: zsh is not installed"
+fi
+
+exit "$failed"

@@ -70,11 +70,12 @@ dir = "{{config_root}}"
 run = "cargo clippy --all-targets --no-default-features --features clipboard -- -Dwarnings"
 
 [tasks.test]
-description = "run the test suite"
+description = "run the test suite and the script tests"
 dir = "{{config_root}}"
 run = [
     "cargo test --all-features",
     "cargo test --no-default-features --features clipboard",
+    "tests/scripts.sh",
 ]
 
 [tasks.deny]
