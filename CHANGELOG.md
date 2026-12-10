@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 🔄 Changed
+
+* 🛠️ `wt remove` and `wt merge` also delete the removed worktree's `mbx` build
+  state, through a worktrunk hook in `.config/wt.toml`. It used to stay for
+  30 days.
+
 ## [1.26.5] - 2026-12-10
 
 ## 🔒 Security

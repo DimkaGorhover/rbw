@@ -1,0 +1,4 @@
+# mbx keeps a removed worktree's incremental state for 30 days; drop it right
+# away. the shared cache stays.
+[post-remove]
+mbx-clean = "mbx clean --under {{ worktree_path }}"
