@@ -15,6 +15,7 @@ jq = "latest"           # the release task reads the crate version with it
 prek = "latest"
 ryl = "latest"
 shellcheck = "latest"
+trivy = "latest"
 uv = "latest"           # runs the mdformat hook (language: python)
 
 [tool_alias]
@@ -82,6 +83,12 @@ run = [
 description = "check advisories, licenses, bans and sources"
 dir = "{{config_root}}"
 run = "cargo deny check"
+
+[tasks.trivy]
+description = "scan the repo for vulnerabilities, misconfigurations and secrets; known findings are in .trivyignore"
+dir = "{{config_root}}"
+# .worktrees holds other checkouts, which would repeat every finding
+run = "trivy fs --scanners vuln,misconfig,secret --skip-dirs target,.worktrees --skip-version-check --exit-code 1 ."
 
 [tasks.doc]
 description = "build docs with warnings as errors and run doc tests"

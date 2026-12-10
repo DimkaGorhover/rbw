@@ -1,0 +1,7 @@
+# Marvin: a timing attack against rsa decryption, in rsa 0.9.10 through
+# ssh-agent-lib. same as RUSTSEC-2023-0071 in deny.toml, which has the full
+# reason; drop both together
+CVE-2023-49092
+
+# no HEALTHCHECK: tests/vw/Dockerfile.py only runs short e2e helper scripts
+DS-0026
