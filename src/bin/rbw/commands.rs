@@ -391,18 +391,23 @@ impl DecryptedCipher {
     /// Custom field by name: an exact (case-insensitive) match wins over the
     /// first substring match.
     fn custom_field(&self, field: &str) -> Option<&str> {
-        let field = field.to_lowercase();
-        let named =
-            |f: &&DecryptedField| f.name.as_deref().map(str::to_lowercase);
-        let f = self
-            .fields
-            .iter()
-            .find(|f| named(f).is_some_and(|n| n == field))
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .find(|f| named(f).is_some_and(|n| n.contains(&field)))
+        self.custom_field_exact(field).or_else(|| {
+            let field = field.to_lowercase();
+            let f = self.fields.iter().find(|f| {
+                f.name
+                    .as_deref()
+                    .is_some_and(|n| n.to_lowercase().contains(&field))
             })?;
+            Some(f.value.as_deref().unwrap_or(""))
+        })
+    }
+
+    /// Custom field whose name is exactly `field`, case-insensitive.
+    fn custom_field_exact(&self, field: &str) -> Option<&str> {
+        let field = field.to_lowercase();
+        let f = self.fields.iter().find(|f| {
+            f.name.as_deref().is_some_and(|n| n.to_lowercase() == field)
+        })?;
         Some(f.value.as_deref().unwrap_or(""))
     }
 
@@ -413,6 +418,21 @@ impl DecryptedCipher {
         field: &str,
         clipboard: bool,
     ) -> anyhow::Result<bool> {
+        match self.field_value(field)? {
+            None => Ok(false),
+            Some(v) if !val_display_or_store(clipboard, &v) => {
+                Err(anyhow::anyhow!(
+                    "couldn't copy field '{}'",
+                    field.to_lowercase()
+                ))
+            }
+            Some(_) => Ok(true),
+        }
+    }
+
+    /// The built-in value, or the custom field of exactly that name when the
+    /// built-in one is missing or empty.
+    fn field_value(&self, field: &str) -> anyhow::Result<Option<String>> {
         let field = field.to_lowercase();
         let field = field.as_str();
         let value: Option<String> = match &self.data {
@@ -426,8 +446,14 @@ impl DecryptedCipher {
                 Ok(Field::Notes) => self.notes.clone(),
                 Ok(Field::Username) => username.clone(),
                 Ok(Field::Totp) => {
-                    let Some(totp) = totp else { return Ok(false) };
-                    Some(rbw::totp::generate(totp)?)
+                    // an empty secret yields to a custom field, else errors
+                    totp.as_deref()
+                        .filter(|t| {
+                            !t.is_empty()
+                                || self.custom_field_exact(field).is_none()
+                        })
+                        .map(rbw::totp::generate)
+                        .transpose()?
                 }
                 Ok(Field::Uris) => uris.as_ref().map(|uris| {
                     let uri_strs: Vec<_> =
@@ -544,13 +570,12 @@ impl DecryptedCipher {
                 _ => self.custom_field(field).map(str::to_string),
             },
         };
-        match value {
-            None => Ok(false),
-            Some(v) if !val_display_or_store(clipboard, &v) => {
-                Err(anyhow::anyhow!("couldn't copy field '{field}'"))
+        Ok(match value {
+            Some(v) if !v.is_empty() => Some(v),
+            other => {
+                self.custom_field_exact(field).map(str::to_string).or(other)
             }
-            Some(_) => Ok(true),
-        }
+        })
     }
 
     fn display_long(&self, desc: &str, clipboard: bool) -> bool {
@@ -1045,7 +1070,7 @@ fn matches_url(
                     }
                 }
             }
-            let Some(bare) = bare_host(url) else {
+            let Some(bare) = bare_host(url, given_url.scheme()) else {
                 return false;
             };
             bare == given_host_port
@@ -1064,7 +1089,8 @@ fn matches_url(
                     }
                 }
             }
-            bare_host(url).is_some_and(|bare| bare == given_host_port)
+            bare_host(url, given_url.scheme())
+                .is_some_and(|bare| bare == given_host_port)
         }
         rbw::api::UriMatchType::StartsWith => {
             given_url.to_string().starts_with(url)
@@ -1087,11 +1113,30 @@ fn matches_url(
     }
 }
 
-// the host[:port] of an address saved without a scheme
-fn bare_host(url: &str) -> Option<String> {
-    let end = url.find(['/', '?', '#']).unwrap_or(url.len());
-    let host = &url[..end];
-    (!host.is_empty()).then(|| host.to_lowercase())
+// the host[:port] of an address saved without a scheme, read with `scheme`
+fn bare_host(url: &str, scheme: &str) -> Option<String> {
+    let text = url.trim_matches(|c: char| c.is_ascii_whitespace());
+    // the parser silently drops these, which could join two words into a host
+    if text.starts_with(['/', '\\', '?', '#'])
+        || text.contains(['\t', '\n', '\r'])
+    {
+        return None;
+    }
+    let end = text.find(['/', '\\', '?', '#']).unwrap_or(text.len());
+    let host = &text[..end];
+    // `foo:` is a scheme of its own, `mailto:me@x` is not a host
+    if host.ends_with(':')
+        || host
+            .split_once('@')
+            .is_some_and(|(user, _)| user.contains(':'))
+    {
+        return None;
+    }
+    // the parser lowercases only the hosts of web schemes
+    let parsed =
+        url::Url::parse(&format!("{scheme}://{}", text.to_lowercase()))
+            .ok()?;
+    host_port(&parsed)
 }
 
 fn host_port(url: &url::Url) -> Option<String> {
@@ -3102,6 +3147,59 @@ mod test {
     }
 
     #[test]
+    fn url_match_without_scheme_parsed() {
+        use rbw::api::UriMatchType::{Domain, Host};
+        let yes = [
+            ("github.com:443/login", "https://github.com/login"),
+            ("bücher.de/login", "https://bücher.de/login"),
+            ("github.com:80", "http://github.com/"),
+            ("user@github.com/x", "https://github.com/"),
+            ("bob@github.com", "https://github.com/"),
+            ("github.com/a?next=https://x", "https://github.com/"),
+            ("\tGitHub.com ", "https://github.com/"),
+            ("192.168.1.1:8443/x", "https://192.168.1.1:8443/"),
+            ("localhost:3000", "http://localhost:3000/"),
+            ("GitHub.com", "ssh://github.com/"),
+            ("github.com\\x", "https://github.com/"),
+            ("github.com\\@evil.example", "https://github.com/"),
+            ("a:1\\@evil.example", "https://a:1/"),
+        ];
+        let no = [
+            ("github.com:443", "http://github.com/"),
+            ("//github.com", "https://github.com/"),
+            ("\\\\github.com\\x", "https://github.com/"),
+            ("mailto:me@github.com", "https://github.com/"),
+            ("github.com@evil.example", "https://github.com/"),
+            ("foo://github.com", "https://github.com/"),
+            ("my github.com", "https://github.com/"),
+            ("/login", "https://login/"),
+            ("\\login", "https://login/"),
+            ("?x", "https://x/"),
+            ("#x", "https://x/"),
+            ("app:/x", "https://evil.app/"),
+            ("app:", "https://evil.app/"),
+            ("app:\\x", "https://evil.app/"),
+            ("C:\\Users", "https://c/"),
+            ("https:\\\\github.com", "https://https/"),
+            ("github.com\\@evil.example", "https://evil.example/"),
+            ("a:1\\@evil.example", "https://evil.example/"),
+            ("github.com:/x", "https://github.com/"),
+            ("my\ngithub.com", "https://mygithub.com/"),
+            ("foo:\n//github.com", "https://foo/"),
+        ];
+        for t in [Domain, Host] {
+            for (saved, given) in yes {
+                let g = url::Url::parse(given).unwrap();
+                assert!(matches_url(saved, Some(t), &g), "{t:?} {saved}");
+            }
+            for (saved, given) in no {
+                let g = url::Url::parse(given).unwrap();
+                assert!(!matches_url(saved, Some(t), &g), "{t:?} {saved}");
+            }
+        }
+    }
+
+    #[test]
     fn full_copy_fail_errors() {
         assert!(copy_failed(true, false));
         assert!(!copy_failed(false, false));
@@ -3302,6 +3400,98 @@ mod test {
         assert_eq!(cipher.custom_field("pin"), Some("1234"));
         assert_eq!(cipher.custom_field("spin"), Some("s"));
         assert_eq!(cipher.custom_field("nope"), None);
+    }
+
+    fn login_with(
+        username: Option<&str>,
+        totp: Option<&str>,
+        custom: &[(&str, &str)],
+    ) -> DecryptedCipher {
+        DecryptedCipher {
+            id: String::new(),
+            folder: None,
+            name: String::new(),
+            data: DecryptedData::Login {
+                username: username.map(Into::into),
+                password: None,
+                totp: totp.map(Into::into),
+                uris: None,
+            },
+            fields: custom
+                .iter()
+                .map(|(n, v)| DecryptedField {
+                    name: Some((*n).into()),
+                    value: Some((*v).into()),
+                    ty: None,
+                })
+                .collect(),
+            notes: None,
+            history: vec![],
+        }
+    }
+
+    #[test]
+    fn field_falls_back_to_custom() {
+        let c = login_with(None, None, &[("Code", "1234"), ("my user", "x")]);
+        assert_eq!(c.field_value("code").unwrap().as_deref(), Some("1234"));
+        assert_eq!(c.field_value("totp").unwrap(), None);
+        assert_eq!(c.field_value("user").unwrap(), None);
+        let c = login_with(None, None, &[("my code", "9")]);
+        assert_eq!(c.field_value("code").unwrap(), None);
+        let c = login_with(None, None, &[("username", "bob")]);
+        assert_eq!(
+            c.field_value("username").unwrap().as_deref(),
+            Some("bob")
+        );
+    }
+
+    #[test]
+    fn field_builtin_wins() {
+        let c =
+            login_with(None, Some("JBSWY3DPEHPK3PXP"), &[("code", "1234")]);
+        let v = c.field_value("code").unwrap().unwrap();
+        assert!(v.len() == 6 && v != "1234", "{v}");
+        let bob = [("username", "bob")];
+        let c = login_with(Some("alice"), None, &bob);
+        assert_eq!(
+            c.field_value("username").unwrap().as_deref(),
+            Some("alice")
+        );
+        let c = login_with(Some(""), None, &bob);
+        assert_eq!(
+            c.field_value("username").unwrap().as_deref(),
+            Some("bob")
+        );
+        let c = login_with(Some(""), None, &[]);
+        assert_eq!(c.field_value("username").unwrap().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn field_broken_totp_is_error() {
+        let c = login_with(None, Some("not base32!"), &[("totp", "1")]);
+        assert!(c.field_value("totp").is_err());
+    }
+
+    #[test]
+    fn field_empty_totp_falls_back() {
+        let c = login_with(None, Some(""), &[("code", "1234")]);
+        assert_eq!(c.field_value("code").unwrap().as_deref(), Some("1234"));
+        let c = login_with(None, Some(""), &[]);
+        assert!(c.field_value("code").is_err());
+    }
+
+    #[test]
+    fn field_card_code_keeps_substring() {
+        let mut c = login_with(None, None, &[("my code", "9")]);
+        c.data = DecryptedData::Card {
+            number: None,
+            cardholder_name: None,
+            brand: None,
+            exp_month: None,
+            exp_year: None,
+            code: None,
+        };
+        assert_eq!(c.field_value("code").unwrap().as_deref(), Some("9"));
     }
 
     #[test]

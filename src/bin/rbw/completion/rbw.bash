@@ -23,7 +23,7 @@ _rbw_unquote() {
 }
 
 _rbw_wrapper() {
-  local cur prev folder opts res name user o q
+  local cur prev folder res name user i o q
   COMPREPLY=()
 
   if [[ "${COMP_WORDS[1]}" == "get" ]] && [[ $COMP_CWORD -gt 1 ]]; then
@@ -73,23 +73,23 @@ _rbw_wrapper() {
     folder=$(_rbw_unquote "$folder")
 
     if [[ "$prev" == --folder ]]; then
-      # rbw get --folder $folder
+      # rbw get --folder $cur
       res=$(
         rbw list --fields folder 2>/dev/null \
-          | awk -F'\t' -v folder="$folder" 'NF && $1 ~ folder && !a[$1]++ {print $1}' 2>/dev/null
+          | awk -F'\t' 'NF && !a[$1]++ {print $1}' 2>/dev/null
       )
     elif [[ "$prev" != --field && "$prev" != -f ]]; then
       if [ -z "$name" ]; then
         # rbw get ... $cur
         res=$(
           rbw list --fields name,folder 2>/dev/null \
-            | awk -F'\t' -v folder="$folder" '$1 && (!folder || $2 == folder) {print $1}' 2>/dev/null
+            | folder="$folder" awk -F'\t' '$1 && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $1}' 2>/dev/null
         )
       elif [ -z "$user" ]; then
         # rbw get ... name $cur
         res=$(
           rbw list --fields name,folder,user 2>/dev/null \
-            | awk -F'\t' -v name="$name" -v folder="$folder" '$1 == name && (!folder || $2 == folder) {print $3}' 2>/dev/null
+            | folder="$folder" name="$name" awk -F'\t' '$1 == ENVIRON["name"] && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $3}' 2>/dev/null
         )
       fi
     else
@@ -104,9 +104,8 @@ _rbw_wrapper() {
       fi
     fi
 
-    mapfile -t opts <<< "$res"
     # Match on the raw name and quote it: compgen -W would expand $(...) in entry names.
-    for o in "${opts[@]}"; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("$q"); done
+    while IFS= read -r o; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("$q"); done <<< "$res"
     return 0
   else
     _rbw "$@"

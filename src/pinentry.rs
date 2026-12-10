@@ -108,21 +108,35 @@ fn spawn(
     }
     opts.envs(env_vars);
 
+    // its own session, so TermOnDrop can signal the whole group; in a mere
+    // background group a terminal prompt would be stopped when it reads the tty
+    // SAFETY: setsid is async-signal-safe and nothing here allocates;
+    // an error of setsid makes the spawn fail (Error::Spawn)
+    unsafe {
+        opts.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+
     let child = opts.spawn().map_err(|source| Error::Spawn { source })?;
     let term = TermOnDrop(child.id());
     Ok((child, term))
 }
 
 // SIGTERM, not kill_on_drop's SIGKILL: pinentry-curses restores the tty on
-// SIGTERM. Fires when the prompt is dropped, e.g. its client went away.
+// SIGTERM. Fires when the prompt is dropped, e.g. its client went away. A
+// wrapper such as rbw-pinentry-keyring starts the real pinentry, so the whole
+// group is told.
 struct TermOnDrop(Option<u32>);
 
 impl Drop for TermOnDrop {
     fn drop(&mut self) {
         if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
-            // SAFETY: kill has no memory effects; the pid is our unreaped child
+            // SAFETY: kill has no memory effects; the pid is our unreaped
+            // child, which leads its own group since spawn
             unsafe {
-                libc::kill(pid, libc::SIGTERM);
+                libc::kill(-pid, libc::SIGTERM);
             }
         }
     }
@@ -398,16 +412,77 @@ fn read_password_non_utf8_err_is_cancel() {
 mod tests {
     use super::*;
 
+    fn script(body: &str) -> (tempfile::TempDir, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pinentry");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(
+            &path,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let path = path.to_str().unwrap().to_string();
+        (dir, path)
+    }
+
     #[tokio::test]
     async fn test_dropped_prompt_terminates_pinentry() {
         use std::os::unix::process::ExitStatusExt as _;
-        let mut child = tokio::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap();
-        drop(TermOnDrop(child.id()));
+        let (_dir, path) = script("exec sleep 60\n");
+        let (mut child, term) =
+            spawn(&path, &crate::protocol::Environment::default(), true)
+                .unwrap();
+        drop(term);
         let status = child.wait().await.unwrap();
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    #[tokio::test]
+    async fn dropped_prompt_terminates_group() {
+        let (dir, path) = script(
+            "sleep 60 &\necho $! > \"$0.tmp\"\nmv \"$0.tmp\" \"${0%/*}/pid\"\nwait\n",
+        );
+        let (mut child, term) =
+            spawn(&path, &crate::protocol::Environment::default(), true)
+                .unwrap();
+        let timeout = std::time::Duration::from_secs(5);
+        let tick = std::time::Duration::from_millis(10);
+        let grandchild: i32 = tokio::time::timeout(timeout, async {
+            loop {
+                if let Ok(pid) =
+                    std::fs::read_to_string(dir.path().join("pid"))
+                {
+                    break pid.trim().parse().unwrap();
+                }
+                tokio::time::sleep(tick).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(term);
+        child.wait().await.unwrap();
+        let err = tokio::time::timeout(timeout, async {
+            // SAFETY: signal 0 only checks that the process exists
+            while unsafe { libc::kill(grandchild, 0) } == 0 {
+                tokio::time::sleep(tick).await;
+            }
+            std::io::Error::last_os_error()
+        })
+        .await
+        .expect("the grandchild outlived the prompt");
+        assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[tokio::test]
+    async fn spawned_pinentry_answers() {
+        let (_dir, path) = script(
+            "cat > /dev/null\nprintf 'OK\\nOK\\nOK\\nOK\\nD secret\\nOK\\n'\n",
+        );
+        let env = crate::protocol::Environment::default();
+        let password =
+            getpin(&path, "p", "d", None, &env, true).await.unwrap();
+        assert_eq!(password.password(), b"secret");
     }
 
     #[test]

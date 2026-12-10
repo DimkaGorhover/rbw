@@ -4,7 +4,7 @@ const TOTP_DEFAULT_STEP: u64 = 30;
 
 struct TotpParams {
     secret: Vec<u8>,
-    algorithm: String,
+    algorithm: totp_rs::Algorithm,
     digits: usize,
     period: u64,
 }
@@ -45,10 +45,20 @@ fn parse_totp_secret(secret: &str) -> anyhow::Result<TotpParams> {
                         anyhow::anyhow!("totp secret url must have secret")
                     })?,
                 )?;
-                let algorithm = query.get("algorithm").map_or_else(
-                    || String::from("SHA1"),
-                    |a| a.to_ascii_uppercase(),
-                );
+                let algorithm = match query.get("algorithm") {
+                    None => totp_rs::Algorithm::SHA1,
+                    Some(a) => match a.to_ascii_uppercase().as_str() {
+                        "SHA1" => totp_rs::Algorithm::SHA1,
+                        "SHA256" => totp_rs::Algorithm::SHA256,
+                        "SHA512" => totp_rs::Algorithm::SHA512,
+                        "STEAM" => totp_rs::Algorithm::Steam,
+                        alg => {
+                            return Err(anyhow::anyhow!(
+                                "{alg} is not a valid totp algorithm"
+                            ))
+                        }
+                    },
+                };
                 let digits = match query.get("digits") {
                     Some(dig) => dig
                         .parse::<usize>()
@@ -87,7 +97,7 @@ fn parse_totp_secret(secret: &str) -> anyhow::Result<TotpParams> {
 
                 Ok(TotpParams {
                     secret: decode_totp_secret(steam_secret)?,
-                    algorithm: String::from("STEAM"),
+                    algorithm: totp_rs::Algorithm::Steam,
                     digits: 5,
                     period: TOTP_DEFAULT_STEP,
                 })
@@ -99,24 +109,10 @@ fn parse_totp_secret(secret: &str) -> anyhow::Result<TotpParams> {
     } else {
         Ok(TotpParams {
             secret: decode_totp_secret(secret)?,
-            algorithm: String::from("SHA1"),
+            algorithm: totp_rs::Algorithm::SHA1,
             digits: 6,
             period: TOTP_DEFAULT_STEP,
         })
-    }
-}
-
-// This function exists for the sake of making the generate_totp function less
-// densely packed and more readable
-fn generate_totp_algorithm_type(
-    alg: &str,
-) -> anyhow::Result<totp_rs::Algorithm> {
-    match alg {
-        "SHA1" => Ok(totp_rs::Algorithm::SHA1),
-        "SHA256" => Ok(totp_rs::Algorithm::SHA256),
-        "SHA512" => Ok(totp_rs::Algorithm::SHA512),
-        "STEAM" => Ok(totp_rs::Algorithm::Steam),
-        _ => Err(anyhow::anyhow!(format!("{alg} is not a valid algorithm"))),
     }
 }
 
@@ -142,24 +138,20 @@ pub fn generate_at(
 
 fn build_totp(secret: &str) -> anyhow::Result<totp_rs::Totp> {
     let totp_params = parse_totp_secret(secret)?;
-    let alg = totp_params.algorithm.as_str();
 
     // noncompliant: vault secrets can be shorter than rfc 4226's 128 bits
-    match alg {
-        "SHA1" | "SHA256" | "SHA512" => Ok(totp_rs::Builder::new()
-            .with_algorithm(generate_totp_algorithm_type(alg)?)
+    Ok(match totp_params.algorithm {
+        totp_rs::Algorithm::Steam => totp_rs::Builder::new_steam()
+            .with_secret(totp_params.secret)
+            .build_noncompliant(),
+        algorithm => totp_rs::Builder::new()
+            .with_algorithm(algorithm)
             .with_digits(u8::try_from(totp_params.digits)?)
             .with_skew(1) // the library docs say this should be a 1
             .with_step_duration(totp_params.period)
             .with_secret(totp_params.secret)
-            .build_noncompliant()),
-        "STEAM" => Ok(totp_rs::Builder::new_steam()
-            .with_secret(totp_params.secret)
-            .build_noncompliant()),
-        _ => Err(anyhow::anyhow!(format!(
-            "{alg} is not a valid totp algorithm"
-        ))),
-    }
+            .build_noncompliant(),
+    })
 }
 
 #[cfg(test)]
@@ -206,6 +198,18 @@ mod test {
         assert!(parse_totp_secret(&url("&digits=0")).is_err());
         assert!(parse_totp_secret("steam:ABC").is_err()); // no panic
         assert!(build_totp(&url("&algorithm=sha256")).is_ok());
+        assert!(build_totp(&url("&algorithm=sha512")).is_ok());
+        assert_eq!(
+            build_totp(&url("&algorithm=md5"))
+                .err()
+                .unwrap()
+                .to_string(),
+            "MD5 is not a valid totp algorithm"
+        );
+        assert_eq!(
+            generate_at(&url("&algorithm=steam"), 59).unwrap().0.len(),
+            5
+        );
         assert!(decode_totp_secret("GezdGNBVGY3TQOJQ").is_ok());
         assert!(build_totp(&format!("steam://{S}")).is_ok());
         assert_eq!(parse_totp_secret(&url("")).unwrap().digits, 6);

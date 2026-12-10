@@ -83,7 +83,7 @@ async fn sleep_including_suspend(dur: std::time::Duration) {
     }
 }
 
-fn clock_including_suspend() -> std::time::Duration {
+pub fn clock_including_suspend() -> std::time::Duration {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let clock = rustix::time::ClockId::Boottime;
     // CLOCK_MONOTONIC includes time spent asleep on macos

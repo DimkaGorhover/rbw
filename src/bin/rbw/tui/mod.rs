@@ -243,13 +243,32 @@ fn fetch_folders() -> Folders {
     let items = folders.iter().map(|(_, n)| feed::folder_item(n)).collect();
     let names = crate::actions::decrypt_many(items, false)?;
     anyhow::ensure!(names.len() == folders.len(), "agent answered wrongly");
-    folders
+    keep_folders(folders, names)
+}
+
+// A folder whose name fails to decrypt is left out, silently: a log line
+// would land on the TUI's screen. All of a non-empty list failing is an
+// error, so an empty list is never cached.
+fn keep_folders(
+    folders: Vec<(String, String)>,
+    names: Vec<Result<String, String>>,
+) -> Folders {
+    let mut first_err = None;
+    let kept: Vec<_> = folders
         .into_iter()
         .zip(names)
-        .map(|((id, _), name)| {
-            name.map(|n| (id, n)).map_err(|e| anyhow::anyhow!(e))
+        .filter_map(|((id, _), name)| match name {
+            Ok(n) => Some((id, n)),
+            Err(e) => {
+                first_err.get_or_insert(e);
+                None
+            }
         })
-        .collect()
+        .collect();
+    match first_err {
+        Some(e) if kept.is_empty() => Err(anyhow::anyhow!(e)),
+        _ => Ok(kept),
+    }
 }
 
 impl Backend for Real {
@@ -674,5 +693,34 @@ mod tests {
         run_with(&mut term, &mut app, &b, std::iter::once(ev), || {})
             .unwrap();
         assert_eq!(app.focus, app::Focus::List);
+    }
+
+    fn pair(
+        names: Vec<Result<String, String>>,
+    ) -> anyhow::Result<Vec<(String, String)>> {
+        let folders = ["1", "2"]
+            .iter()
+            .take(names.len())
+            .map(|i| (i.to_string(), String::new()))
+            .collect();
+        keep_folders(folders, names)
+    }
+
+    #[test]
+    fn keep_folders_skips_bad() {
+        let got = pair(vec![Ok("Work".into()), Err("bad".into())]).unwrap();
+        assert_eq!(got, vec![("1".to_string(), "Work".to_string())]);
+    }
+
+    #[test]
+    fn keep_folders_all_bad() {
+        let err =
+            pair(vec![Err("bad".into()), Err("worse".into())]).unwrap_err();
+        assert!(err.to_string().contains("bad"));
+    }
+
+    #[test]
+    fn keep_folders_empty() {
+        assert_eq!(pair(vec![]).unwrap(), Vec::<(String, String)>::new());
     }
 }

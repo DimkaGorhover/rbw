@@ -501,8 +501,10 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
             Span::raw(code),
         ]));
     }
-    let top = details_top(app, &lines, cursor, area);
-    app.hits.borrow_mut().fields = row_hits(&lines, &spans, top, inner, true);
+    let totals = row_totals(&lines, Some(area.width.saturating_sub(2)));
+    let height = usize::from(area.height.saturating_sub(2));
+    let top = details_top(app, &totals, cursor, height);
+    app.hits.borrow_mut().fields = row_hits(&totals, &spans, top, inner);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -513,27 +515,19 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
 }
 
 // (first screen row, rows on screen, index into `spans`) of each span of
-// `lines` (first line, past-the-end line) shown in `inner` scrolled by `top`;
-// unless `wrap`, each line is one row
+// lines (first line, past-the-end line) shown in `inner` scrolled by `top`;
+// `totals` is from `row_totals`
 fn row_hits(
-    lines: &[Line],
+    totals: &[usize],
     spans: &[(usize, usize)],
     top: u16,
     inner: Rect,
-    wrap: bool,
 ) -> Vec<(u16, u16, usize)> {
     let (top, height) = (usize::from(top), usize::from(inner.height));
-    let rows = |l: &[Line]| {
-        if wrap {
-            line_rows(l, inner.width)
-        } else {
-            l.len()
-        }
-    };
     let mut hits = Vec::new();
     for (i, &(first, last)) in spans.iter().enumerate() {
-        let start = rows(&lines[..first]).max(top);
-        let end = rows(&lines[..last]).min(top + height);
+        let start = totals[first].max(top);
+        let end = totals[last].min(top + height);
         if end > start {
             // both are within `inner.height` of `top`, so fit a u16
             let at = u16::try_from(start - top).unwrap_or(u16::MAX);
@@ -544,26 +538,32 @@ fn row_hits(
     hits
 }
 
-// the rows `lines` take once wrapped to `width`
-fn line_rows(lines: &[Line], width: u16) -> usize {
-    Paragraph::new(lines.to_vec())
-        .wrap(Wrap { trim: false })
-        .line_count(width)
+// rows the first `i` of `lines` take, at `[i]`, once wrapped to `width`;
+// without one, each line is a row
+fn row_totals(lines: &[Line], width: Option<u16>) -> Vec<usize> {
+    let mut totals = Vec::with_capacity(lines.len() + 1);
+    totals.push(0);
+    for (i, line) in lines.iter().enumerate() {
+        let rows = width.map_or(1, |w| {
+            Paragraph::new(line.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(w)
+        });
+        totals.push(totals[i] + rows);
+    }
+    totals
 }
 
 // the first row to show: just enough to show the cursor field's end, or
 // for a field taller than the pane its start plus `app.details_scroll`
 fn details_top(
     app: &App,
-    lines: &[Line],
+    totals: &[usize],
     cursor: Option<(usize, usize)>,
-    area: Rect,
+    height: usize,
 ) -> u16 {
-    let width = area.width.saturating_sub(2);
-    let height = usize::from(area.height.saturating_sub(2));
-    let rows = |lines: &[Line]| line_rows(lines, width);
     let top = cursor.map_or(0, |(first, last)| {
-        let (start, end) = (rows(&lines[..first]), rows(&lines[..last]));
+        let (start, end) = (totals[first], totals[last]);
         let fit = end.saturating_sub(height);
         let scroll = usize::from(app.details_scroll.get())
             .min(fit.saturating_sub(start));
@@ -571,7 +571,7 @@ fn details_top(
             .set(u16::try_from(scroll).unwrap_or(u16::MAX));
         fit.min(start) + scroll
     });
-    let top = top.min(rows(lines).saturating_sub(height));
+    let top = top.min(totals[totals.len() - 1].saturating_sub(height));
     u16::try_from(top).unwrap_or(u16::MAX)
 }
 
@@ -682,10 +682,8 @@ fn draw_chooser(
 }
 
 // the first row to show so that the end of line `focus` is visible
-fn scroll_to(lines: &[Line], focus: usize, body: Rect) -> u16 {
-    let end = Paragraph::new(lines[..=focus.min(lines.len() - 1)].to_vec())
-        .wrap(Wrap { trim: false })
-        .line_count(body.width);
+fn scroll_to(totals: &[usize], focus: usize, body: Rect) -> u16 {
+    let end = totals[(focus + 1).min(totals.len() - 1)];
     u16::try_from(end.saturating_sub(usize::from(body.height)))
         .unwrap_or(u16::MAX)
 }
@@ -772,7 +770,7 @@ fn draw_form(
         },
     );
     let top = u16::try_from(top).unwrap_or(u16::MAX);
-    let rows = row_hits(&lines, &spans, top, body, false);
+    let rows = row_hits(&row_totals(&lines, None), &spans, top, body);
     f.render_widget(Paragraph::new(lines).scroll((top, 0)), body);
     footer(
         f,
@@ -819,9 +817,10 @@ fn draw_generator(
         ),
         Span::raw(stars),
     ]));
-    let top = scroll_to(&lines, focus, body);
+    let totals = row_totals(&lines, Some(body.width));
+    let top = scroll_to(&totals, focus, body);
     let spans: Vec<_> = (0..rows.len()).map(|i| (i, i + 1)).collect();
-    let hits = row_hits(&lines, &spans, top, body, true);
+    let hits = row_hits(&totals, &spans, top, body);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -911,6 +910,37 @@ mod tests {
     use ratatui::buffer::Cell;
     use ratatui::Terminal;
     use zeroize::Zeroizing;
+
+    #[test]
+    fn row_totals_match_paragraph() {
+        let lines = vec![
+            Line::from(""),
+            Line::from("a"),
+            Line::from("x".repeat(100)),
+            Line::from("one two three four five"),
+            Line::from("日本語日本語"),
+            Line::from("\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{1f44d}\u{1f3fd} x"),
+            Line::from(vec![
+                Span::styled("styled ", Style::new().bold()),
+                Span::raw("spans that wrap around"),
+            ]),
+        ];
+        for w in [0, 1, 2, 7, 40] {
+            let totals = row_totals(&lines, Some(w));
+            assert_eq!(totals.len(), lines.len() + 1);
+            assert_eq!(totals[0], 0);
+            for i in 1..=lines.len() {
+                let want = Paragraph::new(lines[..i].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(w);
+                assert_eq!(totals[i], want, "width {w}, {i} lines");
+            }
+        }
+        assert_eq!(
+            row_totals(&lines, None),
+            (0..=lines.len()).collect::<Vec<_>>()
+        );
+    }
 
     fn render(app: &App, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();

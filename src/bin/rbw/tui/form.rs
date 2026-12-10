@@ -397,13 +397,16 @@ impl Form {
         FormAction::None
     }
 
+    pub fn cancel_discard(&mut self) {
+        self.pending_discard = false;
+    }
+
     /// A click on line `i` of `lines()` focuses it. Returns the key that
     /// then acts: Enter on an "add" row, Right on the focused choice.
     pub fn click(&mut self, i: usize) -> Option<KeyCode> {
         let row = *self.rows().get(i)?;
         let again = i == self.focus;
         self.set_focus(i);
-        self.pending_discard = false;
         match row {
             Row::AddUri | Row::AddField => Some(KeyCode::Enter),
             Row::Folder | Row::Match(_) | Row::FieldType(_) if again => {

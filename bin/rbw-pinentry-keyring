@@ -16,7 +16,7 @@ Options:
 
 Notes:
   - Ensure "secret-tool" is installed to access the keyring.
-  - Add "rbw-pinentry-keyring" as the "pinentry" in rbw configuration (${XDG_CONFIG_HOME}/rbw/config.json).
+  - Add "rbw-pinentry-keyring" as the "pinentry" in rbw configuration (${XDG_CONFIG_HOME:-$HOME/.config}/rbw/config.json).
   - Master passwords are stored in the keyring as plaintext; secure your keyring appropriately.
   - Supports multiple profiles; set RBW_PROFILE during setup to specify the profile.
   - Can easily be rewritten to use other backends than keyring by setting the "secret_value"-variable
@@ -101,18 +101,21 @@ function getpin() {
                 echo 'OK'
                 ;;
             CONFIRM)
-                cmd="SETTITLE $title\n"
-                cmd+="SETDESC $desc\n"
-                cmd+="SETOK $ok_label\n"
-                cmd+="SETCANCEL $cancel_label\n"
-                cmd+="CONFIRM\n"
-
-                # the last line is the user's answer: OK, or ERR on cancel
+                # the rule of ask: an ERR line, else a failed pinentry, else the last OK line
                 set +e
-                answer="$(printf '%b' "$cmd" | pinentry "$@" | grep -E "^(OK|ERR)" | tail -n 1)"
+                answer="$(printf '%s\n' "SETTITLE $title" "SETDESC $desc" "SETOK $ok_label" "SETCANCEL $cancel_label" CONFIRM | pinentry "$@")"
+                rc=$?
+                err="$(printf '%s\n' "$answer" | grep -E '^ERR' | tail -n 1)"
+                ok="$(printf '%s\n' "$answer" | grep -E '^OK' | tail -n 1)"
                 set -e
 
-                echo "${answer:-ERR Not confirmed}"
+                if [[ -n "$err" ]]; then
+                    echo "$err"
+                elif [[ $rc == 0 && -n "$ok" ]]; then
+                    echo "$ok"
+                else
+                    echo "ERR 1 no answer from pinentry"
+                fi
                 ;;
             GETPIN)
                 # the per-item reprompt (text set by rbw-agent's actions.rs) must reach the user

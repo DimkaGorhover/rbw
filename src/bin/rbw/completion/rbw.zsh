@@ -1,6 +1,6 @@
 _rbw_wrapper() {
   local -a opts
-  local cur prev folder res name user
+  local cur prev folder res name user i
 
   if [[ "${(Q)words[2]}" == "get" ]] && [[ $CURRENT -gt 2 ]]; then
     for (( i=3; i < CURRENT; i++ )); do
@@ -35,23 +35,23 @@ _rbw_wrapper() {
     done
 
     if [[ "$prev" == "--folder" ]] || [[ "$cur" == "--folder="* ]]; then
-      # rbw get --folder $folder
+      # rbw get --folder $cur
       res=$(
         rbw list --fields folder 2>/dev/null \
-          | awk -F'\t' -v folder="$folder" 'NF && $1 ~ folder {print $1}' 2>/dev/null
+          | awk -F'\t' 'NF {print $1}' 2>/dev/null
       )
     elif [[ "$prev" != --field && "$prev" != -f ]]; then
       if [ -z "$name" ]; then
         # rbw get ... $cur
         res=$(
           rbw list --fields name,folder 2>/dev/null \
-            | awk -F'\t' -v folder="$folder" '$1 && (!folder || $2 == folder) {print $1}' 2>/dev/null
+            | folder="$folder" awk -F'\t' '$1 && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $1}' 2>/dev/null
         )
       elif [ -z "$user" ]; then
         # rbw get ... name $cur
         res=$(
           rbw list --fields name,folder,user 2>/dev/null \
-            | awk -F'\t' -v name="$name" -v folder="$folder" '$1 == name && (!folder || $2 == folder) {print $3}' 2>/dev/null
+            | folder="$folder" name="$name" awk -F'\t' '$1 == ENVIRON["name"] && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $3}' 2>/dev/null
         )
       fi
     else

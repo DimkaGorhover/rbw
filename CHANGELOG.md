@@ -1,12 +1,58 @@
 # Changelog
 
-## [Unreleased]
+## [1.26.6] - 2026-12-10
+
+## 🔒 Security
+
+* ⏱️ The minute in which a protected item stays open after a master password
+  re-prompt also runs while the machine sleeps. An item could still be open
+  after waking up.
+* 🎯 `rbw tui`: keys typed while Ctrl+S syncs are dropped when the selected
+  item or field is gone afterwards, and the status line says to press again.
+  They could act on another item.
+
+## 🐛 Fixed
+
+* 🪟 Pressing Ctrl+C on a command closes its password window when
+  `rbw-pinentry-keyring` or another wrapper script opened it. The window used
+  to stay for up to 2 minutes.
+* 🔍 `rbw get -f NAME` finds a custom field with a built-in name, such as
+  `code` or `username`, when the item has no value of its own for it.
+  `rbw get --list-fields` already listed it.
+* 🌐 More addresses saved without `https://` are found by `rbw get URL`: with
+  the default port (`github.com:443/login`), with non-ASCII letters
+  (`bücher.de/login`), and with a user (`user@github.com`).
+* 🖥️ `rbw tui`:
+  * an item with hundreds of fields no longer freezes the screen;
+  * pressing Ctrl+S again while an unclear save is checked no longer creates
+    the item twice;
+  * a click after "discard?" cancels the discard, so the next Esc asks again;
+  * one folder whose name can't be decrypted no longer hides all folders.
+* 🔑 `rbw-pinentry-keyring`:
+  * `--help` works without `XDG_CONFIG_HOME`;
+  * a confirm window that crashes counts as an error, not as OK.
+* ⌨️ Completion works in the bash 3.2 of macOS, and in bash and zsh for names
+  and folders with parentheses or backslashes. It no longer changes a
+  variable `i` of your shell.
 
 ## 🔄 Changed
 
+* 🐙 `git-credential-rbw` can send a custom field named `username` as the
+  username when the item has none. When git asks for a certain user, such an
+  item is not used.
+* 🔌 A port in an address saved without `https://` counts: `github.com:443`
+  matches `https://github.com`, not `http://github.com`.
+* 📁 zsh completes a folder by its beginning, not by its middle, as bash does.
+* 🖥️ With `rbw-agent --no-daemonize` in a terminal, Ctrl+C on the agent no
+  longer closes an open password prompt in that terminal. It ends when you
+  answer it, or after 2 minutes.
 * 🛠️ `wt remove` and `wt merge` also delete the removed worktree's `mbx` build
   state, through a worktrunk hook in `.config/wt.toml`. It used to stay for
   30 days.
+
+## 📚 Documentation
+
+* 🔌 The README names the SSH agent socket path on macOS.
 
 ## [1.26.5] - 2026-12-10
 

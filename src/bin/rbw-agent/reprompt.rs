@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sha2::Digest as _;
 
@@ -14,8 +14,10 @@ pub const GRACE: Duration = Duration::from_secs(60);
 pub struct Reprompt {
     // sha256 of a protected cipherstring -> entry id
     entries: HashMap<[u8; 32], String>,
-    // entry id -> start of its grace
-    grace: HashMap<String, Instant>,
+    // entry id -> start of its grace, on `clock_including_suspend`. not
+    // `Instant`: that stands still while the machine sleeps, so an entry
+    // would stay open after waking up
+    grace: HashMap<String, Duration>,
 }
 
 impl Reprompt {
@@ -81,14 +83,14 @@ impl Reprompt {
         }
     }
 
-    fn grace_live(&self, id: &str, now: Instant) -> bool {
+    fn grace_live(&self, id: &str, now: Duration) -> bool {
         self.grace
             .get(id)
-            .is_some_and(|t| now.saturating_duration_since(*t) < GRACE)
+            .is_some_and(|t| now.saturating_sub(*t) < GRACE)
     }
 
     // a use inside the grace restarts it
-    pub fn needs_prompt(&mut self, hash: &[u8; 32], now: Instant) -> bool {
+    pub fn needs_prompt(&mut self, hash: &[u8; 32], now: Duration) -> bool {
         let Some(id) = self.entries.get(hash) else {
             return false;
         };
@@ -101,13 +103,13 @@ impl Reprompt {
     }
 
     // for background reads (e.g. a live TOTP code): never restarts the grace
-    pub fn live(&self, hash: &[u8; 32], now: Instant) -> bool {
+    pub fn live(&self, hash: &[u8; 32], now: Duration) -> bool {
         self.entries
             .get(hash)
             .is_none_or(|id| self.grace_live(id, now))
     }
 
-    pub fn granted(&mut self, hash: &[u8; 32], now: Instant) {
+    pub fn granted(&mut self, hash: &[u8; 32], now: Duration) {
         if let Some(id) = self.entries.get(hash) {
             self.grace.insert(id.clone(), now);
         }
@@ -190,7 +192,7 @@ pub mod tests {
     #[test]
     fn test_history_passwords_protected() {
         let mut r = filled();
-        let now = Instant::now();
+        let now = Duration::from_secs(1000);
         assert!(r.needs_prompt(&hash("a-old-password"), now));
         assert!(!r.needs_prompt(&hash("b-old-password"), now));
     }
@@ -220,14 +222,14 @@ pub mod tests {
         let mut r = Reprompt::default();
         r.fill(&[e]);
         for s in ["c-license", "c-ssn", "c-passport"] {
-            assert!(r.needs_prompt(&hash(s), Instant::now()));
+            assert!(r.needs_prompt(&hash(s), Duration::from_secs(1000)));
         }
     }
 
     #[test]
     fn test_unprotected_not_mapped() {
         let mut r = filled();
-        let now = Instant::now();
+        let now = Duration::from_secs(1000);
         for s in ["b-notes", "b-text", "b-password", "a-name", "a-user"] {
             assert!(!r.entries.contains_key(&hash(s)));
             assert!(!r.needs_prompt(&hash(s), now));
@@ -238,7 +240,7 @@ pub mod tests {
     #[test]
     fn test_one_prompt_covers_entry() {
         let mut r = filled();
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         assert!(r.needs_prompt(&hash("a-password"), t));
         r.granted(&hash("a-password"), t);
         for s in ["a-notes", "a-text", "a-hidden", "a-totp"] {
@@ -249,7 +251,7 @@ pub mod tests {
     #[test]
     fn test_grace_expires_after_60s() {
         let mut r = filled();
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         r.granted(&hash("a-password"), t);
         assert!(
             r.needs_prompt(&hash("a-password"), t + Duration::from_secs(61))
@@ -259,7 +261,7 @@ pub mod tests {
     #[test]
     fn test_grace_restarts_on_use() {
         let mut r = filled();
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         let h = hash("a-notes");
         r.granted(&h, t);
         assert!(!r.needs_prompt(&h, t + Duration::from_secs(50)));
@@ -270,7 +272,7 @@ pub mod tests {
     #[test]
     fn test_live_check_does_not_restart_grace() {
         let mut r = filled();
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         let h = hash("a-totp");
         r.granted(&h, t);
         assert!(r.live(&h, t + Duration::from_secs(50)));
@@ -279,7 +281,7 @@ pub mod tests {
 
     #[test]
     fn test_fill_and_clear_drop_grace() {
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         let h = hash("a-password");
 
         let mut r = filled();
@@ -295,7 +297,7 @@ pub mod tests {
 
     #[test]
     fn test_fill_keeps_old_copies() {
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         let set = |e: &mut rbw::db::Entry, p: &str| {
             if let rbw::db::EntryData::Login { password, .. } = &mut e.data {
                 *password = Some(p.to_string());

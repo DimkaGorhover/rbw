@@ -98,6 +98,29 @@ keyring_run "$(lines "$MASTER" GETPIN BYE)" -
 unset PINENTRY_RC
 check keyring_pinentry_dies "$(lines OK OK 'ERR 1 no answer from pinentry')" "$out"
 
+help_out="$(env -u XDG_CONFIG_HOME HOME=/h "$ROOT/bin/rbw-pinentry-keyring" --help)"
+help_rc=$?
+check keyring_help "0|1" "$help_rc|$(printf '%s\n' "$help_out" | grep -c '/h/\.config/rbw/config\.json')"
+
+NO_ANSWER="ERR 1 no answer from pinentry"
+CONFIRM_IN="$(lines 'SETDESC d' CONFIRM BYE)"
+export PINENTRY_RC=1
+keyring_run "$CONFIRM_IN" - OK OK OK
+unset PINENTRY_RC
+check keyring_confirm_crash "$(lines OK OK "$NO_ANSWER")" "$out"
+
+keyring_run "$CONFIRM_IN" -
+check keyring_confirm_silent "$(lines OK OK "$NO_ANSWER")" "$out"
+
+keyring_run "$CONFIRM_IN" - OK OK OK OK OK
+check keyring_confirm_ok "$(lines OK OK OK)" "$out"
+
+keyring_run "$CONFIRM_IN" - OK OK OK OK "$CANCEL"
+check keyring_confirm_cancel "$(lines OK OK "$CANCEL")" "$out"
+
+keyring_run "$(lines 'SETDESC a\nb' CONFIRM BYE)" - OK
+check keyring_confirm_literal 'SETDESC a\nb' "$(grep -F SETDESC "$T/pinentry.log")"
+
 # Stub rbw: logs each call's arguments, one per line, ending with "==", then answers from
 # $T/rbw.map (lines "ARGS|RC|OUTPUT", ARGS without any "--", OUTPUT with \n and \t expanded);
 # an unlisted call exits 1.
@@ -133,6 +156,9 @@ U=https://h.example
 git_run bob "get $U bob|0|bobby-pw" "get -f username $U bob|0|bobby" "get $U|0|bobby-pw" \
     "get --list-fields $U|0|password\\nusername"
 check git_other_user_refused "" "$out"
+
+git_run bob "get $U|0|pw" "get --list-fields $U|0|password\\nUsername"
+check git_custom_username_refused "" "$out"
 
 git_run bob "get $U bob|0|pw" "get -f username $U bob|0|bob"
 check git_exact_user "password=pw" "$out"
@@ -201,19 +227,19 @@ printf '%s\n' 'list --fields folder|0|My Money\nMy Money' \
     'list --fields name,folder|0|My Bank 1\tMy Money\nMy Bank 2\tMy Money' >"$T/rbw.map"
 COMPL="$ROOT/src/bin/rbw/completion"
 
-# bash_complete WORD... ; the last word is the one being completed; prints COMPREPLY
+# bash_complete WORD... ; the last word is the one being completed; prints COMPREPLY, leaves the shell's i in $T/i
 bash_complete() {
     # shellcheck disable=SC2034,SC2329 # the stubs are called by the sourced file
     (
         set +u
-        # bash 3.2 has no mapfile: stand in for the one form the file uses
-        type mapfile >/dev/null 2>&1 || mapfile() { local l n=0; eval "$2=()"; while IFS= read -r l; do eval "$2[n++]=\$l"; done; }
         # shellcheck source=/dev/null
         source "$COMPL/rbw.bash"
         _rbw() { echo _rbw; }
         COMP_WORDS=("$@")
         COMP_CWORD=$(($# - 1))
+        i=mine
         _rbw_wrapper
+        printf '%s\n' "$i" >"$T/i"
         printf '%s\n' "${COMPREPLY[@]}"
     )
 }
@@ -226,15 +252,37 @@ check bash_open_quote "" "$(bash_complete rbw get '"My Ba')"
 check bash_dash_f _rbw "$(bash_complete rbw get -f '')"
 
 if command -v zsh >/dev/null; then
-    # zsh_complete WORD... ; the last word is the one being completed; prints what compadd gets
+    # zsh_complete WORD... ; the last word is the one being completed; prints what compadd gets, leaves i in $T/i
     zsh_complete() {
         zsh -f -c 'compdef() { :; }; compadd() { shift; printf "%s\n" "$@"; }; _rbw() { echo _rbw; }
-            source "$1"; shift; words=("$@"); CURRENT=$#; _rbw_wrapper' zsh "$COMPL/rbw.zsh" "$@"
+            source "$1"; shift; words=("$@"); CURRENT=$#; i=mine; _rbw_wrapper; print -r -- "$i" >"$T/i"' zsh "$COMPL/rbw.zsh" "$@"
     }
     check zsh_folder_space 'My Money' "$(zsh_complete rbw get --folder '' | sort -u)"
     check zsh_dash_f _rbw "$(zsh_complete rbw get -f '')"
 else
     echo "skipped zsh completion cases: zsh is not installed"
 fi
+
+# special characters: the stub's %b turns the second reply into the item CORP\new with user bob
+# the second item's name would create $T/marker if a shell ever ran it
+EVIL="x\$(touch $T/marker)\`touch $T/marker\`"
+printf '%s\n' 'list --fields folder|0|Work (old)' \
+    "list --fields name,folder|0|$EVIL\\t" \
+    "list --fields name,folder,user|0|CORP\\\\new\\t\\tbob" >"$T/rbw.map"
+check bash_folder_parens 'Work\ \(old\)' "$(bash_complete rbw get --folder 'Work\ \(')"
+check bash_backslash_name bob "$(bash_complete rbw get 'CORP\\new' '')"
+check bash_keeps_i mine "$(cat "$T/i")"
+check bash_name_not_run "$(printf '%q' "$EVIL")" "$(bash_complete rbw get 'x' | tail -n 1)"
+check bash_marker_absent no "$([ -e "$T/marker" ] && echo yes || echo no)"
+if command -v zsh >/dev/null; then
+    check zsh_folder_parens 'Work (old)' "$(zsh_complete rbw get --folder 'Work\ \(')"
+    check zsh_backslash_name bob "$(zsh_complete rbw get 'CORP\\new' '')"
+    check zsh_keeps_i mine "$(cat "$T/i")"
+    check zsh_name_not_run "$EVIL" "$(zsh_complete rbw get 'x' | tail -n 1)"
+    check zsh_marker_absent no "$([ -e "$T/marker" ] && echo yes || echo no)"
+fi
+
+: >"$T/rbw.map"
+check bash_no_items "" "$(bash_complete rbw get '' 2>&1)"
 
 exit "$failed"

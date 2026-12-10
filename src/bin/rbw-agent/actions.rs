@@ -1455,7 +1455,7 @@ async fn decrypt_cipher(
         RepromptDecision::UseSet => (
             state.lock().await.reprompt.needs_prompt(
                 &master_password_reprompt,
-                std::time::Instant::now(),
+                crate::timeout::clock_including_suspend(),
             ),
             false,
         ),
@@ -1479,7 +1479,7 @@ async fn decrypt_cipher(
                 (
                     state.reprompt.needs_prompt(
                         &master_password_reprompt,
-                        std::time::Instant::now(),
+                        crate::timeout::clock_including_suspend(),
                     ),
                     false,
                 )
@@ -1545,7 +1545,7 @@ async fn decrypt_cipher(
             if !state.needs_unlock() {
                 state.reprompt.granted(
                     &master_password_reprompt,
-                    std::time::Instant::now(),
+                    crate::timeout::clock_including_suspend(),
                 );
             }
         }
@@ -1725,7 +1725,7 @@ async fn decrypt_item(
             state.master_password_reprompt_initialized(),
             state.reprompt_fallback_ok,
             &reprompt_hash(&item.cipherstring),
-            std::time::Instant::now(),
+            crate::timeout::clock_including_suspend(),
         )
         .map_err(anyhow::Error::msg)?;
         return decrypt_with_keys(
@@ -1759,7 +1759,7 @@ fn no_prompt_gate(
     initialized: bool,
     fallback_ok: bool,
     hash: &[u8; 32],
-    now: std::time::Instant,
+    now: std::time::Duration,
 ) -> Result<(), &'static str> {
     let ok = if initialized {
         reprompt.live(hash, now)
@@ -2613,7 +2613,7 @@ mod tests {
     fn test_no_prompt_gate_fails_closed() {
         let mut r = reprompt();
         let protected = reprompt_hash("a-totp");
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         // unprotected
         assert_eq!(
             no_prompt_gate(&r, true, false, &reprompt_hash("b-totp"), t),
@@ -2656,7 +2656,7 @@ mod tests {
     fn test_totp_no_prompt_keeps_grace_expiry() {
         let mut r = reprompt();
         let protected = reprompt_hash("a-totp");
-        let t = Instant::now();
+        let t = Duration::from_secs(1000);
         r.granted(&protected, t);
         // the no-prompt path only reads the grace (`&Reprompt`, and
         // `decrypt_with_keys` takes `&State`), so it can't restart it

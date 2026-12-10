@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.5"
+rbw = "tag:v1.26.6"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.5 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.6 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -262,8 +262,13 @@ rbw unlock
 export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/rbw/ssh-agent-socket"
 ```
 
+On macOS, and anywhere `XDG_RUNTIME_DIR` is not set, the socket is
+`${TMPDIR:-/tmp}/rbw-$(id -u)/ssh-agent-socket` instead.
+
 If you're using a profile, the socket will be located at
-`"XDG_RUNTIME_DIR/rbw-<profile>/ssh-agent-socket"`.
+`"$XDG_RUNTIME_DIR/rbw-<profile>/ssh-agent-socket"`, or
+`"${TMPDIR:-/tmp}/rbw-<profile>-$(id -u)/ssh-agent-socket"` where that
+variable is not set.
 
 The agent never offers or signs with SSH keys that are in the Bitwarden
 archive. It refuses all SSH keys until the vault has been synced by this

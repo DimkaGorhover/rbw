@@ -429,6 +429,17 @@ impl App {
         Some((label.clone(), n))
     }
 
+    /// Whether the selection or the field under the cursor is no longer
+    /// the given one.
+    fn moved(
+        &self,
+        id: Option<&String>,
+        field: Option<&(String, usize)>,
+    ) -> bool {
+        self.current().map(|e| &e.id) != id
+            || field.is_some_and(|f| Some(f) != self.cursor_field().as_ref())
+    }
+
     fn sync_reload(&mut self, b: &dyn Backend) -> Result<(), String> {
         b.sync().map_err(|e| format!("sync failed: {e:#}"))?;
         self.reload(b).map_err(|e| format!("reload failed: {e:#}"))
@@ -467,8 +478,7 @@ impl App {
         // replaced the list
         if !self.help
             && self.popup.is_none()
-            && (self.current().map(|e| &e.id) != id.as_ref()
-                || field.is_some_and(|f| Some(f) != self.cursor_field()))
+            && self.moved(id.as_ref(), field.as_ref())
         {
             self.status.get_or_insert_with(|| {
                 (
@@ -534,7 +544,19 @@ impl App {
             KeyCode::Char('o') if ctrl => self.open(b)?,
             KeyCode::Char('s') if ctrl => {
                 if self.act(b, false, &|_| b.sync())?.is_some() {
-                    match self.reload(b) {
+                    let reloaded = self.reload(b);
+                    // keys typed during the sync were aimed at the old list
+                    let moved = self.moved(id.as_ref(), field.as_ref());
+                    if moved {
+                        b.flush_input();
+                    }
+                    match reloaded {
+                        Ok(()) if moved && id.is_some() => {
+                            self.status = Some((
+                                StatusKind::Warn,
+                                "the vault changed, press again".to_string(),
+                            ));
+                        }
                         Ok(()) => {
                             self.status =
                                 Some((StatusKind::Ok, "synced".to_string()));
@@ -592,6 +614,9 @@ impl App {
         let now = std::time::Instant::now();
         let reloaded = self.begin_input(b);
         self.quit_pending = false;
+        if let Some(Popup::Form { form, .. }) = &mut self.popup {
+            form.cancel_discard();
+        }
         let last = self.last_click.take();
         let pos = Position::new(event.column, event.row);
         let left = event.kind == MouseEventKind::Down(MouseButton::Left);
@@ -1011,7 +1036,10 @@ impl App {
                 self.created(b, created)?;
             }
             Err(e) if e.is::<crate::draft::MayExist>() => {
-                let found = self.sync_reload(b).map(|()| {
+                let synced = self.sync_reload(b);
+                // keys typed meanwhile must not reach the form and a retry
+                b.flush_input();
+                let found = synced.map(|()| {
                     self.entries
                         .iter()
                         .any(|e| e.name == name && !before.contains(&e.id))
@@ -2569,6 +2597,72 @@ mod tests {
     }
 
     #[test]
+    fn sync_gone_item_flushes() {
+        let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
+        let b = FakeBackend {
+            entries: vec![login("a", "Alpha")],
+            ..fake()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        calls(&b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["sync", "reload", "flush_input"]);
+        assert_eq!(status(&app), Some(CHANGED));
+    }
+
+    #[test]
+    fn sync_field_gone_flushes() {
+        let mut app = app_with(vec![login("b", "Beta")]);
+        let b = FakeBackend {
+            entries: vec![no_user("b")],
+            ..fake()
+        };
+        cursor_on(&mut app, "Username", 0);
+        calls(&b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["sync", "reload", "flush_input"]);
+        assert_eq!(status(&app), Some(CHANGED));
+    }
+
+    #[test]
+    fn sync_unrelated_change() {
+        let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
+        let b = FakeBackend {
+            entries: vec![login("b", "Beta")],
+            ..fake()
+        };
+        press(&mut app, &b, &[key(KeyCode::Down)]);
+        calls(&b);
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(calls(&b), ["sync", "reload"]);
+        assert_eq!(status(&app), Some((StatusKind::Ok, "synced")));
+        assert_eq!(app.current().unwrap().id, "b");
+    }
+
+    #[test]
+    fn sync_first_items() {
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            entries: vec![login("a", "Alpha")],
+            ..fake()
+        };
+        press(&mut app, &b, &[ctrl('s')]);
+        assert!(calls(&b).contains(&"flush_input".to_string()));
+        assert_eq!(status(&app), Some((StatusKind::Ok, "synced")));
+    }
+
+    #[test]
+    fn sync_reload_error_stays() {
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        let b = FakeBackend {
+            reload_fails: std::cell::Cell::new(true),
+            ..fake()
+        };
+        press(&mut app, &b, &[ctrl('s')]);
+        assert_eq!(status(&app), Some((StatusKind::Err, "disk")));
+    }
+
+    #[test]
     fn stale_gone_item_ignores_key() {
         let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
         let b = FakeBackend {
@@ -3736,6 +3830,11 @@ mod tests {
             let calls = calls(&b);
             assert_eq!(calls.iter().filter(|c| *c == "create").count(), 1);
             assert_eq!(calls[..3], ["create", "flush_input", "sync"]);
+            assert_eq!(calls.last().unwrap(), "flush_input");
+            assert_eq!(
+                calls.iter().filter(|c| *c == "flush_input").count(),
+                2
+            );
             assert_eq!(form(&app).draft().name.as_str(), name);
             app.status.unwrap()
         };
@@ -4141,6 +4240,40 @@ mod tests {
         let mut app = app_with(b.entries.clone());
         app.mark_stale();
         quit_after_click(&mut app, &b);
+    }
+
+    fn event_cancels_discard(
+        event: impl Fn(&mut App, &FakeBackend),
+        stale: bool,
+    ) {
+        let b = fake();
+        let mut app = app_with(b.entries.clone());
+        open_form(&mut app, &b, false, "x");
+        let warn = Some((StatusKind::Warn, "discard? Esc again"));
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert_eq!(status(&app), warn);
+        if stale {
+            app.mark_stale();
+        }
+        event(&mut app, &b);
+        press(&mut app, &b, &[key(KeyCode::Esc)]);
+        assert!(app.popup.is_some());
+        assert_eq!(status(&app), warn);
+    }
+
+    #[test]
+    fn click_cancels_discard() {
+        event_cancels_discard(|a, b| click(a, b, 0, 0), false);
+    }
+
+    #[test]
+    fn stale_click_cancels_discard() {
+        event_cancels_discard(|a, b| click(a, b, 0, 0), true);
+    }
+
+    #[test]
+    fn wheel_cancels_discard() {
+        event_cancels_discard(|a, b| wheel(a, b, false, 0, 0), false);
     }
 
     #[test]
