@@ -1,6 +1,6 @@
 [package]
 name = "rbw"
-version = "1.26.3"
+version = "1.26.4"
 authors = ["Jesse Luehrs <doy@tozt.net>", "Dmytro Horkhover"]
 edition = "2021"
 rust-version = "1.89.0"
@@ -68,6 +68,7 @@ sha2 = "0.11.3"
 # held at 2: ssh-agent-lib 0.6 (ssh-key 0.6) signs ed25519 through signature 2
 signature = "2.2.0"
 ssh-agent-lib = "0.6.0"
+subtle = "2.6.1"
 tempfile = "3.24.0"
 terminal_size = "0.4.3"
 textwrap = "0.16.2"

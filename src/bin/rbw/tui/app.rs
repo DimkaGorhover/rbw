@@ -44,6 +44,8 @@ pub trait Backend {
     fn lock(&self) -> anyhow::Result<()>;
     fn open_url(&self, url: &str) -> anyhow::Result<()>;
     fn reload(&self) -> anyhow::Result<rbw::db::Db>;
+    /// when the db file last changed
+    fn db_mtime(&self) -> Option<std::time::SystemTime>;
     fn record_usage(&self, id: &str);
     /// drop keys typed during a blocking call, so a queued Ctrl+S
     /// can't post the item again
@@ -214,6 +216,8 @@ pub struct App {
     db: rbw::db::Db,
     usage: rbw::usage::Usage,
     stale: bool,
+    /// the db mtime as of the last successful reload (or the loop's last look)
+    pub seen_mtime: Option<std::time::SystemTime>,
     // the user cancelled an unlock from `on_select` or `reload`; they do
     // not prompt again until an unlock succeeds
     unlock_declined: bool,
@@ -353,6 +357,7 @@ impl App {
             db,
             usage,
             stale: false,
+            seen_mtime: None,
             unlock_declined: false,
         };
         app.refilter(b)?;
@@ -366,6 +371,12 @@ impl App {
     /// Reads the db again, keeping the query and the selected entry.
     pub fn reload(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         let id = self.current().map(|e| e.id.clone());
+        let cursor = (
+            self.field_cursor,
+            self.details.get(self.field_cursor).map(|f| f.label.clone()),
+        );
+        // read first: a write that lands during the reload stays visible
+        let mtime = b.db_mtime();
         let (db, mut entries) =
             unlock_retry(b, &mut self.unlock_declined, &|| {
                 let db = match b.reload() {
@@ -382,13 +393,28 @@ impl App {
         let usage = rbw::usage::Usage::default();
         sort::sort(&mut entries, self.sort, &usage);
         (self.db, self.usage, self.entries) = (db, usage, entries);
+        self.seen_mtime = mtime;
         self.filter();
         self.selected = id
+            .clone()
             .and_then(|id| {
                 self.visible.iter().position(|&i| self.entries[i].id == id)
             })
             .unwrap_or(0);
-        self.on_select(b)
+        self.on_select(b)?;
+        // on_select resets the cursor: put it back on the field the user saw
+        if self.current().map(|e| &e.id) == id.as_ref()
+            && self.details.get(cursor.0).map(|f| &f.label)
+                == cursor.1.as_ref()
+        {
+            self.field_cursor = cursor.0;
+        }
+        Ok(())
+    }
+
+    fn sync_reload(&mut self, b: &dyn Backend) -> Result<(), String> {
+        b.sync().map_err(|e| format!("sync failed: {e:#}"))?;
+        self.reload(b).map_err(|e| format!("reload failed: {e:#}"))
     }
 
     /// `Err` only when the TUI must end: the terminal failed, or the agent
@@ -454,7 +480,7 @@ impl App {
                 self.drop_secrets();
                 self.totp_paused = self.reprompt();
             }
-            KeyCode::Char('r') if ctrl => self.toggle_reveal(b)?,
+            KeyCode::Char('r') if ctrl => self.reveal(b)?,
             KeyCode::Char('o') if ctrl => self.open(b)?,
             KeyCode::Char('s') if ctrl => {
                 if self.act(b, false, &|_| b.sync())?.is_some() {
@@ -934,12 +960,11 @@ impl App {
                 self.created(b, created)?;
             }
             Err(e) if e.is::<crate::draft::MayExist>() => {
-                let found =
-                    b.sync().and_then(|()| self.reload(b)).map(|()| {
-                        self.entries.iter().any(|e| {
-                            e.name == name && !before.contains(&e.id)
-                        })
-                    });
+                let found = self.sync_reload(b).map(|()| {
+                    self.entries
+                        .iter()
+                        .any(|e| e.name == name && !before.contains(&e.id))
+                });
                 self.status = Some(match found {
                     Ok(true) => (
                         StatusKind::Warn,
@@ -997,12 +1022,7 @@ impl App {
             self.status = Some((StatusKind::Ok, "no changes".to_string()));
             return;
         }
-        let mut status = match b
-            .sync()
-            .map_err(|e| format!("sync failed: {e:#}"))
-            .and_then(|()| {
-                self.reload(b).map_err(|e| format!("reload failed: {e:#}"))
-            }) {
+        let mut status = match self.sync_reload(b) {
             Ok(()) => "saved".to_string(),
             Err(e) => format!("saved; {e}"),
         };
@@ -1077,12 +1097,7 @@ impl App {
         created: crate::draft::Created,
     ) -> anyhow::Result<()> {
         let mut kind = StatusKind::Ok;
-        let mut status = match b
-            .sync()
-            .map_err(|e| format!("sync failed: {e:#}"))
-            .and_then(|()| {
-                self.reload(b).map_err(|e| format!("reload failed: {e:#}"))
-            }) {
+        let mut status = match self.sync_reload(b) {
             Ok(()) => {
                 self.query.clear();
                 self.query_cursor = 0;
@@ -1380,12 +1395,7 @@ impl App {
         Ok(())
     }
 
-    fn toggle_reveal(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
-        if self.revealed.is_some() {
-            self.drop_secrets();
-            self.totp_paused = self.reprompt();
-            return Ok(());
-        }
+    fn reveal(&mut self, b: &dyn Backend) -> anyhow::Result<()> {
         self.retry_declined(b)?;
         let Some(e) = self.current() else {
             return Ok(());
@@ -1484,7 +1494,9 @@ pub mod test_support {
         /// appended to what `reload` returns once a draft was created
         pub after_create: Vec<ListEntry>,
         pub sync_fails: bool,
-        pub reload_fails: bool,
+        pub reload_fails: Cell<bool>,
+        /// the db file's mtime in seconds; `sync` bumps it
+        pub mtime: Cell<u64>,
         /// `reload` succeeds while locked; only the decrypt after it fails
         pub reload_ignores_lock: bool,
         /// `copy` fails after the agent call, as a cancelled reprompt
@@ -1607,6 +1619,7 @@ pub mod test_support {
         fn sync(&self) -> anyhow::Result<()> {
             self.call("sync".to_string())?;
             anyhow::ensure!(!self.sync_fails, "sync failed");
+            self.mtime.set(self.mtime.get() + 1);
             Ok(())
         }
         fn lock(&self) -> anyhow::Result<()> {
@@ -1623,12 +1636,18 @@ pub mod test_support {
             } else {
                 self.call("reload".to_string())?;
             }
-            anyhow::ensure!(!self.reload_fails, "disk");
+            anyhow::ensure!(!self.reload_fails.get(), "disk");
             let mut entries = self.entries.clone();
             if !self.drafts.borrow().is_empty() {
                 entries.extend(self.after_create.iter().cloned());
             }
             Ok(db(&entries))
+        }
+        fn db_mtime(&self) -> Option<std::time::SystemTime> {
+            Some(
+                std::time::UNIX_EPOCH
+                    + std::time::Duration::from_secs(self.mtime.get()),
+            )
         }
         fn record_usage(&self, id: &str) {
             self.calls.borrow_mut().push(format!("record_usage {id}"));
@@ -1816,6 +1835,7 @@ pub mod test_support {
             last_click: None,
             usage: rbw::usage::Usage::default(),
             stale: false,
+            seen_mtime: None,
             unlock_declined: false,
         };
         app.refilter(&FakeBackend::default()).unwrap();
@@ -2410,6 +2430,23 @@ mod tests {
                 "record_usage a",
             ]
         );
+    }
+
+    #[test]
+    fn stale_reload_keeps_field_cursor() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            entries: vec![login("a", "a")],
+            ..FakeBackend::default()
+        };
+        let tab = key(KeyCode::Tab);
+        let down = key(KeyCode::Down);
+        press(&mut app, &b, &[tab, tab, down, down]);
+        assert_eq!(app.field_cursor, 2);
+        calls(&b);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert!(calls(&b).contains(&"copy a-password(false)".to_string()));
     }
 
     #[test]
@@ -3430,7 +3467,7 @@ mod tests {
 
         let mut app = app_with(vec![]);
         let b = FakeBackend {
-            reload_fails: true,
+            reload_fails: std::cell::Cell::new(true),
             ..fake()
         };
         open_form(&mut app, &b, true, "acme");

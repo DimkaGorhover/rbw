@@ -80,7 +80,8 @@ function getpin() {
                 echo "${answer:-ERR Not confirmed}"
                 ;;
             GETPIN)
-                if [[ "$prompt" == "Master Password" ]]; then
+                # the per-item reprompt (text set by rbw-agent's actions.rs) must reach the user
+                if [[ "$prompt" == "Master Password" && "$desc" != "Accessing this entry requires the master password" ]]; then
                     set +e
                     secret_value="$(secret-tool lookup application rbw profile "$rbw_profile" type master_password)"
                     err=$?

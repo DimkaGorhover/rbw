@@ -30,9 +30,40 @@ pub struct State {
 
     #[cfg(feature = "clipboard")]
     pub clipboard: Option<arboard::Clipboard>,
+    // what we last copied, so Quit can clear it
+    #[cfg(feature = "clipboard")]
+    pub clipboard_text: Option<zeroize::Zeroizing<String>>,
 }
 
 impl State {
+    // a complete State for tests; must run inside a tokio runtime
+    #[cfg(test)]
+    pub fn for_test(
+        timeout_duration: std::time::Duration,
+    ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let (timeout, timer_r) = crate::timeout::Timeout::new();
+        let (sync_timeout, _sync_timer_r) = crate::timeout::Timeout::new();
+        let state = Self {
+            priv_key: None,
+            org_keys: None,
+            timeout,
+            timeout_duration,
+            sync_timeout,
+            sync_timeout_duration: std::time::Duration::ZERO,
+            notifications_handler: crate::notifications::Handler::new(),
+            reprompt: crate::reprompt::Reprompt::default(),
+            master_password_reprompt_initialized: false,
+            reprompt_sync_failed_at: None,
+            reprompt_fallback_ok: false,
+            last_environment: rbw::protocol::Environment::from_process(None),
+            #[cfg(feature = "clipboard")]
+            clipboard: None,
+            #[cfg(feature = "clipboard")]
+            clipboard_text: None,
+        };
+        (state, timer_r)
+    }
+
     pub fn key(&self, org_id: Option<&str>) -> Option<&rbw::locked::Keys> {
         org_id.map_or(self.priv_key.as_ref(), |id| {
             self.org_keys.as_ref().and_then(|h| h.get(id))

@@ -338,6 +338,26 @@ async fn dispatch(
                 crate::actions::SYNC.lock(),
             )
             .await;
+            // a signal-killed agent never gets here and leaves the clipboard
+            #[cfg(feature = "clipboard")]
+            {
+                let mut state = state.lock().await;
+                let state = &mut *state;
+                if let (Some(clipboard), Some(copied)) =
+                    (&mut state.clipboard, &state.clipboard_text)
+                {
+                    let cur = clipboard
+                        .get_text()
+                        .ok()
+                        .map(zeroize::Zeroizing::new);
+                    if crate::actions::should_clear(
+                        cur.as_deref().map(String::as_str),
+                        copied,
+                    ) {
+                        let _ = clipboard.clear();
+                    }
+                }
+            }
             std::process::exit(0)
         }
         rbw::protocol::Action::Version => {

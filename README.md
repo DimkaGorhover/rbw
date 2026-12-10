@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.3"
+rbw = "tag:v1.26.4"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.3 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.4 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -236,7 +236,8 @@ hidden again when the agent locks. The same rule applies to `rbw get`, `rbw code
 `rbw history`.
 
 Copying works through the agent: the value never reaches the TUI process, and
-the clipboard is cleared after 45 seconds if it has not changed. The TUI steps
+the clipboard is cleared after 45 seconds if it has not changed, and when the
+agent stops. The TUI steps
 aside while pinentry asks for the master password. The copy keys
 need the `clipboard` build feature (on by default).
 

@@ -211,7 +211,6 @@ pub async fn login(
                         parallelism,
                         protected_key,
                         password,
-                        db,
                         email,
                     )
                     .await?;
@@ -369,7 +368,6 @@ pub async fn login(
                             parallelism,
                             protected_key,
                             password,
-                            db,
                             email,
                         )
                         .await?;
@@ -574,7 +572,6 @@ async fn login_success(
     parallelism: Option<u32>,
     protected_key: String,
     password: rbw::locked::Password,
-    db: rbw::db::Db,
     email: String,
 ) -> anyhow::Result<()> {
     let db = store_login(
@@ -586,7 +583,6 @@ async fn login_success(
         memory,
         parallelism,
         protected_key.clone(),
-        db,
     )
     .await?;
 
@@ -613,6 +609,7 @@ async fn login_success(
             let mut state = state.lock().await;
             state.priv_key = Some(keys);
             state.org_keys = Some(org_keys);
+            state.set_timeout();
         }
         Err(e) => return Err(e).context("failed to unlock database"),
     }
@@ -630,25 +627,36 @@ async fn store_login(
     memory: Option<u32>,
     parallelism: Option<u32>,
     protected_key: String,
-    mut db: rbw::db::Db,
 ) -> anyhow::Result<rbw::db::Db> {
-    db.access_token = Some(access_token);
-    db.refresh_token = Some(refresh_token);
-    db.refresh_token_rejected = false;
-    db.kdf = Some(kdf);
-    db.iterations = Some(iterations);
-    db.memory = memory;
-    db.parallelism = parallelism;
-    db.protected_key = Some(protected_key);
-    save_db(&db).await?;
+    rbw::db::Db::update_configured_async(true, move |db| {
+        db.access_token = Some(access_token);
+        db.refresh_token = Some(refresh_token);
+        db.refresh_token_rejected = false;
+        db.kdf = Some(kdf);
+        db.iterations = Some(iterations);
+        db.memory = memory;
+        db.parallelism = parallelism;
+        db.protected_key = Some(protected_key);
+        rbw::db::Update::Save(())
+    })
+    .await?;
 
     sync(None, state).await?;
     load_db()
 }
 
+// constant time: a reprompt must not leak how much of the key matched
+fn same_key(a: &rbw::locked::Keys, b: &rbw::locked::Keys) -> bool {
+    use subtle::ConstantTimeEq as _;
+    (a.enc_key().ct_eq(b.enc_key()) & a.mac_key().ct_eq(b.mac_key())).into()
+}
+
+// `expected`: the unlocked agent's key; the db file may have been swapped
+// on disk, so a password that only opens the file is not enough
 async fn prompt_master_password(
     description: &str,
     environment: &rbw::protocol::Environment,
+    expected: Option<&rbw::locked::Keys>,
 ) -> anyhow::Result<(
     rbw::locked::Keys,
     std::collections::HashMap<String, rbw::locked::Keys>,
@@ -703,7 +711,17 @@ async fn prompt_master_password(
             &protected_private_key,
             &db.protected_org_keys,
         ) {
-            Ok(keys) => return Ok(keys),
+            Ok(keys)
+                if expected
+                    .is_none_or(|expected| same_key(&keys.0, expected)) =>
+            {
+                return Ok(keys)
+            }
+            Ok(_) => {
+                attempts
+                    .wrong("Password is incorrect. Try again.".to_string())
+                    .context("failed to unlock database")?;
+            }
             Err(rbw::error::Error::IncorrectPassword { message }) => {
                 attempts
                     .wrong(message)
@@ -927,10 +945,13 @@ async fn try_passkey_login(
         email,
     )
     .await?;
-    let login =
-        rbw::actions::login_webauthn(&token.0, &assertion.device_response)
-            .await
-            .context("the server rejected the passkey")?;
+    let login = rbw::actions::login_webauthn(
+        &token.0,
+        &assertion.device_response,
+        &assertion.credential_id,
+    )
+    .await
+    .context("the server rejected the passkey")?;
     if !email_matches(email, &login.access_token) {
         // `login` (and its tokens) is dropped unsaved
         return Err(anyhow::anyhow!(
@@ -942,7 +963,6 @@ async fn try_passkey_login(
         rbw::actions::prelogin(email)
             .await
             .context("failed to get the KDF settings")?;
-    let db = load_db_or_new()?;
     Ok(finish_passkey_login(
         sock,
         state,
@@ -950,7 +970,6 @@ async fn try_passkey_login(
         login,
         assertion.prf,
         (kdf, iterations, memory, parallelism),
-        db,
     )
     .await)
 }
@@ -968,7 +987,6 @@ async fn finish_passkey_login(
         Option<u32>,
         Option<u32>,
     ),
-    db: rbw::db::Db,
 ) -> anyhow::Result<()> {
     let mut db = store_login(
         state.clone(),
@@ -979,13 +997,21 @@ async fn finish_passkey_login(
         memory,
         parallelism,
         login.protected_key,
-        db,
     )
     .await?;
     if db.prf_options.is_empty() {
         if let Some(option) = &login.prf_option {
+            let option = option.clone();
             db.prf_options = vec![option.clone()];
-            save_db(&db).await?;
+            rbw::db::Db::update_configured_async(false, move |db| {
+                if db.prf_options.is_empty() {
+                    db.prf_options = vec![option];
+                    rbw::db::Update::Save(())
+                } else {
+                    rbw::db::Update::Skip(())
+                }
+            })
+            .await?;
         }
     }
     // the login response's option belongs to the credential just used
@@ -1025,6 +1051,7 @@ async fn finish_passkey_login(
                     rbw::dirs::profile()
                 ),
                 environment,
+                None,
             )
             .await?
         }
@@ -1118,6 +1145,7 @@ async fn unlock_state(
                 rbw::dirs::profile()
             ),
             environment,
+            None,
         )
         .await?;
         unlock_success(state, keys, org_keys).await?;
@@ -1146,6 +1174,7 @@ async fn unlock_success(
     let mut state = state.lock().await;
     state.priv_key = Some(keys);
     state.org_keys = Some(org_keys);
+    state.set_timeout();
     Ok(())
 }
 
@@ -1203,11 +1232,10 @@ pub async fn sync(
     // before the download. reload so a concurrent CLI save is not undone
     let (_, res) =
         rbw::actions::sync(&access_token, &refresh_token, |tokens| {
-            Box::pin(async move {
-                let mut db = rbw::db::Db::load_configured()?;
-                tokens.store(&mut db);
-                db.save_configured_async().await
-            })
+            Box::pin(rbw::db::Db::update_configured_async(false, move |db| {
+                tokens.store(db);
+                rbw::db::Update::Save(())
+            }))
         })
         .await;
     let data = match res {
@@ -1223,10 +1251,14 @@ pub async fn sync(
             // a concurrent sync may have rotated the token while this
             // request was in flight, in which case the stored one is still
             // valid, so only mark it if it is still the one we sent
-            let mut current = load_db()?;
-            if mark_rejected(&mut current, &refresh_token) {
-                save_db(&current).await?;
-            }
+            rbw::db::Db::update_configured_async(false, move |db| {
+                if mark_rejected(db, &refresh_token) {
+                    rbw::db::Update::Save(())
+                } else {
+                    rbw::db::Update::Skip(())
+                }
+            })
+            .await?;
             return Err(rbw::error::Error::RefreshTokenInvalid)
                 .context("failed to sync database from server");
         }
@@ -1240,9 +1272,23 @@ pub async fn sync(
         .set_master_password_reprompt(&data.entries);
     // reload: the CLI may have rotated the tokens while the request was in
     // flight, and saving the early copy would undo that
-    let mut db = load_db()?;
-    apply_sync(&mut db, data);
-    save_db(&db).await?;
+    let (protected_private_key, protected_org_keys) =
+        rbw::db::Db::update_configured_async(false, |db| {
+            let keys = (
+                data.protected_private_key.clone(),
+                data.protected_org_keys.clone(),
+            );
+            apply_sync(db, data);
+            rbw::db::Update::Save(keys)
+        })
+        .await?;
+    // an unlocked agent must pick up the keys of a newly joined
+    // organization without a lock and unlock
+    refresh_org_keys(
+        &mut *state.lock().await,
+        &protected_private_key,
+        &protected_org_keys,
+    );
     drop(guard);
 
     if let Err(e) = subscribe_to_notifications(state.clone()).await {
@@ -1254,6 +1300,24 @@ pub async fn sync(
     }
 
     Ok(())
+}
+
+fn refresh_org_keys(
+    state: &mut crate::state::State,
+    protected_private_key: &str,
+    protected_org_keys: &std::collections::HashMap<String, String>,
+) {
+    let Some(priv_key) = state.priv_key.clone() else {
+        return;
+    };
+    match rbw::actions::unlock_with_user_key(
+        priv_key,
+        protected_private_key,
+        protected_org_keys,
+    ) {
+        Ok((_, org_keys)) => state.org_keys = Some(org_keys),
+        Err(e) => log::warn!("failed to refresh organization keys: {e}"),
+    }
 }
 
 // returns whether the flag was set, i.e. the stored token is still the
@@ -1428,9 +1492,15 @@ async fn decrypt_cipher(
     // the agent's main loop, so nothing else could run and the vault would
     // never lock on timeout
     if needs_reprompt {
+        // cloned so the state lock is not held across the prompt
+        let Some(expected) = state.lock().await.priv_key.clone() else {
+            return Err(anyhow::anyhow!("agent is locked"));
+        };
+        // rbw-pinentry-keyring matches this text to skip auto-answering
         let res = prompt_master_password(
             "Accessing this entry requires the master password",
             environment,
+            Some(&expected),
         )
         .await
         .map_err(|e| {
@@ -1745,29 +1815,35 @@ pub async fn clipboard_store(
     clipboard.set_text(text).map_err(|e| {
         anyhow::anyhow!("couldn't store value to clipboard: {e}")
     })?;
-    // Release the lock before the socket write, which a stalled client can block.
-    drop(guard);
-
     // shortcut: copying the same text again within 45 s is cleared by the first timer; add a generation counter if users hit it.
     let text = zeroize::Zeroizing::new(text.to_string());
+    // record it under the same lock as the copy so copy A cannot overwrite copy B's record
+    guard.clipboard_text = Some(text.clone());
+    // Release the lock before the socket write, which a stalled client can block.
+    drop(guard);
     tokio::spawn(async move {
         tokio::time::sleep(CLIPBOARD_CLEAR_AFTER).await;
         let mut state = state.lock().await;
         if let Some(clipboard) = &mut state.clipboard {
-            if clipboard
-                .get_text()
-                .ok()
-                .map(zeroize::Zeroizing::new)
-                .is_some_and(|current| current == text)
-            {
+            let cur = clipboard.get_text().ok().map(zeroize::Zeroizing::new);
+            if should_clear(cur.as_deref().map(String::as_str), &text) {
                 let _ = clipboard.clear();
             }
+        }
+        if state.clipboard_text.as_ref() == Some(&text) {
+            state.clipboard_text = None;
         }
     });
 
     respond_ack(sock).await?;
 
     Ok(())
+}
+
+// clear only while the clipboard still holds what we copied
+#[cfg(feature = "clipboard")]
+pub fn should_clear(current: Option<&str>, copied: &str) -> bool {
+    current == Some(copied)
 }
 
 #[cfg(feature = "clipboard")]
@@ -1849,10 +1925,6 @@ fn load_db_or_new() -> anyhow::Result<rbw::db::Db> {
         }
         res => res,
     }
-}
-
-async fn save_db(db: &rbw::db::Db) -> anyhow::Result<()> {
-    db.save_configured_async().await.map_err(anyhow::Error::new)
 }
 
 fn config_base_url() -> anyhow::Result<String> {
@@ -2103,7 +2175,127 @@ pub async fn find_ssh_private_key(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_sync, resets_timer};
+    #[cfg(feature = "clipboard")]
+    #[test]
+    fn clear_when_unchanged() {
+        assert!(super::should_clear(Some("a"), "a"));
+    }
+
+    #[cfg(feature = "clipboard")]
+    #[test]
+    fn clear_skips_newer_copy() {
+        assert!(!super::should_clear(Some("b"), "a"));
+        assert!(!super::should_clear(None, "a"));
+    }
+
+    use super::{apply_sync, refresh_org_keys, resets_timer};
+
+    fn rand_keys() -> rbw::locked::Keys {
+        let mut bytes = [0u8; 64];
+        rand::fill(&mut bytes[..]);
+        let mut v = rbw::locked::Vec::new();
+        v.extend(bytes.into_iter());
+        rbw::locked::Keys::new(v).unwrap()
+    }
+
+    fn key_bytes(k: &rbw::locked::Keys) -> std::vec::Vec<u8> {
+        k.enc_key().iter().chain(k.mac_key()).copied().collect()
+    }
+
+    // (user key, protected private key, org id -> RSA-wrapped org key)
+    fn org_fixture() -> (
+        rbw::locked::Keys,
+        String,
+        std::collections::HashMap<String, String>,
+    ) {
+        use rsa::pkcs8::DecodePrivateKey as _;
+        let der = rbw::base64::decode(
+            include_str!("../../testdata/rsa2048.pk8.b64").trim(),
+        )
+        .unwrap();
+        let public = rsa::PrivateKey::from_pkcs8_der(&der)
+            .unwrap()
+            .to_public_key();
+        let ct = public
+            .encrypt(
+                &mut rand::rngs::SysRng,
+                rsa::Oaep::<sha1::Sha1>::new(),
+                &key_bytes(&rand_keys()),
+            )
+            .unwrap();
+        let user_key = rand_keys();
+        let ppk = rbw::cipherstring::CipherString::encrypt_symmetric(
+            &user_key, &der,
+        )
+        .unwrap()
+        .to_string();
+        let orgs = std::collections::HashMap::from([(
+            "new-org".to_string(),
+            format!("4.{}", rbw::base64::encode(ct)),
+        )]);
+        (user_key, ppk, orgs)
+    }
+
+    #[tokio::test]
+    async fn refresh_after_clear_stays_locked() {
+        let (mut state, _r) =
+            crate::state::State::for_test(std::time::Duration::from_secs(60));
+        let (_, ppk, orgs) = org_fixture();
+        refresh_org_keys(&mut state, &ppk, &orgs);
+        assert!(state.priv_key.is_none());
+        assert!(state.org_keys.is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_adds_new_org_key() {
+        let (mut state, _r) =
+            crate::state::State::for_test(std::time::Duration::from_secs(60));
+        let (user_key, ppk, orgs) = org_fixture();
+        state.priv_key = Some(user_key);
+        state.org_keys = Some(std::collections::HashMap::new());
+        refresh_org_keys(&mut state, &ppk, &orgs);
+        assert!(state.org_keys.unwrap().contains_key("new-org"));
+    }
+
+    #[tokio::test]
+    async fn refresh_bad_key_keeps_old() {
+        let (mut state, _r) =
+            crate::state::State::for_test(std::time::Duration::from_secs(60));
+        let (user_key, _, orgs) = org_fixture();
+        state.priv_key = Some(user_key);
+        state.org_keys = Some(std::collections::HashMap::from([(
+            "old".to_string(),
+            rand_keys(),
+        )]));
+        refresh_org_keys(&mut state, "garbage", &orgs);
+        let keys = state.org_keys.unwrap();
+        assert!(keys.contains_key("old") && !keys.contains_key("new-org"));
+    }
+
+    #[tokio::test]
+    async fn unlock_success_arms_timer() {
+        let (state, mut timer_r) = crate::state::State::for_test(
+            std::time::Duration::from_millis(50),
+        );
+        let state = std::sync::Arc::new(tokio::sync::Mutex::new(state));
+        let mut v = rbw::locked::Vec::new();
+        v.extend(std::iter::repeat_n(7u8, 64));
+        let keys = rbw::locked::Keys::new(v).unwrap();
+        super::unlock_success(
+            state.clone(),
+            keys,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            timer_r.recv(),
+        )
+        .await
+        .expect("lock timer never fired")
+        .unwrap();
+    }
 
     #[test]
     fn test_ssh_resets_timer() {
@@ -2604,5 +2796,31 @@ mod tests {
             a.wrong("bad".into()),
             Err(rbw::error::Error::IncorrectPassword { message }) if message == "bad"
         ));
+    }
+
+    fn keys_from(bytes: [u8; 64]) -> rbw::locked::Keys {
+        let mut v = rbw::locked::Vec::new();
+        v.extend(bytes.into_iter());
+        rbw::locked::Keys::new(v).unwrap()
+    }
+
+    #[test]
+    fn reprompt_key_matches_equal_keys() {
+        let k = rand_keys();
+        assert!(super::same_key(&k, &k.clone()));
+    }
+
+    #[test]
+    fn reprompt_key_differs_in_mac() {
+        let mut other = [7u8; 64];
+        other[63] ^= 1;
+        assert!(!super::same_key(&keys_from([7u8; 64]), &keys_from(other)));
+    }
+
+    #[test]
+    fn reprompt_key_differs_in_enc() {
+        let mut other = [7u8; 64];
+        other[0] ^= 1;
+        assert!(!super::same_key(&keys_from([7u8; 64]), &keys_from(other)));
     }
 }

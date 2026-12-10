@@ -229,6 +229,7 @@ enum Opt {
             will be saved as the password and the remainder will be saved \
             as a note. If stdin is not a terminal, the new contents are \
             read from stdin instead, and empty input is refused. \
+            Piped input with only a password keeps the existing notes. \
             The name must match an entry exactly, and an unchanged \
             editor sends nothing."
     )]

@@ -131,7 +131,7 @@ where
     let _guard = Guard(Some(restore));
 
     let mut events = events;
-    let mut mtime = db_mtime();
+    app.seen_mtime = backend.db_mtime();
     loop {
         if RESUMED.swap(false, Ordering::Relaxed) {
             term.clear()?;
@@ -162,9 +162,9 @@ where
         app.tick(backend);
         // a background sync rewrote the db; never decrypt from here, since
         // every agent request resets the auto-lock timer
-        let now = db_mtime();
-        if now != mtime {
-            mtime = now;
+        let now = backend.db_mtime();
+        if now != app.seen_mtime {
+            app.seen_mtime = now;
             app.mark_stale();
         }
     }
@@ -205,7 +205,7 @@ fn next_event() -> std::io::Result<Option<Event>> {
     }
 }
 
-fn db_mtime() -> Option<std::time::SystemTime> {
+fn real_db_mtime() -> Option<std::time::SystemTime> {
     let config = rbw::config::Config::load().ok()?;
     let email = config.email.as_ref()?;
     std::fs::metadata(rbw::dirs::db_file(&config.server_name(), email))
@@ -404,6 +404,10 @@ impl Backend for Real {
         crate::commands::load_db()
     }
 
+    fn db_mtime(&self) -> Option<std::time::SystemTime> {
+        real_db_mtime()
+    }
+
     fn record_usage(&self, id: &str) {
         // `record` warns on stderr, which would land on the TUI's screen
         let _ = rbw::usage::Usage::try_record(id);
@@ -467,6 +471,68 @@ mod tests {
                 restored.set(restored.get() + 1);
             });
         (res, restored.get())
+    }
+
+    fn ctrl_key(c: char) -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
+    fn plain_key() -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+    }
+
+    fn reloads(b: &FakeBackend) -> usize {
+        b.calls.borrow().iter().filter(|c| *c == "reload").count()
+    }
+
+    #[test]
+    fn own_sync_is_not_stale() {
+        let b = FakeBackend::default();
+        run_events(&b, vec![Some(ctrl_key('s')), Some(plain_key())])
+            .0
+            .unwrap();
+        assert_eq!(reloads(&b), 1);
+    }
+
+    #[test]
+    fn outside_write_is_stale() {
+        let b = FakeBackend::default();
+        let mut term = term();
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        let mut n = 0;
+        let events = std::iter::from_fn(|| {
+            n += 1;
+            match n {
+                1 => Some(Some(ctrl_key('s'))),
+                3 => {
+                    // a write by another process
+                    b.mtime.set(b.mtime.get() + 5);
+                    Some(Some(plain_key()))
+                }
+                2 | 4 => Some(Some(plain_key())),
+                _ => None,
+            }
+        });
+        run_with(&mut term, &mut app, &b, events, || {}).unwrap();
+        assert_eq!(reloads(&b), 2);
+    }
+
+    #[test]
+    fn failed_reload_retries() {
+        let b = FakeBackend {
+            reload_fails: Cell::new(true),
+            ..FakeBackend::default()
+        };
+        let mut term = term();
+        let mut app = app_with(vec![login("a", "Alpha")]);
+        let events = vec![Some(ctrl_key('s')), Some(plain_key())];
+        let mut it = events.into_iter();
+        // the first reload fails; let the next one succeed
+        run_with(&mut term, &mut app, &b, it.by_ref().take(1), || {})
+            .unwrap();
+        b.reload_fails.set(false);
+        run_with(&mut term, &mut app, &b, it, || {}).unwrap();
+        assert_eq!(reloads(&b), 2);
     }
 
     #[test]

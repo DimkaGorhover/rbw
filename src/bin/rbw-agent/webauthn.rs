@@ -443,6 +443,8 @@ pub async fn authenticate(
 
 pub struct PasskeyAssertion {
     pub device_response: String,
+    // id of the credential that signed, URL-safe base64 without padding
+    pub credential_id: String,
     pub prf: Option<rbw::locked::Vec>,
 }
 
@@ -465,7 +467,16 @@ pub async fn passkey_login(
     let prf = prf_output(&mut result).ok();
     // Never send an assertion for another account.
     check_login_user(&result, email)?;
+    let credential_id = URL_SAFE_NO_PAD.encode(
+        &result
+            .assertion
+            .credentials
+            .as_ref()
+            .context("security key did not identify the credential")?
+            .id,
+    );
     Ok(PasskeyAssertion {
+        credential_id,
         device_response: assertion_token(result, &authentication)?,
         prf,
     })
@@ -755,6 +766,13 @@ mod tests {
             "extensions": {"appid": "https://vault.example.com/app-id.json"},
             "timeout": 60000,
         })
+    }
+
+    #[test]
+    fn credential_id_string_round_trips_through_decode() {
+        let id = [0u8, 1, 2, 250, 251, 252, 253];
+        let s = URL_SAFE_NO_PAD.encode(id);
+        assert_eq!(decode(&s).unwrap(), id);
     }
 
     #[test]

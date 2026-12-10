@@ -1,15 +1,6 @@
 #!/bin/sh
 set -eu
 
-EDITOR=$(mktemp)
-trap 'rm -f $EDITOR' EXIT
-cat > "$EDITOR" <<'EOF'
-#!/bin/sh
-cat > "$1"
-EOF
-chmod 700 "$EDITOR"
-export EDITOR
-
 pass git ls-files | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry; do
     printf '%s\n' "$entry"
     pw=$(pass show "$entry" </dev/null)

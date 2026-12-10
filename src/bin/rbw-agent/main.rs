@@ -58,6 +58,8 @@ async fn tokio_main(
                     log::warn!("couldn't create clipboard context: {e}");
                 })
                 .ok(),
+            #[cfg(feature = "clipboard")]
+            clipboard_text: None,
         }));
 
     let agent =

@@ -2,6 +2,56 @@
 
 ## [Unreleased]
 
+## [1.26.4] - 2026-12-09
+
+## 🔒 Security
+
+* ⏱️ The agent starts the auto-lock timer as soon as the vault is unlocked.
+  Pressing Ctrl+C during `rbw unlock` or `rbw login` used to leave the vault
+  unlocked with no timer.
+* 📁 The agent's socket directory (`$XDG_RUNTIME_DIR/rbw`, or
+  `/tmp/rbw-<uid>` without it) is refused when it is a symlink or belongs
+  to another user. Another user on the machine could point it at a folder
+  of yours and then stand in for the agent. A runtime directory you
+  symlinked yourself now gives an error too.
+* 🔁 A master password re-prompt must match the key the unlocked agent
+  holds, not only the database on disk. A process that rewrote the
+  database could open protected items with no prompt.
+* 🔑 `rbw-pinentry-keyring` no longer answers the per-item master password
+  re-prompt from the keyring, so protected items ask you again.
+* 📋 Stopping the agent (`rbw stop-agent`, and `rbw config set` or
+  `rbw purge` that stop it) clears a secret it copied, if the clipboard
+  still holds it. An agent killed by a signal still leaves it.
+* 🔐 An API key that is not valid UTF-8 gives "incorrect API key" instead
+  of a crash that wrote the key to the agent's log.
+
+## 🐛 Fixed
+
+* 🔍 `rbw get NAME USER` returns the item named exactly NAME whose user
+  contains USER, instead of an item whose name only contains NAME.
+* 📝 Piping a new password into `rbw edit` (`printf 'pw\n' | rbw edit
+  item`) keeps the notes. It used to delete them. Notes can still be
+  cleared in the editor.
+* 📋 `rbw get --full -c` exits with an error when the copy fails, as
+  `rbw get -c` does.
+* 💾 The agent and `rbw` commands no longer overwrite each other's new login
+  tokens when they save at the same moment, which could log you out. Saves
+  now take a lock on `<db>.json.lock` next to the database. The empty lock
+  file stays after `rbw logout` and `rbw purge`. On a filesystem without
+  file locks, rbw warns once and saves as before.
+* 🏢 Items of an organization you just joined can be read after the next
+  sync, without `rbw lock` and `rbw unlock`.
+* 🪪 Passkey login works with servers that don't send a credential id for
+  the key unlock option. On such a server, unlocking with the security key
+  works until the next sync if the sync also leaves the id out.
+* 🌐 SSO login also tries port 8070, the last one the server allows.
+* 🖥️ `rbw tui`:
+  * after the vault changes in the background, Enter copies the field the
+    cursor is on, instead of the name;
+  * saving, creating an item or syncing no longer reloads the list a
+    second time, which also ignored the next click; a failed reload is
+    tried again.
+
 ## [1.26.3] - 2026-12-09
 
 ## 🔒 Security

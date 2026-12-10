@@ -226,7 +226,8 @@ impl DecryptedSearchCipher {
         ignore_case: bool,
         strict_username: bool,
         strict_folder: bool,
-        exact: bool,
+        exact_name: bool,
+        exact_owner: bool,
     ) -> bool {
         if strict_folder && folder.is_none() && self.folder.is_some() {
             return false;
@@ -234,14 +235,14 @@ impl DecryptedSearchCipher {
         if strict_username && username.is_none() && self.user.is_some() {
             return false;
         }
-        if !self.matches_owner(username, folder, ignore_case, exact) {
+        if !self.matches_owner(username, folder, ignore_case, exact_owner) {
             return false;
         }
 
         match needle {
             // an id is looked up by find_by_uuid; here it is only a name
             Needle::Name(name) | Needle::Uuid(_, name) => {
-                if !match_str(&self.name, name, ignore_case, exact) {
+                if !match_str(&self.name, name, ignore_case, exact_name) {
                     return false;
                 }
             }
@@ -264,12 +265,12 @@ impl DecryptedSearchCipher {
         username: Option<&str>,
         folder: Option<&str>,
         ignore_case: bool,
-        exact: bool,
+        exact_owner: bool,
     ) -> bool {
         let field_ok = |field: Option<&str>, given: Option<&str>| {
             given.is_none_or(|given| {
                 field.is_some_and(|field| {
-                    match_str(field, given, ignore_case, exact)
+                    match_str(field, given, ignore_case, exact_owner)
                 })
             })
         };
@@ -552,7 +553,9 @@ impl DecryptedCipher {
         }
     }
 
-    fn display_long(&self, desc: &str, clipboard: bool) {
+    fn display_long(&self, desc: &str, clipboard: bool) -> bool {
+        // every variant printed its main field first, so print it up front
+        let shown = self.display_short(desc, clipboard);
         let mut displayed = match &self.data {
             DecryptedData::Login {
                 username,
@@ -560,7 +563,7 @@ impl DecryptedCipher {
                 uris,
                 ..
             } => {
-                let mut displayed = self.display_short(desc, clipboard);
+                let mut displayed = shown;
                 displayed |=
                     display_field("Username", username.as_deref(), false);
                 displayed |=
@@ -592,7 +595,7 @@ impl DecryptedCipher {
             } => {
                 let mut displayed = false;
 
-                displayed |= self.display_short(desc, clipboard);
+                displayed |= shown;
                 if let (Some(exp_month), Some(exp_year)) =
                     (exp_month, exp_year)
                 {
@@ -625,7 +628,7 @@ impl DecryptedCipher {
                 username,
                 ..
             } => {
-                let mut displayed = self.display_short(desc, clipboard);
+                let mut displayed = shown;
 
                 displayed |=
                     display_field("Address", address1.as_deref(), false);
@@ -657,9 +660,9 @@ impl DecryptedCipher {
 
                 displayed
             }
-            DecryptedData::SecureNote => self.display_short(desc, clipboard),
+            DecryptedData::SecureNote => shown,
             DecryptedData::SshKey { fingerprint, .. } => {
-                let mut displayed = self.display_short(desc, clipboard);
+                let mut displayed = shown;
                 displayed |= display_field(
                     "Fingerprint",
                     fingerprint.as_deref(),
@@ -687,6 +690,8 @@ impl DecryptedCipher {
                 println!("{}", for_terminal(notes));
             }
         }
+
+        shown
     }
 
     /// This implementation mirror the `fn display_fied` method on which field to list
@@ -1371,7 +1376,10 @@ pub fn get(
     } else if raw {
         decrypted.display_json(&desc)?;
     } else if full {
-        decrypted.display_long(&desc, clipboard);
+        let shown = decrypted.display_long(&desc, clipboard);
+        if copy_failed(clipboard, shown) {
+            return Err(anyhow::anyhow!("couldn't show or copy '{desc}'"));
+        }
     } else if let Some(field) = field {
         if !decrypted.display_field(field, clipboard)? {
             return Err(anyhow::anyhow!(
@@ -1384,6 +1392,11 @@ pub fn get(
 
     rbw::usage::Usage::record(&entry.id);
     Ok(())
+}
+
+/// `get --full` fails only when `-c` was given and nothing was copied.
+fn copy_failed(clipboard: bool, shown: bool) -> bool {
+    clipboard && !shown
 }
 
 /// Keep a vault value on one tab-separated line.
@@ -1882,7 +1895,12 @@ pub fn edit(
             }
             let (password, notes) = parse_editor(&contents, HELP_PW);
             new.password = password.unwrap_or_default().into();
-            new.notes = notes.unwrap_or_default().into();
+            new.notes = merged_notes(
+                notes,
+                &old.notes,
+                !std::io::IsTerminal::is_terminal(&std::io::stdin()),
+            )
+            .into();
         }
         crate::draft::DraftKind::SecureNote => {
             let sent = format!("{}\n", *old.notes);
@@ -2197,40 +2215,48 @@ fn find_entry_raw(
 ) -> anyhow::Result<(rbw::db::Entry, DecryptedSearchCipher)> {
     let mut matches: Vec<(rbw::db::Entry, DecryptedSearchCipher)> = vec![];
 
-    let find_matches = |strict_username, strict_folder, exact| {
-        entries
-            .iter()
-            .filter(|&(_, decrypted_cipher)| {
-                decrypted_cipher.matches(
-                    needle,
-                    username,
-                    folder,
-                    ignore_case,
-                    strict_username,
-                    strict_folder,
-                    exact,
-                )
-            })
-            .cloned()
-            .collect()
-    };
+    let find_matches =
+        |strict_username, strict_folder, exact_name, exact_owner| {
+            entries
+                .iter()
+                .filter(|&(_, decrypted_cipher)| {
+                    decrypted_cipher.matches(
+                        needle,
+                        username,
+                        folder,
+                        ignore_case,
+                        strict_username,
+                        strict_folder,
+                        exact_name,
+                        exact_owner,
+                    )
+                })
+                .cloned()
+                .collect()
+        };
 
     // rm and edit take only an exact match: the tie-breaks below prefer an
     // entry with no user or folder, which would pick one of two silently
     if exact_only {
-        matches = find_matches(false, false, true);
+        matches = find_matches(false, false, true, true);
         if matches.len() == 1 {
             return Ok(matches[0].clone());
         }
     } else {
-        for exact in [true, false] {
-            matches = find_matches(true, true, exact);
+        // an exact name beats a partial name even when only the user or
+        // folder needs a partial match
+        for (exact_name, exact_owner) in
+            [(true, true), (true, false), (false, false)]
+        {
+            matches = find_matches(true, true, exact_name, exact_owner);
             if matches.len() == 1 {
                 return Ok(matches[0].clone());
             }
 
-            let strict_folder_matches = find_matches(false, true, exact);
-            let strict_username_matches = find_matches(true, false, exact);
+            let strict_folder_matches =
+                find_matches(false, true, exact_name, exact_owner);
+            let strict_username_matches =
+                find_matches(true, false, exact_name, exact_owner);
             if strict_folder_matches.len() == 1
                 && strict_username_matches.len() != 1
             {
@@ -2241,13 +2267,13 @@ fn find_entry_raw(
                 return Ok(strict_username_matches[0].clone());
             }
 
-            matches = find_matches(false, false, exact);
+            matches = find_matches(false, false, exact_name, exact_owner);
             if matches.len() == 1 {
                 return Ok(matches[0].clone());
             }
             // several exact matches are ambiguous; a substring match must not
             // be tried instead
-            if exact && matches.len() > 1 {
+            if exact_name && matches.len() > 1 {
                 break;
             }
         }
@@ -2848,12 +2874,23 @@ fn store_tokens(
     if let Some(tokens) = tokens {
         // save into a fresh load: the agent may have synced (and rotated
         // tokens) while the request was in flight
-        let mut current = load_db()?;
-        tokens.clone().store(&mut current);
-        save_db(&current)?;
+        rbw::db::Db::update_configured(false, |current| {
+            tokens.clone().store(current);
+            rbw::db::Update::Save(())
+        })?;
         tokens.store(db);
     }
     Ok(())
+}
+
+// piped input with only a password must not wipe the notes; an empty
+// editor buffer still clears them
+fn merged_notes(parsed: Option<String>, old: &str, piped: bool) -> String {
+    if piped && parsed.is_none() {
+        old.to_string()
+    } else {
+        parsed.unwrap_or_default()
+    }
 }
 
 fn edit_contents(password: Option<&str>, notes: Option<&str>) -> String {
@@ -2914,10 +2951,6 @@ pub fn load_db() -> anyhow::Result<rbw::db::Db> {
     rbw::db::Db::load_configured().map_err(anyhow::Error::new)
 }
 
-fn save_db(db: &rbw::db::Db) -> anyhow::Result<()> {
-    db.save_configured().map_err(anyhow::Error::new)
-}
-
 fn remove_db() -> anyhow::Result<()> {
     rbw::db::Db::remove_configured().map_err(anyhow::Error::new)
 }
@@ -2932,6 +2965,13 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn full_copy_fail_errors() {
+        assert!(copy_failed(true, false));
+        assert!(!copy_failed(false, false));
+        assert!(!copy_failed(true, true));
+    }
 
     #[test]
     fn test_login_draft() {
@@ -3198,6 +3238,21 @@ mod test {
         ));
         let c = edit_contents(Some("pw"), Some("\n\nnotes\n"));
         assert!(unchanged(&c, HELP_PW, &with_help(&c)));
+    }
+
+    #[test]
+    fn piped_password_keeps_notes() {
+        assert_eq!(merged_notes(None, "n1", true), "n1");
+    }
+
+    #[test]
+    fn editor_empty_notes_clear() {
+        assert_eq!(merged_notes(None, "n1", false), "");
+    }
+
+    #[test]
+    fn piped_notes_replace() {
+        assert_eq!(merged_notes(Some("n2".into()), "n1", true), "n2");
     }
 
     #[test]
@@ -4685,6 +4740,56 @@ mod test {
         } else {
             false
         }
+    }
+
+    #[test]
+    fn get_exact_name_partial_user() {
+        let entries = &[
+            make_entry("github", Some("alice@x.com"), Some("Work"), &[]),
+            make_entry("github-old", Some("alice"), None, &[]),
+        ];
+        let got = find_entry_raw(
+            entries,
+            &Needle::Name("github".to_string()),
+            Some("alice"),
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(entries_eq(&got, &entries[0]));
+    }
+
+    #[test]
+    fn get_two_exact_names_partial_user_is_ambiguous() {
+        let entries = &[
+            make_entry("github", Some("alice@x.com"), None, &[]),
+            make_entry("github", Some("alice@y.com"), None, &[]),
+            make_entry("github-old", Some("alice"), None, &[]),
+        ];
+        let err = find_entry_raw(
+            entries,
+            &Needle::Name("github".to_string()),
+            Some("alice"),
+            None,
+            false,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("multiple entries found"), "{err}");
+        assert!(err.contains("alice@x.com@github"), "{err}");
+        assert!(err.contains("alice@y.com@github"), "{err}");
+        assert!(!err.contains("github-old"), "{err}");
+    }
+
+    #[test]
+    fn get_exact_name_no_user_still_wins() {
+        let entries = &[
+            make_entry("github", None, None, &[]),
+            make_entry("github-old", None, None, &[]),
+        ];
+        assert!(one_match(entries, "github", None, None, 0, false));
     }
 
     #[test]

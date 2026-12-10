@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "rbw"
-version = "1.26.3"
+version = "1.26.4"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
@@ -3027,6 +3027,7 @@ dependencies = [
  "sha2 0.11.3",
  "signature 2.2.0",
  "ssh-agent-lib",
+ "subtle",
  "tempfile",
  "terminal_size",
  "textwrap",

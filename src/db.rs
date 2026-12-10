@@ -248,65 +248,41 @@ impl Db {
     }
 
     pub fn load(server: &str, email: &str) -> Result<Self> {
-        let file = crate::dirs::db_file(server, email);
-        let mut fh =
-            std::fs::File::open(&file).map_err(|source| Error::LoadDb {
-                source,
-                file: file.clone(),
-            })?;
-        let mut json = String::new();
-        fh.read_to_string(&mut json)
-            .map_err(|source| Error::LoadDb {
-                source,
-                file: file.clone(),
-            })?;
-        let slf: Self = serde_json::from_str(&json)
-            .map_err(|source| Error::LoadDbJson { source, file })?;
-        Ok(slf)
+        load_at(&crate::dirs::db_file(server, email))
     }
 
-    pub fn save(&self, server: &str, email: &str) -> Result<()> {
-        let file = crate::dirs::db_file(server, email);
-        let json = serde_json::to_string(self).map_err(|source| {
-            Error::SaveDbJson {
-                source,
-                file: file.clone(),
-            }
-        })?;
-        write_atomic(&file, json.as_bytes())
-            .map_err(|source| Error::SaveDb { source, file })?;
-        Ok(())
+    /// Reloads the db under `<db file>.lock`, applies `f` and saves it, so a
+    /// concurrent writer in another process is not undone. Never call it
+    /// inside another update: a second lock on a new fd in the same process
+    /// deadlocks. `f` must not do network i/o or prompt.
+    pub fn update<T>(
+        server: &str,
+        email: &str,
+        or_new: bool,
+        f: impl FnOnce(&mut Self) -> Update<T>,
+    ) -> Result<T> {
+        update_at(&crate::dirs::db_file(server, email), or_new, f)
     }
 
-    pub async fn save_async(&self, server: &str, email: &str) -> Result<()> {
-        let file = crate::dirs::db_file(server, email);
-        let json = serde_json::to_string(self).map_err(|source| {
-            Error::SaveDbJson {
-                source,
-                file: file.clone(),
-            }
-        })?;
-        let tmp = file.clone();
+    pub async fn update_async<T: Send + 'static>(
+        server: String,
+        email: String,
+        or_new: bool,
+        f: impl FnOnce(&mut Self) -> Update<T> + Send + 'static,
+    ) -> Result<T> {
+        let file = crate::dirs::db_file(&server, &email);
         tokio::task::spawn_blocking(move || {
-            write_atomic(&tmp, json.as_bytes())
+            Self::update(&server, &email, or_new, f)
         })
         .await
-        .map_err(std::io::Error::other)
-        .and_then(|res| res)
-        .map_err(|source| Error::SaveDbAsync { source, file })?;
-        Ok(())
+        .map_err(|e| Error::SaveDbAsync {
+            source: std::io::Error::other(e),
+            file,
+        })?
     }
 
     pub fn remove(server: &str, email: &str) -> Result<()> {
-        let file = crate::dirs::db_file(server, email);
-        let res = std::fs::remove_file(&file);
-        if let Err(e) = &res {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                return Ok(());
-            }
-        }
-        res.map_err(|source| Error::RemoveDb { source, file })?;
-        Ok(())
+        remove_at(&crate::dirs::db_file(server, email))
     }
 
     fn configured() -> Result<(crate::config::Config, String)> {
@@ -320,14 +296,20 @@ impl Db {
         Self::load(&config.server_name(), &email)
     }
 
-    pub fn save_configured(&self) -> Result<()> {
+    pub fn update_configured<T>(
+        or_new: bool,
+        f: impl FnOnce(&mut Self) -> Update<T>,
+    ) -> Result<T> {
         let (config, email) = Self::configured()?;
-        self.save(&config.server_name(), &email)
+        Self::update(&config.server_name(), &email, or_new, f)
     }
 
-    pub async fn save_configured_async(&self) -> Result<()> {
+    pub async fn update_configured_async<T: Send + 'static>(
+        or_new: bool,
+        f: impl FnOnce(&mut Self) -> Update<T> + Send + 'static,
+    ) -> Result<T> {
         let (config, email) = Self::configured()?;
-        self.save_async(&config.server_name(), &email).await
+        Self::update_async(config.server_name(), email, or_new, f).await
     }
 
     pub fn remove_configured() -> Result<()> {
@@ -341,6 +323,113 @@ impl Db {
             || self.iterations.is_none()
             || self.kdf.is_none()
             || self.protected_key.is_none()
+    }
+}
+
+// what an update closure returns: `Skip` leaves the file untouched
+pub enum Update<T> {
+    Save(T),
+    Skip(T),
+}
+
+fn load_at(file: &std::path::Path) -> Result<Db> {
+    let mut fh =
+        std::fs::File::open(file).map_err(|source| Error::LoadDb {
+            source,
+            file: file.to_path_buf(),
+        })?;
+    let mut json = String::new();
+    fh.read_to_string(&mut json)
+        .map_err(|source| Error::LoadDb {
+            source,
+            file: file.to_path_buf(),
+        })?;
+    serde_json::from_str(&json).map_err(|source| Error::LoadDbJson {
+        source,
+        file: file.to_path_buf(),
+    })
+}
+
+fn update_at<T>(
+    file: &std::path::Path,
+    or_new: bool,
+    f: impl FnOnce(&mut Db) -> Update<T>,
+) -> Result<T> {
+    let _lock = lock(file);
+    let mut db = match load_at(file) {
+        Err(Error::LoadDb { source, .. })
+            if or_new && source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Db::new()
+        }
+        res => res?,
+    };
+    match f(&mut db) {
+        Update::Save(t) => {
+            let json = serde_json::to_string(&db).map_err(|source| {
+                Error::SaveDbJson {
+                    source,
+                    file: file.to_path_buf(),
+                }
+            })?;
+            write_atomic(file, json.as_bytes()).map_err(|source| {
+                Error::SaveDb {
+                    source,
+                    file: file.to_path_buf(),
+                }
+            })?;
+            Ok(t)
+        }
+        Update::Skip(t) => Ok(t),
+    }
+}
+
+// the lock file stays: unlinking it would let a waiter and a newcomer lock
+// different inodes
+fn remove_at(file: &std::path::Path) -> Result<()> {
+    let _lock = lock(file);
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::RemoveDb {
+                source: e,
+                file: file.to_path_buf(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+// held until dropped. a filesystem without locks gets today's unlocked
+// behaviour (with one warning) rather than a blocked login or save
+fn lock(file: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    static WARN: std::sync::Once = std::sync::Once::new();
+    let mut path = file.as_os_str().to_owned();
+    path.push(".lock");
+    // unwrap is safe here because the db file is explicitly constructed as
+    // a filename in a directory
+    let res = std::fs::create_dir_all(file.parent().unwrap())
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&path)
+        })
+        .and_then(|fh| fh.lock().map(|()| fh));
+    match res {
+        Ok(fh) => Some(fh),
+        Err(e) => {
+            WARN.call_once(|| {
+                log::warn!(
+                    "failed to lock {}, saving without a lock: {e}",
+                    std::path::Path::new(&path).display()
+                );
+            });
+            None
+        }
     }
 }
 
@@ -415,6 +504,70 @@ mod test {
             .file_type()
             .is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+    }
+
+    #[test]
+    fn update_serializes_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db.json");
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        update_at(&file, true, |db| {
+                            db.entries.push(ssh_entry("e", None));
+                            Update::Save(())
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let db =
+            update_at(&file, false, |db| Update::Skip(std::mem::take(db)))
+                .unwrap();
+        assert_eq!(db.entries.len(), 100);
+    }
+
+    #[test]
+    fn update_creates_missing_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sub").join("db.json");
+        update_at(&file, true, |_| Update::Save(())).unwrap();
+        assert!(file.exists());
+        assert!(dir.path().join("sub").join("db.json.lock").exists());
+    }
+
+    #[test]
+    fn update_skip_does_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db.json");
+        std::fs::write(&file, OLD_DB_JSON).unwrap();
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        update_at(&file, false, |db| {
+            db.access_token = Some("changed".to_string());
+            Update::Skip(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_DB_JSON);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn remove_keeps_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db.json");
+        update_at(&file, true, |_| Update::Save(())).unwrap();
+        remove_at(&file).unwrap();
+        assert!(!file.exists());
+        assert!(dir.path().join("db.json.lock").exists());
     }
 
     #[test]

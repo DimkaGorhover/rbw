@@ -301,6 +301,10 @@ check_cli_edit() {
     "$(jq -nc --argjson b "${before}" '["new notes", $b, "p1"]')" \
     "$(rbw get --raw made-login | jq -c \
       '[.notes, [(.data.uris | length), (.fields | length)], .history[0].password]')"
+  printf 'newpw2\n' | rbw edit made-login
+  check "piped password-only edit keeps notes" '["newpw2","new notes"]' \
+    "$(jq -nc --arg p "$(rbw get made-login)" \
+      --arg n "$(rbw get --raw made-login | jq -r .notes)" '[$p, $n]')"
   for cmd in rm edit; do
     code=0
     out="$(rbw "${cmd}" https://made.example 2>&1 </dev/null)" || code=$?

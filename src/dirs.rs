@@ -11,7 +11,37 @@ pub fn make_all() -> Result<()> {
 }
 
 pub fn make_runtime() -> Result<()> {
-    create_dir_all_with_permissions(&runtime_dir(), 0o700)
+    let dir = runtime_dir();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|source| Error::CreateDirectory {
+            source,
+            file: dir.clone(),
+        })?;
+    // check before chmod, which would follow a symlink
+    check_own_dir(&dir)?;
+    create_dir_all_with_permissions(&dir, 0o700)
+}
+
+// the runtime dir may live in a shared /tmp, so another user could have
+// planted a symlink or their own directory there
+fn check_own_dir(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let err = |source| Error::CreateDirectory {
+        source,
+        file: path.to_path_buf(),
+    };
+    let meta = std::fs::symlink_metadata(path).map_err(err)?;
+    if !meta.file_type().is_dir()
+        || meta.uid() != rustix::process::getuid().as_raw()
+    {
+        return Err(err(std::io::Error::other(
+            "runtime dir is a symlink or not owned by you",
+        )));
+    }
+    Ok(())
 }
 
 fn create_dir_all_with_permissions(
@@ -135,5 +165,19 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[test]
+    fn own_dir_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        check_own_dir(tmp.path()).unwrap();
+    }
+
+    #[test]
+    fn symlink_dir_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+        assert!(check_own_dir(&link).is_err());
     }
 }

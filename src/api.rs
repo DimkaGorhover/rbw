@@ -350,7 +350,30 @@ struct WebauthnUserDecryptionOptions {
         alias = "webAuthnPrfOption",
         default
     )]
-    web_authn_prf_option: Option<crate::db::PrfOption>,
+    web_authn_prf_option: Option<PrfOptionWire>,
+}
+
+// older self-hosted servers send the option without `CredentialId`
+#[derive(serde::Deserialize, Debug)]
+struct PrfOptionWire {
+    #[serde(rename = "CredentialId", alias = "credentialId", default)]
+    credential_id: Option<String>,
+    #[serde(rename = "EncryptedPrivateKey", alias = "encryptedPrivateKey")]
+    encrypted_private_key: String,
+    #[serde(rename = "EncryptedUserKey", alias = "encryptedUserKey")]
+    encrypted_user_key: String,
+}
+
+impl PrfOptionWire {
+    fn into_prf_option(self, fallback_id: &str) -> crate::db::PrfOption {
+        crate::db::PrfOption {
+            credential_id: self
+                .credential_id
+                .unwrap_or_else(|| fallback_id.to_owned()),
+            encrypted_private_key: self.encrypted_private_key,
+            encrypted_user_key: self.encrypted_user_key,
+        }
+    }
 }
 
 /// The result of a passkey login. Keeps the tokens out of `Debug`.
@@ -375,14 +398,18 @@ fn assertion_options_from_res(
     (res.options, res.token)
 }
 
-fn webauthn_login_from_res(res: WebauthnTokenRes) -> Result<WebauthnLogin> {
+fn webauthn_login_from_res(
+    res: WebauthnTokenRes,
+    credential_id: &str,
+) -> Result<WebauthnLogin> {
     Ok(WebauthnLogin {
         access_token: res.access_token,
         refresh_token: res.refresh_token,
         protected_key: res.key.ok_or(Error::NoMasterPassword)?,
         prf_option: res
             .user_decryption_options
-            .and_then(|o| o.web_authn_prf_option),
+            .and_then(|o| o.web_authn_prf_option)
+            .map(|o| o.into_prf_option(credential_id)),
     })
 }
 
@@ -1243,6 +1270,7 @@ impl Client {
         device_id: &str,
         token: &str,
         device_response: &str,
+        credential_id: &str,
     ) -> Result<WebauthnLogin> {
         let connect_req =
             webauthn_token_req(device_id, token, device_response);
@@ -1254,7 +1282,10 @@ impl Client {
             .await
             .map_err(|source| Error::Reqwest { source })?;
         if res.status() == reqwest::StatusCode::OK {
-            webauthn_login_from_res(res.json_with_path().await?)
+            webauthn_login_from_res(
+                res.json_with_path().await?,
+                credential_id,
+            )
         } else {
             Err(login_error(res).await)
         }
@@ -1270,17 +1301,12 @@ impl Client {
             auth: ConnectTokenAuth::ClientCredentials(
                 ConnectTokenClientCredentials {
                     username: email.to_string(),
-                    client_secret: String::from_utf8(
-                        apikey.client_secret().to_vec(),
-                    )
-                    .unwrap(),
+                    client_secret: apikey_str(apikey.client_secret())?,
                 },
             ),
             grant_type: "client_credentials".to_string(),
             scope: "api".to_string(),
-            // XXX unwraps here are not necessarily safe
-            client_id: String::from_utf8(apikey.client_id().to_vec())
-                .unwrap(),
+            client_id: apikey_str(apikey.client_id())?,
             device_type: u32::from(DEVICE_TYPE),
             device_identifier: device_id.to_string(),
             device_name: "rbw".to_string(),
@@ -1725,8 +1751,13 @@ impl Client {
     }
 }
 
+// no source error: its Display would include the secret's bytes
+fn apikey_str(bytes: &[u8]) -> Result<String> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| Error::IncorrectApiKey)
+}
+
 async fn find_free_port(bottom: u16, top: u16) -> Result<u16> {
-    for port in bottom..top {
+    for port in bottom..=top {
         if tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .is_ok()
@@ -1736,7 +1767,7 @@ async fn find_free_port(bottom: u16, top: u16) -> Result<u16> {
     }
 
     Err(Error::FailedToFindFreePort {
-        range: format!("({bottom}..{top})"),
+        range: format!("{bottom}-{top}"),
     })
 }
 
@@ -2451,7 +2482,25 @@ mod test {
     }
 
     fn webauthn_res(json: &str) -> Result<WebauthnLogin> {
-        webauthn_login_from_res(serde_json::from_str(json).unwrap())
+        webauthn_login_from_res(serde_json::from_str(json).unwrap(), "AQID")
+    }
+
+    #[test]
+    fn token_response_without_credential_id() {
+        let json = |id: &str| {
+            format!(
+                r#"{{"access_token":"a","refresh_token":"r","Key":"2.k","UserDecryptionOptions":{{"WebAuthnPrfOption":{{"EncryptedPrivateKey":"2.a|b|c","EncryptedUserKey":"4.d"{id}}}}}}}"#
+            )
+        };
+        let res = |id: &str| -> WebauthnTokenRes {
+            serde_json::from_str(&json(id)).unwrap()
+        };
+        let l = webauthn_login_from_res(res(""), "abc").unwrap();
+        assert_eq!(l.prf_option.unwrap().credential_id, "abc");
+        let l =
+            webauthn_login_from_res(res(r#","CredentialId":"wire""#), "abc")
+                .unwrap();
+        assert_eq!(l.prf_option.unwrap().credential_id, "wire");
     }
 
     #[test]
@@ -2619,5 +2668,23 @@ mod test {
         )
         .await;
         assert_eq!(res.unwrap(), "XYZ");
+    }
+
+    #[test]
+    fn apikey_non_utf8_is_incorrect() {
+        assert!(matches!(apikey_str(&[0xE9]), Err(Error::IncorrectApiKey)));
+        assert_eq!(apikey_str(b"ok").unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn free_port_top_is_inclusive() {
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let p = l.local_addr().unwrap().port();
+        assert!(find_free_port(p, p).await.is_err());
+        drop(l);
+        // an exclusive p..p range would be empty, so this proves the top is inclusive
+        assert_eq!(find_free_port(p, p).await.unwrap(), p);
     }
 }

@@ -31,6 +31,7 @@ pub async fn webauthn_assertion_options() -> Result<(
 pub async fn login_webauthn(
     token: &str,
     device_response: &str,
+    credential_id: &str,
 ) -> Result<crate::api::WebauthnLogin> {
     let (client, config) = api_client()?;
     client
@@ -38,6 +39,7 @@ pub async fn login_webauthn(
             &crate::config::device_id(&config).await?,
             token,
             device_response,
+            credential_id,
         )
         .await
 }
