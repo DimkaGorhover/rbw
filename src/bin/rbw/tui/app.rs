@@ -460,13 +460,8 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // leaving never waits on a reload (it can prompt for the unlock);
         // `stale` stays set for the next key
-        let leaving = match key.code {
-            KeyCode::Char('c' | 'l') if ctrl => true,
-            KeyCode::Esc => {
-                !self.help && self.popup.is_none() && self.query.is_empty()
-            }
-            _ => false,
-        };
+        let leaving =
+            self.quits(&key) || (ctrl && key.code == KeyCode::Char('l'));
         if leaving {
             self.status = None;
         } else {
@@ -491,7 +486,7 @@ impl App {
         // the help hides the panes: only closing it (or ^C) acts
         if self.help {
             match key.code {
-                KeyCode::Char('c') if ctrl => return Ok(self.quit()),
+                _ if self.quits(&key) => return Ok(self.quit()),
                 KeyCode::Esc | KeyCode::F(1) => self.help = false,
                 _ => {}
             }
@@ -501,7 +496,7 @@ impl App {
             return self.popup_key(key, b);
         }
         match key.code {
-            KeyCode::Char('c') if ctrl => return Ok(self.quit()),
+            _ if self.quits(&key) => return Ok(self.quit()),
             KeyCode::Char('l') if ctrl => return Ok(self.lock(b)),
             KeyCode::F(2) => self.open_edit(b)?,
             KeyCode::F(3) => self.cycle_sort(),
@@ -579,13 +574,28 @@ impl App {
         Ok(Outcome::Continue)
     }
 
+    /// Ctrl+C anywhere, or a bare Esc with nothing left to close or clear
+    /// (Ctrl+L and the popup's discard confirmation are separate rules).
+    fn quits(&self, key: &KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Char('c')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                true
+            }
+            KeyCode::Esc => {
+                !self.help && self.popup.is_none() && self.query.is_empty()
+            }
+            _ => false,
+        }
+    }
+
     fn other_key(
         &mut self,
         key: KeyEvent,
         b: &dyn Backend,
     ) -> anyhow::Result<Outcome> {
         match key.code {
-            KeyCode::Esc if self.query.is_empty() => return Ok(self.quit()),
             KeyCode::Esc => {
                 self.query.clear();
                 self.query_cursor = 0;
@@ -842,6 +852,7 @@ impl App {
     ) -> anyhow::Result<Outcome> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let quit_pending = std::mem::take(&mut self.quit_pending);
+        let quits = self.quits(&key);
         match (key.code, &mut self.popup) {
             (KeyCode::Char('c'), Some(Popup::Form { form, .. }))
                 if ctrl && form.is_dirty() && !quit_pending =>
@@ -854,7 +865,7 @@ impl App {
                     "quit and discard? Ctrl+C again".to_string(),
                 ));
             }
-            (KeyCode::Char('c'), _) if ctrl => return Ok(self.quit()),
+            _ if quits => return Ok(self.quit()),
             (KeyCode::Char('l'), _) if ctrl => return Ok(self.lock(b)),
             (code, Some(Popup::Chooser { selected, folders })) => {
                 match code {
@@ -1101,13 +1112,10 @@ impl App {
             self.status = Some((StatusKind::Ok, "no changes".to_string()));
             return;
         }
-        let mut status = match self.sync_reload(b) {
+        let status = match self.sync_reload(b) {
             Ok(()) => "saved".to_string(),
             Err(e) => format!("saved; {e}"),
         };
-        if let Some(w) = updated.warning {
-            status = format!("{status}; {w}");
-        }
         let kind = if status == "saved" {
             StatusKind::Ok
         } else {
@@ -1176,7 +1184,7 @@ impl App {
         created: crate::draft::Created,
     ) -> anyhow::Result<()> {
         let mut kind = StatusKind::Ok;
-        let mut status = match self.sync_reload(b) {
+        let status = match self.sync_reload(b) {
             Ok(()) => {
                 self.query.clear();
                 self.query_cursor = 0;
@@ -1198,10 +1206,6 @@ impl App {
                 format!("created; {e}")
             }
         };
-        if let Some(w) = created.warning {
-            kind = StatusKind::Warn;
-            status = format!("{status}; {w}");
-        }
         self.status = Some((kind, status));
         Ok(())
     }
@@ -1568,7 +1572,6 @@ pub mod test_support {
         pub create_fails: bool,
         /// `create` fails with `MayExist`
         pub create_may_exist: bool,
-        pub create_warning: Option<String>,
         pub created_id: Option<String>,
         /// appended to what `reload` returns once a draft was created
         pub after_create: Vec<ListEntry>,
@@ -1603,7 +1606,6 @@ pub mod test_support {
         pub update_fails: bool,
         pub update_stale: bool,
         pub update_unchanged: bool,
-        pub update_warning: Option<String>,
         /// how many `decrypt_many` calls were made
         pub decrypts: Cell<usize>,
     }
@@ -1748,7 +1750,6 @@ pub mod test_support {
             }
             Ok(crate::draft::Created {
                 id: self.created_id.clone(),
-                warning: self.create_warning.clone(),
             })
         }
         fn edit_open(
@@ -1785,7 +1786,6 @@ pub mod test_support {
             }
             Ok(crate::draft::Updated {
                 changed: !self.update_unchanged,
-                warning: self.update_warning.clone(),
             })
         }
         fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
@@ -3777,21 +3777,7 @@ mod tests {
     }
 
     #[test]
-    fn test_created_with_warning_and_sync_fail() {
-        let mut app = app_with(vec![]);
-        let b = FakeBackend {
-            create_warning: Some("saving tokens failed: disk".to_string()),
-            ..fake()
-        };
-        open_form(&mut app, &b, true, "acme");
-        press(&mut app, &b, &[ctrl('s')]);
-        assert_eq!(calls(&b), ["create", "flush_input", "sync", "reload"]);
-        assert!(app.popup.is_none());
-        let (kind, text) = app.status.clone().unwrap();
-        assert_eq!(kind, StatusKind::Warn);
-        assert!(text.starts_with("created"), "{text}");
-        assert!(text.contains("saving tokens failed: disk"), "{text}");
-
+    fn test_created_and_sync_fail() {
         let mut app = app_with(vec![]);
         let b = FakeBackend {
             sync_fails: true,
@@ -4636,22 +4622,6 @@ mod tests {
             assert_eq!(old.fields[0].value, want.draft.fields[0].value);
             assert_eq!(new.password.as_str(), "pwz");
         }
-    }
-
-    #[test]
-    fn test_edit_saved_with_warning() {
-        let b = FakeBackend {
-            update_warning: Some("saving tokens failed: x".to_string()),
-            ..edit_fake()
-        };
-        let mut app = app_with(b.entries.clone());
-        open_dirty_edit(&mut app, &b);
-        press(&mut app, &b, &[ctrl('s')]);
-        assert!(app.popup.is_none());
-        assert_eq!(
-            status(&app),
-            Some((StatusKind::Warn, "saved; saving tokens failed: x"))
-        );
     }
 
     #[test]

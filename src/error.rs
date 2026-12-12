@@ -9,7 +9,7 @@ pub enum Error {
     #[error("failed to create block mode decryptor")]
     CreateBlockMode { source: aes::cipher::InvalidLength },
 
-    #[error("failed to create block mode decryptor")]
+    #[error("failed to create HMAC")]
     CreateHmac { source: aes::cipher::InvalidLength },
 
     #[error("failed to create directory at {}", .file.display())]
@@ -252,7 +252,7 @@ pub enum Error {
     TwoFactorRequired {
         providers: Vec<crate::api::TwoFactorProviderType>,
         webauthn: Option<crate::api::Redacted<serde_json::Value>>,
-        sso_email_2fa_session_token: Option<String>,
+        sso_email_2fa_session_token: Option<crate::api::Redacted<String>>,
     },
 
     #[error("unimplemented cipherstring type: {ty}")]

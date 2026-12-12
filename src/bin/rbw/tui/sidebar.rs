@@ -30,26 +30,36 @@ pub fn in_view(view: &View, e: &ListEntry) -> bool {
 /// folders by name with "No folder" last. Empty kinds and an empty
 /// Favorites are omitted.
 pub fn views(entries: &[ListEntry]) -> Vec<(View, String, usize)> {
-    let count = |v: &View| entries.iter().filter(|e| in_view(v, e)).count();
+    // one pass over the entries for every count
+    let mut favorites = 0;
+    let mut kinds = [0; KINDS.len()];
+    let mut folders: std::collections::BTreeMap<&String, usize> =
+        std::collections::BTreeMap::new();
+    let mut no_folder = 0;
+    for e in entries {
+        favorites += usize::from(e.favorite);
+        if let Some(i) = KINDS.iter().position(|(k, _)| *k == e.kind) {
+            kinds[i] += 1;
+        }
+        match &e.folder {
+            Some(f) => *folders.entry(f).or_default() += 1,
+            None => no_folder += 1,
+        }
+    }
     let mut out = vec![(View::All, "All items".to_string(), entries.len())];
-    let mut push = |v: View, label: String, skip_empty: bool| {
-        let n = count(&v);
-        if n > 0 || !skip_empty {
+    let mut push = |v: View, label: String, n: usize| {
+        if n > 0 {
             out.push((v, label, n));
         }
     };
-    push(View::Favorites, "Favorites".to_string(), true);
-    for (k, label) in KINDS {
-        push(View::Kind(k), label.to_string(), true);
+    push(View::Favorites, "Favorites".to_string(), favorites);
+    for ((k, label), n) in KINDS.into_iter().zip(kinds) {
+        push(View::Kind(k), label.to_string(), n);
     }
-    let mut folders: Vec<&String> =
-        entries.iter().filter_map(|e| e.folder.as_ref()).collect();
-    folders.sort();
-    folders.dedup();
-    for f in folders {
-        push(View::Folder(Some(f.clone())), f.clone(), true);
+    for (f, n) in folders {
+        push(View::Folder(Some(f.clone())), f.clone(), n);
     }
-    push(View::Folder(None), "No folder".to_string(), true);
+    push(View::Folder(None), "No folder".to_string(), no_folder);
     out
 }
 

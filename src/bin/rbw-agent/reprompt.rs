@@ -21,6 +21,7 @@ pub struct Reprompt {
 }
 
 impl Reprompt {
+    // `protected_items` in src/bin/rbw/commands.rs mirrors this list
     pub fn fill(&mut self, entries: &[rbw::db::Entry]) {
         // copies taken before an agent restart are not protected. a hash goes
         // only when its entry is still present and no longer protected, so

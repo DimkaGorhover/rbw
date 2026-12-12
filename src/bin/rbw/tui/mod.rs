@@ -232,9 +232,12 @@ enum FolderFetch {
 
 impl Real {
     fn prefetch_folders(&self) {
-        *self.folders.borrow_mut() =
-            Some(FolderFetch::Running(std::thread::spawn(fetch_folders)));
+        *self.folders.borrow_mut() = Some(start_fetch());
     }
+}
+
+fn start_fetch() -> FolderFetch {
+    FolderFetch::Running(std::thread::spawn(fetch_folders))
 }
 
 // (id, decrypted name) of every folder
@@ -335,16 +338,37 @@ impl Backend for Real {
 
     fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
         let mut slot = self.folders.borrow_mut();
-        // a failed fetch is not kept: the next ^N tries again
-        let folders = match slot.take() {
-            Some(FolderFetch::Done(list)) => list,
-            Some(FolderFetch::Running(h)) => h
-                .join()
-                .map_err(|_| anyhow::anyhow!("folder fetch panicked"))??,
-            None => fetch_folders()?,
-        };
-        *slot = Some(FolderFetch::Done(folders.clone()));
-        Ok(folders)
+        // never block the UI thread: an unfinished fetch is an error now,
+        // and a failed one is not kept, so the next ^N tries again
+        match slot.take() {
+            Some(FolderFetch::Done(list)) => {
+                *slot = Some(FolderFetch::Done(list.clone()));
+                Ok(list)
+            }
+            Some(FolderFetch::Running(h)) if !h.is_finished() => {
+                *slot = Some(FolderFetch::Running(h));
+                anyhow::bail!("folders are loading")
+            }
+            Some(FolderFetch::Running(h)) => {
+                match h
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("folder fetch panicked"))
+                {
+                    Ok(Ok(list)) => {
+                        *slot = Some(FolderFetch::Done(list.clone()));
+                        Ok(list)
+                    }
+                    Ok(Err(e)) | Err(e) => {
+                        *slot = Some(start_fetch());
+                        Err(e)
+                    }
+                }
+            }
+            None => {
+                *slot = Some(start_fetch());
+                anyhow::bail!("folders are loading")
+            }
+        }
     }
 
     fn generator(&self) -> anyhow::Result<rbw::pwgen::Options> {
@@ -451,6 +475,26 @@ mod tests {
         MouseEventKind,
     };
     use std::cell::Cell;
+
+    #[test]
+    fn folders_does_not_wait_for_a_running_fetch() {
+        let real = Real {
+            screen: Cell::new(false),
+            folders: RefCell::new(Some(FolderFetch::Running(
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    Ok(vec![])
+                }),
+            ))),
+        };
+        let start = std::time::Instant::now();
+        assert!(real.folders().is_err());
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        assert!(matches!(
+            *real.folders.borrow(),
+            Some(FolderFetch::Running(_))
+        ));
+    }
 
     #[test]
     fn test_icons_mode() {

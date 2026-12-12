@@ -106,7 +106,6 @@ fn spawn(
             opts.env_remove(env_var);
         }
     }
-    opts.envs(env_vars);
 
     // its own session, so TermOnDrop can signal the whole group; in a mere
     // background group a terminal prompt would be stopped when it reads the tty

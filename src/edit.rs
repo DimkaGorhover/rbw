@@ -110,7 +110,18 @@ const VIM_FLAGS: [&str; 4] =
     ["-ni", "NONE", "-c", "set noundofile nobackup nowritebackup"];
 
 fn is_vim(name: &std::ffi::OsStr) -> bool {
-    matches!(name.to_str(), Some("vi" | "vim" | "nvim"))
+    matches!(
+        name.to_str(),
+        Some(
+            "vi" | "vim"
+                | "nvim"
+                | "gvim"
+                | "mvim"
+                | "vimx"
+                | "vim.basic"
+                | "vim.tiny"
+        )
+    )
 }
 
 fn editor_command(
@@ -183,6 +194,11 @@ mod tests {
         assert_eq!(
             cmd("vim -f"),
             sh("vim -ni NONE -c 'set noundofile nobackup nowritebackup' -f \"$@\"")
+        );
+        assert_eq!(cmd("vim.basic"), Some(vim("vim.basic")));
+        assert_eq!(
+            cmd("gvim -f"),
+            sh("gvim -ni NONE -c 'set noundofile nobackup nowritebackup' -f \"$@\"")
         );
         assert_eq!(cmd("nano"), Some(("nano".into(), vec!["/t/rbw".into()])));
         assert_eq!(cmd("code --wait"), sh("code --wait \"$@\""));

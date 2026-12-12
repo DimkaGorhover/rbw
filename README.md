@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.6"
+rbw = "tag:v1.26.7"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.6 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.7 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and

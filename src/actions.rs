@@ -259,10 +259,16 @@ pub fn add(
     notes: Option<&str>,
     folder_id: Option<&str>,
 ) -> (Option<RefreshedTokens>, Result<Option<String>>) {
-    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        let (client, _) = api_client()?;
-        client.add(access_token, name, data, fields, notes, folder_id)
-    })
+    with_exchange_refresh_token(
+        access_token,
+        refresh_token,
+        |access_token| {
+            let (client, _) = api_client()?;
+            client.add(access_token, name, data, fields, notes, folder_id)
+        },
+        exchange_refresh_token,
+        save_tokens,
+    )
 }
 
 pub fn get_cipher(
@@ -270,10 +276,16 @@ pub fn get_cipher(
     refresh_token: &str,
     id: &str,
 ) -> (Option<RefreshedTokens>, Result<serde_json::Value>) {
-    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        let (client, _) = api_client()?;
-        client.get_cipher(access_token, id)
-    })
+    with_exchange_refresh_token(
+        access_token,
+        refresh_token,
+        |access_token| {
+            let (client, _) = api_client()?;
+            client.get_cipher(access_token, id)
+        },
+        exchange_refresh_token,
+        save_tokens,
+    )
 }
 
 pub fn update_cipher(
@@ -282,10 +294,16 @@ pub fn update_cipher(
     id: &str,
     cipher: &serde_json::Value,
 ) -> (Option<RefreshedTokens>, Result<()>) {
-    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        let (client, _) = api_client()?;
-        client.update_cipher(access_token, id, cipher)
-    })
+    with_exchange_refresh_token(
+        access_token,
+        refresh_token,
+        |access_token| {
+            let (client, _) = api_client()?;
+            client.update_cipher(access_token, id, cipher)
+        },
+        exchange_refresh_token,
+        save_tokens,
+    )
 }
 
 pub fn remove(
@@ -293,21 +311,33 @@ pub fn remove(
     refresh_token: &str,
     id: &str,
 ) -> (Option<RefreshedTokens>, Result<()>) {
-    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        let (client, _) = api_client()?;
-        client.remove(access_token, id)?;
-        Ok(())
-    })
+    with_exchange_refresh_token(
+        access_token,
+        refresh_token,
+        |access_token| {
+            let (client, _) = api_client()?;
+            client.remove(access_token, id)?;
+            Ok(())
+        },
+        exchange_refresh_token,
+        save_tokens,
+    )
 }
 
 pub fn list_folders(
     access_token: &str,
     refresh_token: &str,
 ) -> (Option<RefreshedTokens>, Result<Vec<(String, String)>>) {
-    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        let (client, _) = api_client()?;
-        client.folders(access_token)
-    })
+    with_exchange_refresh_token(
+        access_token,
+        refresh_token,
+        |access_token| {
+            let (client, _) = api_client()?;
+            client.folders(access_token)
+        },
+        exchange_refresh_token,
+        save_tokens,
+    )
 }
 
 pub fn create_folder(
@@ -315,10 +345,16 @@ pub fn create_folder(
     refresh_token: &str,
     name: &str,
 ) -> (Option<RefreshedTokens>, Result<String>) {
-    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        let (client, _) = api_client()?;
-        client.create_folder(access_token, name)
-    })
+    with_exchange_refresh_token(
+        access_token,
+        refresh_token,
+        |access_token| {
+            let (client, _) = api_client()?;
+            client.create_folder(access_token, name)
+        },
+        exchange_refresh_token,
+        save_tokens,
+    )
 }
 
 // the tokens from a successful refresh. refresh_token is None if the server
@@ -339,29 +375,43 @@ impl RefreshedTokens {
     }
 }
 
-fn with_exchange_refresh_token<F, T>(
+// on_tokens saves the rotated tokens before the retry: the old refresh
+// token may already be consumed
+fn with_exchange_refresh_token<F, T, E, H>(
     access_token: &str,
     refresh_token: &str,
     f: F,
+    exchange: E,
+    on_tokens: H,
 ) -> (Option<RefreshedTokens>, Result<T>)
 where
     F: Fn(&str) -> Result<T>,
+    E: Fn(&str) -> Result<RefreshedTokens>,
+    H: Fn(&RefreshedTokens) -> Result<()>,
 {
     match f(access_token) {
         Ok(t) => (None, Ok(t)),
-        Err(Error::RequestUnauthorized) => {
-            match exchange_refresh_token(refresh_token) {
-                // keep the new tokens even if the retry fails: the old
-                // refresh token may already be consumed
-                Ok(tokens) => {
-                    let res = f(&tokens.access_token);
-                    (Some(tokens), res)
+        Err(Error::RequestUnauthorized) => match exchange(refresh_token) {
+            Ok(tokens) => {
+                if let Err(e) = on_tokens(&tokens) {
+                    return (Some(tokens), Err(e));
                 }
-                Err(e) => (None, Err(e)),
+                let res = f(&tokens.access_token);
+                (Some(tokens), res)
             }
-        }
+            Err(e) => (None, Err(e)),
+        },
         Err(e) => (None, Err(e)),
     }
+}
+
+// save into a fresh load: the agent may have synced (and rotated tokens)
+// while the request was in flight
+fn save_tokens(tokens: &RefreshedTokens) -> Result<()> {
+    crate::db::Db::update_configured(false, |db| {
+        tokens.clone().store(db);
+        crate::db::Update::Save(())
+    })
 }
 
 async fn with_exchange_refresh_token_async<F, T, E, H>(
@@ -709,5 +759,52 @@ mod tests {
         assert_eq!(log, ["handoff"]);
         assert_eq!(tokens.unwrap().access_token, "new-access");
         assert!(matches!(res, Err(Error::RequestUnauthorized)));
+    }
+
+    fn blocking_run(
+        fail_save: bool,
+    ) -> (Vec<String>, Option<RefreshedTokens>, Result<()>) {
+        let log = std::cell::RefCell::new(Vec::new());
+        let (tokens, res) = with_exchange_refresh_token(
+            "old",
+            "old-refresh",
+            |access_token| {
+                log.borrow_mut().push(format!("f:{access_token}"));
+                if access_token == "old" {
+                    return Err(Error::RequestUnauthorized);
+                }
+                Ok(())
+            },
+            |_| {
+                Ok(RefreshedTokens {
+                    access_token: "new".to_string(),
+                    refresh_token: Some("new-refresh".to_string()),
+                })
+            },
+            |_| {
+                log.borrow_mut().push("saved".to_string());
+                if fail_save {
+                    return Err(Error::RequestUnauthorized);
+                }
+                Ok(())
+            },
+        );
+        (log.into_inner(), tokens, res)
+    }
+
+    #[test]
+    fn blocking_retry_saves_tokens_before_retry() {
+        let (log, tokens, res) = blocking_run(false);
+        assert_eq!(log, ["f:old", "saved", "f:new"]);
+        assert!(res.is_ok());
+        assert!(tokens.is_some());
+    }
+
+    #[test]
+    fn blocking_retry_stops_when_save_fails() {
+        let (log, tokens, res) = blocking_run(true);
+        assert_eq!(log, ["f:old", "saved"]);
+        assert!(res.is_err());
+        assert!(tokens.is_some());
     }
 }

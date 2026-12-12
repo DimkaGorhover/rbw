@@ -53,7 +53,6 @@ impl std::fmt::Debug for Draft {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Created {
     pub id: Option<String>,
-    pub warning: Option<String>,
 }
 
 // the request may have reached the server: the item may exist
@@ -338,15 +337,9 @@ pub fn apply_edit(
 
 pub fn outcome(
     post: rbw::error::Result<Option<String>>,
-    store: anyhow::Result<()>,
 ) -> anyhow::Result<Created> {
     match post {
-        Ok(id) => Ok(Created {
-            id,
-            warning: store
-                .err()
-                .map(|e| format!("saving tokens failed: {e:#}")),
-        }),
+        Ok(id) => Ok(Created { id }),
         Err(e) if may_exist(&e) => {
             // the whole chain, so a timeout says so
             let msg = format!("{:#}", anyhow::Error::new(e));
@@ -389,7 +382,6 @@ impl std::fmt::Debug for Opened {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Updated {
     pub changed: bool,
-    pub warning: Option<String>,
 }
 
 // the server refused the update: the item changed since it was fetched
@@ -1001,30 +993,18 @@ mod tests {
 
     #[test]
     fn test_outcome() {
-        let created =
-            outcome(Ok(some("id")), Err(anyhow::anyhow!("disk full")))
-                .unwrap();
+        let created = outcome(Ok(some("id"))).unwrap();
         assert_eq!(created.id, some("id"));
-        assert_eq!(created.warning, some("saving tokens failed: disk full"));
 
-        assert_eq!(
-            outcome(Ok(None), Ok(())).unwrap(),
-            Created {
-                id: None,
-                warning: None
-            }
-        );
+        assert_eq!(outcome(Ok(None)).unwrap(), Created { id: None });
 
-        let err = outcome(
-            Err(Error::RequestFailed { status: 400 }),
-            Err(anyhow::anyhow!("disk full")),
-        )
-        .unwrap_err();
+        let err =
+            outcome(Err(Error::RequestFailed { status: 400 })).unwrap_err();
         assert!(!err.is::<MayExist>());
         assert!(err.to_string().contains("400"));
 
-        let err = outcome(Err(Error::RequestFailed { status: 502 }), Ok(()))
-            .unwrap_err();
+        let err =
+            outcome(Err(Error::RequestFailed { status: 502 })).unwrap_err();
         assert!(err.is::<MayExist>());
         assert!(err.to_string().contains("may have been created"));
     }

@@ -221,6 +221,15 @@ check pass_folder_and_uri "add --uri site.com --folder Work site.com me == " \
 pass_run web/ok.gpg $'a\nb.gpg'
 check pass_newline_name_stops "1|" "$([[ $rc -ne 0 ]] && echo 1)|$log"
 
+# a store without .git must be refused, not imported as empty
+rm -rf "$T/store" "$T/rbw.log"
+mkdir "$T/store"
+: >"$T/store/a.gpg"
+GIT_CEILING_DIRECTORIES="$T" "$ROOT/bin/pass-import" >/dev/null 2>&1
+rc=$?
+log="$(cat "$T/rbw.log" 2>/dev/null | tr '\n' ' ')"
+check pass_no_git "1|" "$rc|$log"
+
 # Completion: call the function directly with the words as typed. Needs the stub rbw above.
 rm -f "$T/rbw.log" "$T/rbw.map"
 printf '%s\n' 'list --fields folder|0|My Money\nMy Money' \

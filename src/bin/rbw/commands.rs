@@ -327,6 +327,12 @@ struct DecryptedCipher {
     history: Vec<DecryptedHistoryEntry>,
 }
 
+/// The identity's full name: the present parts joined by spaces.
+fn identity_name(parts: [&Option<String>; 4]) -> Option<String> {
+    let names: Vec<_> = parts.into_iter().flatten().cloned().collect();
+    (!names.is_empty()).then(|| names.join(" "))
+}
+
 impl DecryptedCipher {
     fn display_short(&self, desc: &str, clipboard: bool) -> bool {
         match &self.data {
@@ -354,21 +360,14 @@ impl DecryptedCipher {
                 middle_name,
                 last_name,
                 ..
-            } => {
-                let names: Vec<_> =
-                    [title, first_name, middle_name, last_name]
-                        .iter()
-                        .copied()
-                        .flatten()
-                        .cloned()
-                        .collect();
-                if names.is_empty() {
-                    eprintln!("entry for '{desc}' had no name");
-                    false
-                } else {
-                    val_display_or_store(clipboard, &names.join(" "))
-                }
-            }
+            } => identity_name([title, first_name, middle_name, last_name])
+                .map_or_else(
+                    || {
+                        eprintln!("entry for '{desc}' had no name");
+                        false
+                    },
+                    |name| val_display_or_store(clipboard, &name),
+                ),
             DecryptedData::SecureNote => self.notes.as_ref().map_or_else(
                 || {
                     eprintln!("entry for '{desc}' had no notes");
@@ -511,14 +510,7 @@ impl DecryptedCipher {
                 ..
             } => match field.parse() {
                 Ok(Field::Name) => {
-                    let names: Vec<_> =
-                        [title, first_name, middle_name, last_name]
-                            .iter()
-                            .copied()
-                            .flatten()
-                            .cloned()
-                            .collect();
-                    (!names.is_empty()).then(|| names.join(" "))
+                    identity_name([title, first_name, middle_name, last_name])
                 }
                 Ok(Field::Title) => title.clone(),
                 Ok(Field::FirstName) => first_name.clone(),
@@ -945,6 +937,16 @@ fn is_unprintable(c: char) -> bool {
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+// the write is already on the server, so a failed sync is only a warning
+fn sync_warning(res: anyhow::Result<()>) -> Option<String> {
+    res.err().map(|e| {
+        format!(
+            "saved, but sync failed: {}",
+            strip_unprintable(&format!("{e:#}"))
+        )
+    })
+}
+
 pub fn strip_unprintable(s: &str) -> String {
     let mut out = String::new();
     strip_unprintable_into(s, &mut out);
@@ -1055,42 +1057,28 @@ fn matches_url(
     given_url: &url::Url,
 ) -> bool {
     match match_type.unwrap_or(rbw::api::UriMatchType::Domain) {
-        rbw::api::UriMatchType::Domain => {
+        ty @ (rbw::api::UriMatchType::Domain
+        | rbw::api::UriMatchType::Host) => {
+            // Domain also accepts subdomains of the stored host
+            let sub = matches!(ty, rbw::api::UriMatchType::Domain);
+            let hit = |stored: &str, given: &str| {
+                stored == given
+                    || (sub && given.ends_with(&format!(".{stored}")))
+            };
             let Some(given_host_port) = host_port(given_url) else {
                 return false;
             };
             if let Ok(self_url) = url::Url::parse(url) {
                 if let Some(self_host_port) = host_port(&self_url) {
                     if self_url.scheme() == given_url.scheme()
-                        && (self_host_port == given_host_port
-                            || given_host_port
-                                .ends_with(&format!(".{self_host_port}")))
-                    {
-                        return true;
-                    }
-                }
-            }
-            let Some(bare) = bare_host(url, given_url.scheme()) else {
-                return false;
-            };
-            bare == given_host_port
-                || given_host_port.ends_with(&format!(".{bare}"))
-        }
-        rbw::api::UriMatchType::Host => {
-            let Some(given_host_port) = host_port(given_url) else {
-                return false;
-            };
-            if let Ok(self_url) = url::Url::parse(url) {
-                if let Some(self_host_port) = host_port(&self_url) {
-                    if self_url.scheme() == given_url.scheme()
-                        && self_host_port == given_host_port
+                        && hit(&self_host_port, &given_host_port)
                     {
                         return true;
                     }
                 }
             }
             bare_host(url, given_url.scheme())
-                .is_some_and(|bare| bare == given_host_port)
+                .is_some_and(|bare| hit(&bare, &given_host_port))
         }
         rbw::api::UriMatchType::StartsWith => {
             given_url.to_string().starts_with(url)
@@ -1637,7 +1625,7 @@ fn folder_id(
     let (access_token, refresh_token) = api_tokens(db);
     let (tokens, res) =
         rbw::actions::list_folders(access_token, refresh_token);
-    store_tokens(db, tokens)?;
+    store_tokens(db, tokens);
     let folders = res?;
 
     if let Some(id) = find_folder(folders, folder_name, |name| {
@@ -1652,7 +1640,7 @@ fn folder_id(
         refresh_token,
         &crate::actions::encrypt(folder_name, None)?,
     );
-    store_tokens(db, tokens)?;
+    store_tokens(db, tokens);
     Ok(res?)
 }
 
@@ -1716,11 +1704,11 @@ fn create_login(
     let folder_id = folder.map(|f| folder_id(&mut db, f)).transpose()?;
     let draft = login_draft(name, username, uris, password, notes, folder_id);
     match create(&draft) {
-        Ok(created) => {
-            if let Some(warning) = created.warning {
-                eprintln!("{warning}");
+        Ok(_) => {
+            if let Some(w) = sync_warning(crate::actions::sync()) {
+                eprintln!("{w}");
             }
-            crate::actions::sync()
+            Ok(())
         }
         Err(e) => {
             if e.is::<crate::draft::MayExist>() {
@@ -1785,8 +1773,8 @@ pub fn create(
         draft.folder_id.as_deref(),
     );
     // a rotated refresh token must be kept whatever the POST did
-    let store = store_tokens(&mut db, tokens);
-    crate::draft::outcome(post, store)
+    store_tokens(&mut db, tokens);
+    crate::draft::outcome(post)
 }
 
 // (id, encrypted name) of every folder
@@ -1795,9 +1783,8 @@ pub fn folders() -> anyhow::Result<Vec<(String, String)>> {
     let (access_token, refresh_token) = logged_in_tokens(&db)?;
     let (tokens, res) =
         rbw::actions::list_folders(access_token, refresh_token);
-    let store = store_tokens(&mut db, tokens);
+    store_tokens(&mut db, tokens);
     let folders = res?;
-    store?;
     Ok(folders)
 }
 
@@ -1813,9 +1800,8 @@ pub fn edit_open(
     let (tokens, res) =
         rbw::actions::get_cipher(access_token, refresh_token, id);
     // a rotated refresh token must be kept whatever the GET did
-    let store = store_tokens(&mut db, tokens);
+    store_tokens(&mut db, tokens);
     let cipher = res?;
-    store?;
     // the on-disk db is what the agent's last sync wrote
     crate::draft::check_open(
         &cipher,
@@ -1857,24 +1843,16 @@ pub fn update(
         &now,
     )?;
     if !changed {
-        return Ok(crate::draft::Updated {
-            changed: false,
-            warning: None,
-        });
+        return Ok(crate::draft::Updated { changed: false });
     }
     prepare_cipher_update(&mut cipher);
 
     let (access_token, refresh_token) = logged_in_tokens(&db)?;
     let (tokens, res) =
         rbw::actions::update_cipher(access_token, refresh_token, id, &cipher);
-    let store = store_tokens(&mut db, tokens);
+    store_tokens(&mut db, tokens);
     match res {
-        Ok(()) => Ok(crate::draft::Updated {
-            changed: true,
-            warning: store
-                .err()
-                .map(|e| format!("saving tokens failed: {e:#}")),
-        }),
+        Ok(()) => Ok(crate::draft::Updated { changed: true }),
         Err(e) if crate::draft::is_stale(&e) => {
             Err(anyhow::Error::new(crate::draft::Stale))
         }
@@ -1994,10 +1972,53 @@ pub fn edit(
         eprintln!("no changes");
         return Ok(());
     }
-    if let Some(warning) = updated.warning {
-        eprintln!("{warning}");
+    if let Some(w) = sync_warning(crate::actions::sync()) {
+        eprintln!("{w}");
     }
-    crate::actions::sync()
+    Ok(())
+}
+
+// the values the agent asks the master password for (the set
+// `Reprompt::fill` protects); none unless the entry is marked for reprompt
+fn protected_items(
+    entry: &rbw::db::Entry,
+) -> Vec<rbw::protocol::DecryptItem> {
+    if !entry.master_password_reprompt() {
+        return vec![];
+    }
+    let (items, slots) = cipher_items(entry);
+    items
+        .into_iter()
+        .zip(slots)
+        .filter(|(item, slot)| {
+            !item.cipherstring.is_empty()
+                && match slot {
+                    Slot::Data(f) => matches!(
+                        f,
+                        Field::Password
+                            | Field::Totp
+                            | Field::CardNumber
+                            | Field::Cvv
+                            | Field::Ssn
+                            | Field::License
+                            | Field::Passport
+                            | Field::PrivateKey
+                    ),
+                    Slot::Notes | Slot::FieldValue(_) | Slot::History(_) => {
+                        true
+                    }
+                    _ => false,
+                }
+        })
+        .map(|(item, _)| item)
+        .collect()
+}
+
+fn reprompt_passed(results: &[Result<String, String>]) -> anyhow::Result<()> {
+    results
+        .iter()
+        .find_map(|r| r.as_ref().err())
+        .map_or(Ok(()), |e| Err(anyhow::anyhow!(e.clone())))
 }
 
 pub fn remove(
@@ -2024,14 +2045,23 @@ pub fn remove(
     )
     .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
+    // one value is enough to prompt: the agent's grace is per entry, and this
+    // keeps the other plaintexts out of the cli
+    let mut items = protected_items(&entry);
+    items.truncate(1);
+    if !items.is_empty() {
+        reprompt_passed(&crate::actions::decrypt_many(items, true)?)?;
+    }
+
     let (access_token, refresh_token) = api_tokens(&db);
     let (tokens, res) =
         rbw::actions::remove(access_token, refresh_token, &entry.id);
-    store_tokens(&mut db, tokens)?;
+    store_tokens(&mut db, tokens);
     res?;
 
-    crate::actions::sync()?;
-
+    if let Some(w) = sync_warning(crate::actions::sync()) {
+        eprintln!("{w}");
+    }
     Ok(())
 }
 
@@ -2976,20 +3006,15 @@ fn logged_in_tokens(db: &rbw::db::Db) -> anyhow::Result<(&str, &str)> {
     Ok(api_tokens(db))
 }
 
+// the tokens are already saved (rbw::actions saves them before a retry);
+// this only keeps the in-memory db current
 fn store_tokens(
     db: &mut rbw::db::Db,
     tokens: Option<rbw::actions::RefreshedTokens>,
-) -> anyhow::Result<()> {
+) {
     if let Some(tokens) = tokens {
-        // save into a fresh load: the agent may have synced (and rotated
-        // tokens) while the request was in flight
-        rbw::db::Db::update_configured(false, |current| {
-            tokens.clone().store(current);
-            rbw::db::Update::Save(())
-        })?;
         tokens.store(db);
     }
-    Ok(())
 }
 
 // piped input with only a password must not wipe the notes; an empty
@@ -3074,6 +3099,19 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn sync_warning_names_the_error() {
+        let w =
+            sync_warning(Err(anyhow::anyhow!("net\x1b[31m down"))).unwrap();
+        assert!(w.starts_with("saved, but sync failed: net"));
+        assert!(!w.contains('\x1b'));
+    }
+
+    #[test]
+    fn sync_warning_none_on_ok() {
+        assert_eq!(sync_warning(Ok(())), None);
+    }
 
     fn refused() -> anyhow::Error {
         anyhow::Error::new(std::io::Error::from(
@@ -5282,6 +5320,112 @@ mod test {
         entry.master_password_reprompt =
             rbw::api::CipherRepromptType::Password;
         assert_eq!(search_text_cipherstrings(&entry), []);
+    }
+
+    #[test]
+    fn protected_items_reprompt_login() {
+        let (mut entry, _) = make_entry("n", Some("u"), None, &[]);
+        if let rbw::db::EntryData::Login { password, .. } = &mut entry.data {
+            *password = Some("enc-password".to_string());
+        }
+        entry.master_password_reprompt =
+            rbw::api::CipherRepromptType::Password;
+        let items = protected_items(&entry);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].cipherstring, "enc-password");
+    }
+
+    #[test]
+    fn protected_items_plain_login() {
+        let (mut entry, _) = make_entry("n", Some("u"), None, &[]);
+        if let rbw::db::EntryData::Login { password, .. } = &mut entry.data {
+            *password = Some("enc-password".to_string());
+        }
+        assert!(protected_items(&entry).is_empty());
+    }
+
+    #[test]
+    fn protected_items_skip_empty() {
+        let (mut entry, _) = make_entry("n", Some("u"), None, &[]);
+        if let rbw::db::EntryData::Login { password, .. } = &mut entry.data {
+            *password = Some(String::new());
+        }
+        entry.master_password_reprompt =
+            rbw::api::CipherRepromptType::Password;
+        assert!(protected_items(&entry).is_empty());
+    }
+
+    #[test]
+    fn protected_items_secure_note_notes() {
+        let (mut entry, _) = make_entry("n", None, None, &[]);
+        entry.data = rbw::db::EntryData::SecureNote;
+        entry.notes = Some("enc-notes".to_string());
+        entry.master_password_reprompt =
+            rbw::api::CipherRepromptType::Password;
+        let items = protected_items(&entry);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].cipherstring, "enc-notes");
+    }
+
+    #[test]
+    fn protected_items_identity_ssn_not_username() {
+        let (mut entry, _) = make_entry("n", None, None, &[]);
+        entry.data = rbw::db::EntryData::Identity {
+            title: None,
+            first_name: None,
+            middle_name: None,
+            last_name: None,
+            address1: None,
+            address2: None,
+            address3: None,
+            city: None,
+            state: None,
+            postal_code: None,
+            country: None,
+            phone: None,
+            email: None,
+            ssn: Some("enc-ssn".to_string()),
+            license_number: None,
+            passport_number: None,
+            username: Some("enc-username".to_string()),
+        };
+        entry.master_password_reprompt =
+            rbw::api::CipherRepromptType::Password;
+        let items = protected_items(&entry);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].cipherstring, "enc-ssn");
+    }
+
+    #[test]
+    fn protected_items_field_value_and_history() {
+        let (mut entry, _) = make_entry("n", Some("u"), None, &[]);
+        entry.fields = vec![rbw::db::Field {
+            ty: Some(rbw::api::FieldType::Text),
+            name: None,
+            value: Some("enc-field".to_string()),
+            linked_id: None,
+        }];
+        entry.history = vec![rbw::db::HistoryEntry {
+            last_used_date: "2020-01-01".to_string(),
+            password: "enc-old".to_string(),
+        }];
+        entry.master_password_reprompt =
+            rbw::api::CipherRepromptType::Password;
+        let got: Vec<_> = protected_items(&entry)
+            .into_iter()
+            .map(|i| i.cipherstring)
+            .collect();
+        assert_eq!(got.len(), 2);
+        assert!(got.contains(&"enc-field".to_string()));
+        assert!(got.contains(&"enc-old".to_string()));
+    }
+
+    #[test]
+    fn reprompt_passed_stops_on_err() {
+        let err = reprompt_passed(&[Ok("a".into()), Err("cancelled".into())])
+            .unwrap_err();
+        assert_eq!(err.to_string(), "cancelled");
+        assert!(reprompt_passed(&[Ok("a".into())]).is_ok());
     }
 
     fn cipherstrings(

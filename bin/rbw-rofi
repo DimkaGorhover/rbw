@@ -9,5 +9,6 @@ choice=$(rbw ls --fields id,folder,name,user | \
     rofi -dmenu -display-columns 2,3,4 -display-column-separator '\t') || exit 0
 id=$(printf '%s\n' "$choice" | cut -f1)
 if [ -n "$id" ]; then
-    rbw get "$id" | xclip -l 1
+    pw=$(rbw get "$id")
+    printf '%s' "$pw" | xclip -l 1
 fi

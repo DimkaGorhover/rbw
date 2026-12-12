@@ -91,10 +91,9 @@ pub async fn login(
             },
             Err(_) => unlock_guard(true).await?,
         };
+        let res = async {
         let db = load_db_or_new()?;
         if !needs(&db) {
-            drop(guard);
-            respond_ack(sock).await?;
             return Ok(());
         }
 
@@ -127,8 +126,6 @@ pub async fn login(
                     // the passkey login stands: no password login after it
                     Ok(res) => {
                         res.context("logged in with the passkey, but failed to finish")?;
-                        drop(guard);
-                        respond_ack(sock).await?;
                         return Ok(());
                     }
                     Err(failure) => {
@@ -349,7 +346,7 @@ pub async fn login(
                                     {
                                         rbw::actions::send_two_factor_email(
                                             &email,
-                                            &sso_email_2fa_session_token,
+                                            &sso_email_2fa_session_token.0,
                                         )
                                         .await?;
                                     }
@@ -391,6 +388,12 @@ pub async fn login(
                 }
             }
         }
+        Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        note_unlock_result(&res, &UNLOCK_FAILURES);
+        drop(guard);
+        res?;
     }
 
     respond_ack(sock).await?;
@@ -797,6 +800,24 @@ async fn unlock_guard(
     }
 }
 
+// Bumped whenever a guarded login or unlock fails, so SSH clients queued
+// behind it give up instead of each opening another prompt.
+static UNLOCK_FAILURES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn note_unlock_result<T>(
+    res: &anyhow::Result<T>,
+    counter: &std::sync::atomic::AtomicU64,
+) {
+    if res.is_err() {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn waiter_gives_up(before: u64, now: u64, still_locked: bool) -> bool {
+    now != before && still_locked
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum KeyUnlock {
     Skip,
@@ -1086,8 +1107,20 @@ async fn unlock_state(
         return Ok(());
     }
     // The check below is the re-check: a waiting caller sees the unlocked state.
+    let before = UNLOCK_FAILURES.load(std::sync::atomic::Ordering::SeqCst);
     let _guard = unlock_guard(wait).await?;
-    if state.lock().await.needs_unlock() {
+    let needs_unlock = state.lock().await.needs_unlock();
+    if wait
+        && waiter_gives_up(
+            before,
+            UNLOCK_FAILURES.load(std::sync::atomic::Ordering::SeqCst),
+            needs_unlock,
+        )
+    {
+        return Err(rbw::error::Error::PinentryCancelled.into());
+    }
+    let res = async {
+    if needs_unlock {
         let setting = rbw::config::Config::load()
             .context("failed to load config")?
             .fido2_unlock;
@@ -1169,6 +1202,10 @@ async fn unlock_state(
     }
 
     Ok(())
+    }
+    .await;
+    note_unlock_result(&res, &UNLOCK_FAILURES);
+    res
 }
 
 pub async fn unlock(
@@ -2352,8 +2389,9 @@ mod tests {
     use super::Attempts;
     use super::{
         getpin, is_pinentry_failure, mark_rejected, no_prompt_gate,
-        reprompt_decision, reprompt_hash, unlock_guard, until_gone,
-        PromptCancelled, RepromptDecision, CLIENT_GONE, UNLOCK_PENDING,
+        note_unlock_result, reprompt_decision, reprompt_hash, unlock_guard,
+        until_gone, waiter_gives_up, PromptCancelled, RepromptDecision,
+        CLIENT_GONE, UNLOCK_PENDING,
     };
     use anyhow::Context as _;
     use std::time::{Duration, Instant};
@@ -2511,6 +2549,44 @@ mod tests {
         assert_eq!(err.to_string(), UNLOCK_PENDING);
         drop(open);
         assert!(unlock_guard(false).await.is_ok());
+    }
+
+    #[test]
+    fn waiter_gives_up_after_a_failure() {
+        assert!(waiter_gives_up(3, 4, true));
+    }
+
+    #[test]
+    fn waiter_prompts_when_nothing_failed() {
+        assert!(!waiter_gives_up(3, 3, true));
+    }
+
+    #[test]
+    fn waiter_proceeds_when_unlocked() {
+        assert!(!waiter_gives_up(3, 4, false));
+    }
+
+    #[test]
+    fn note_unlock_result_bumps_only_on_err() {
+        let c = std::sync::atomic::AtomicU64::new(0);
+        note_unlock_result(&Ok(()), &c);
+        assert_eq!(c.load(std::sync::atomic::Ordering::SeqCst), 0);
+        note_unlock_result::<()>(&Err(anyhow::anyhow!("x")), &c);
+        assert_eq!(c.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn late_client_still_prompts() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let c = std::sync::atomic::AtomicU64::new(3);
+        let before = c.load(SeqCst);
+        note_unlock_result::<()>(&Err(anyhow::anyhow!("cancelled")), &c);
+        assert_eq!(c.load(SeqCst), 4);
+        // the waiter gives up: no bump
+        assert!(waiter_gives_up(before, c.load(SeqCst), true));
+        assert_eq!(c.load(SeqCst), 4);
+        let late = c.load(SeqCst);
+        assert!(!waiter_gives_up(late, c.load(SeqCst), true));
     }
 
     #[test]

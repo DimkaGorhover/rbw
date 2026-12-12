@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.26.7] - 2026-12-12
+
+## 🔒 Security
+
+* 🗑️ `rbw rm` asks for the master password before it trashes an item marked
+  "ask for master password", as `rbw get` does, with the same 60 s grace. It
+  used to delete such an item without asking.
+* 🔄 A new login token is saved before `rbw add`, `edit`, `rm` or the TUI
+  repeat a request with it. Ctrl+C during the repeat no longer logs you out
+  on servers that replace the token. Stopping the agent while a sync is
+  waiting no longer loses it either.
+* 🙈 The SSO email 2FA session token no longer shows up in the agent log.
+
+## 🐛 Fixed
+
+* 🔑 Security keys:
+  * a key plugged in late gets the full time for its PIN and touch;
+  * after too many failed fingerprints, the key asks for its PIN instead of
+    failing;
+  * passkey login works with servers that send empty options as `null`.
+* 🖥️ `rbw tui`:
+  * Ctrl+N and F2 no longer freeze the screen while the folder list loads;
+    the form offers the folders it already knows;
+  * large vaults draw faster: only the rows on screen are built.
+* 🌐 SSO login ignores a stray request to its local port and keeps waiting
+  for the browser, up to 5 minutes.
+* ✏️ `rbw edit` also turns off undo and backup files for `vim.basic`,
+  `vim.tiny`, `gvim`, `mvim` and `vimx`.
+* 📋 `rbw-rofi` copies the password without a newline, and no longer empties
+  the clipboard when `rbw get` fails.
+* 📖 `rbw add --help` no longer shows a stray line break.
+
+## 🔄 Changed
+
+* ✅ `rbw add`, `generate NAME`, `edit` and `rm` exit 0 when the server saved
+  the change and only the sync after it failed. They print
+  `saved, but sync failed: …`. A rerun used to create a second item.
+* 💾 When the new login token can't be saved, the command fails before it
+  repeats the request. The "saving tokens failed" warning after a save is
+  gone.
+* 🔐 After an unlock prompt is cancelled or fails, other `ssh` sessions
+  waiting for it give up instead of each opening a new prompt.
+* 🖥️ Background requests, such as the TUI's lock checks, no longer change
+  the terminal where the next password prompt opens.
+* 📥 `pass-import` refuses a password store that is not a git repo. It used
+  to import nothing and exit 0.
+
 ## [1.26.6] - 2026-12-10
 
 ## 🔒 Security

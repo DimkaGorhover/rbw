@@ -21,12 +21,11 @@ use zeroize::Zeroize as _;
 struct Request {
     challenge: String,
     rp_id: Option<String>,
-    #[serde(default)]
-    allow_credentials: Vec<Credential>,
+    // the server may send `null` for these
+    allow_credentials: Option<Vec<Credential>>,
     timeout: Option<u64>,
     user_verification: Option<String>,
-    #[serde(default)]
-    extensions: Extensions,
+    extensions: Option<Extensions>,
 }
 
 #[derive(serde::Deserialize)]
@@ -69,7 +68,11 @@ fn prepare(
     let request: Request = serde_json::from_value(challenge)
         .context("invalid WebAuthn request from server")?;
     ensure!(
-        !request.allow_credentials.is_empty(),
+        !request
+            .allow_credentials
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty(),
         "WebAuthn 2FA requires registered credential IDs"
     );
     prepare_request(ui_url, request)
@@ -115,10 +118,10 @@ fn prepare_unlock(
     let request = Request {
         challenge: URL_SAFE_NO_PAD.encode(challenge),
         rp_id: None,
-        allow_credentials,
+        allow_credentials: Some(allow_credentials),
         timeout: Some(60_000),
         user_verification: Some("required".to_owned()),
-        extensions: Extensions::default(),
+        extensions: None,
     };
     Ok(with_prf(prepare_request(ui_url, request)?))
 }
@@ -159,7 +162,8 @@ fn prepare_request(
          {host}; if your web vault is served from a different host, set it \
          with `rbw config set ui_url`"
     );
-    if let Some(appid) = &request.extensions.appid {
+    let extensions = request.extensions.unwrap_or_default();
+    if let Some(appid) = &extensions.appid {
         let appid =
             url::Url::parse(appid).context("invalid WebAuthn AppID")?;
         ensure!(
@@ -178,6 +182,7 @@ fn prepare_request(
     }))?;
     let allow_list = request
         .allow_credentials
+        .unwrap_or_default()
         .into_iter()
         .map(|credential| {
             ensure!(
@@ -209,7 +214,7 @@ fn prepare_request(
             user_verification_req,
             user_presence_req: true,
             extensions: AuthenticationExtensionsClientInputs {
-                app_id: request.extensions.appid,
+                app_id: extensions.appid,
                 ..Default::default()
             },
             pin: None,
@@ -350,6 +355,9 @@ fn check_login_user(result: &SignResult, email: &str) -> anyhow::Result<()> {
 
 const PLUG_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const PLUG_IN_ROUNDS: usize = 5;
+// The library's clock starts at `sign`, not when the key appears, so give
+// it plenty; rbw's own timer (`authentication.timeout`) is the real limit.
+const LIBRARY_TIMEOUT_MS: u64 = 600_000;
 
 #[derive(Debug)]
 pub enum KeyFailure {
@@ -412,6 +420,7 @@ where
     PlugIn::NoKey
 }
 
+// Dropping this cancels a pending sign when `run` returns on rbw's timer.
 struct Service(AuthenticatorService);
 impl Drop for Service {
     fn drop(&mut self) {
@@ -536,8 +545,6 @@ async fn run(
             }
         }
     });
-    let timeout_ms = u64::try_from(authentication.timeout.as_millis())
-        .context("invalid WebAuthn timeout")?;
 
     // The first status update or result. A sign that times out before any
     // status means no key was there: start it again.
@@ -547,7 +554,7 @@ async fn run(
             service
                 .0
                 .sign(
-                    timeout_ms,
+                    LIBRARY_TIMEOUT_MS,
                     authentication.args.clone(),
                     status_tx.clone(),
                     StateCallback::new(Box::new(move |result| {
@@ -683,6 +690,16 @@ async fn handle_status(
                     );
                     (sender, Some(error))
                 }
+                StatusPinUv::UvBlocked => {
+                    if let Some(sock) = sock {
+                        progress(
+                            sock,
+                            "Fingerprint is blocked; use the key's PIN.",
+                        )
+                        .await?;
+                    }
+                    return Ok(());
+                }
                 StatusPinUv::InvalidUv(_) => {
                     if let Some(sock) = sock {
                         progress(
@@ -766,6 +783,14 @@ mod tests {
             "extensions": {"appid": "https://vault.example.com/app-id.json"},
             "timeout": 60000,
         })
+    }
+
+    #[test]
+    fn parses_null_allow_credentials_and_extensions() {
+        let mut options = challenge();
+        options["allowCredentials"] = serde_json::Value::Null;
+        options["extensions"] = serde_json::Value::Null;
+        prepare_login("https://vault.example.com", options).unwrap();
     }
 
     #[test]

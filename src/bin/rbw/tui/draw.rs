@@ -84,16 +84,33 @@ fn truncate(s: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let mut out = String::new();
-    for c in s.chars() {
-        // measure the candidate: VS16 and ZWJ sequences change the width
-        if unicode_width(&format!("{out}{c}")) + 1 > width {
-            break;
-        }
-        out.push(c);
+    // measure each prefix slice: VS16 and ZWJ sequences change the width
+    // (no per-char allocation; stops at the first prefix that overflows)
+    let end = s
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|&e| unicode_width(&s[..e]) < width)
+        .last()
+        .unwrap_or(0);
+    format!("{}…", &s[..end])
+}
+
+/// The list offset that keeps `selected` inside the `height` visible rows
+/// of `len`, starting from the previous offset `prev_off`.
+fn list_window(
+    selected: Option<usize>,
+    prev_off: usize,
+    height: usize,
+    len: usize,
+) -> usize {
+    if height == 0 {
+        return prev_off.min(len);
     }
-    out.push('…');
-    out
+    let mut off = prev_off;
+    if let Some(sel) = selected {
+        off = off.min(sel).max((sel + 1).saturating_sub(height));
+    }
+    off.min(len.saturating_sub(height))
 }
 
 fn pane(focused: bool, title: &str) -> Block<'_> {
@@ -249,8 +266,6 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
 
 fn draw_sidebar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::Sidebar;
-    // shortcut: recomputed per frame (one pass per view), cache on App if
-    // vaults grow large
     let views = sidebar::views(&app.entries);
     let width = usize::from(area.width.saturating_sub(2));
     let items: Vec<ListItem> = views
@@ -380,28 +395,31 @@ fn draw_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
         return;
     }
     let width = usize::from(area.width.saturating_sub(2));
+    // build only the rows on screen; ratatui sees a window at offset 0
+    let height = usize::from(inner.height);
+    let off = list_window(
+        Some(app.selected),
+        app.list_offset.get(),
+        height,
+        app.visible.len(),
+    );
     let items: Vec<ListItem> = app
         .visible
         .iter()
         .enumerate()
+        .skip(off)
+        .take(height)
         .map(|(j, &i)| {
-            let selected = j == app.selected;
             ListItem::new(entry_line(
                 &app.entries[i],
                 width,
                 app.icons,
-                selected,
+                j == app.selected,
             ))
         })
         .collect();
-    // ratatui never back-fills an offset, so clamp it to the rows that fit
-    let off = app
-        .list_offset
-        .get()
-        .min(items.len().saturating_sub(usize::from(inner.height)));
     let mut state = ListState::default()
-        .with_offset(off)
-        .with_selected(Some(app.selected));
+        .with_selected(Some(app.selected.saturating_sub(off)));
     f.render_stateful_widget(
         List::new(items)
             .block(block)
@@ -409,7 +427,7 @@ fn draw_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
         area,
         &mut state,
     );
-    app.list_offset.set(state.offset());
+    app.list_offset.set(off);
 }
 
 fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
@@ -979,6 +997,61 @@ mod tests {
             assert!(r.x > 0 && r.y > 0);
         }
         assert_eq!(h.list.y, h.details.y);
+    }
+
+    #[test]
+    fn list_window_follows_selection_down() {
+        assert_eq!(list_window(Some(50), 0, 10, 1000), 41);
+    }
+
+    #[test]
+    fn list_window_keeps_offset_when_visible() {
+        assert_eq!(list_window(Some(45), 41, 10, 1000), 41);
+    }
+
+    #[test]
+    fn list_window_after_shrink() {
+        assert_eq!(list_window(Some(9), 0, 5, 1000), 5);
+    }
+
+    #[test]
+    fn list_window_short_list() {
+        assert_eq!(list_window(Some(2), 7, 10, 3), 0);
+    }
+
+    #[test]
+    fn list_window_zero_height() {
+        assert_eq!(list_window(Some(5), 0, 0, 10), 0);
+    }
+
+    #[test]
+    fn draws_only_visible_rows() {
+        let mut app = app_with(
+            (0..1000)
+                .map(|i| login(&format!("i{i}"), &format!("n{i}")))
+                .collect(),
+        );
+        app.selected = 500;
+        let mut t = Terminal::new(TestBackend::new(100, 17)).unwrap();
+        t.draw(|f| draw(f, &app)).unwrap();
+        let h = usize::from(app.hits.borrow().list.height);
+        assert_eq!(h, 10);
+        let off = app.list_offset.get();
+        assert_eq!(off, 491);
+        let buf = t.backend().buffer();
+        let list = app.hits.borrow().list;
+        let row = |y: u16| -> String {
+            (list.x..list.x + list.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        };
+        for k in 0..h {
+            let y = list.y + u16::try_from(k).unwrap();
+            assert!(row(y).contains(&format!("n{}", off + k)), "{}", row(y));
+        }
+        let bg = |k: u16| buf[(list.x, list.y + k)].modifier;
+        assert_ne!(bg(9), bg(0));
+        assert_eq!(bg(0), bg(8));
     }
 
     #[test]

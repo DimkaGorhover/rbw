@@ -201,12 +201,35 @@ async fn handle_request(
     let set_timeout = res?;
 
     let mut state = state.lock().await;
-    state.set_last_environment(environment);
+    if can_prompt(&action) {
+        state.set_last_environment(environment);
+    }
     if set_timeout {
         state.set_timeout();
     }
 
     Ok(())
+}
+
+// Whether the request may open a prompt, and so should move the prompt
+// terminal to the requester's environment. No `_` arm: a new action must
+// choose.
+fn can_prompt(action: &rbw::protocol::Action) -> bool {
+    use rbw::protocol::Action as A;
+    match action {
+        A::Unlock | A::Login { .. } | A::Decrypt { .. } | A::Register => true,
+        A::DecryptMany { prompt, .. }
+        | A::CopyDecrypted { prompt, .. }
+        | A::Totp { prompt, .. }
+        | A::CopyTotp { prompt, .. } => *prompt,
+        A::CheckLock
+        | A::Lock
+        | A::Sync
+        | A::Encrypt { .. }
+        | A::ClipboardStore { .. }
+        | A::Quit
+        | A::Version => false,
+    }
 }
 
 // Returns whether the request should restart the lock timer.
@@ -333,7 +356,8 @@ async fn dispatch(
         }
         rbw::protocol::Action::Quit => {
             // let a running sync finish its save, but don't hang on a stuck one
-            let _ = tokio::time::timeout(
+            // the guard must live until `exit` so no sync starts meanwhile
+            let _sync = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
                 crate::actions::SYNC.lock(),
             )
@@ -370,6 +394,67 @@ async fn dispatch(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn can_prompt_only_for_prompting_actions() {
+        use rbw::protocol::{Action as A, DecryptItem};
+        let item = || DecryptItem {
+            cipherstring: String::new(),
+            entry_key: None,
+            org_id: None,
+        };
+        for a in [
+            A::CheckLock,
+            A::Lock,
+            A::Sync,
+            A::Version,
+            A::Quit,
+            A::Encrypt {
+                plaintext: String::new(),
+                entry_key: None,
+                org_id: None,
+            },
+            A::ClipboardStore {
+                text: String::new(),
+            },
+        ] {
+            assert!(!super::can_prompt(&a), "{a:?}");
+        }
+        for prompt in [false, true] {
+            for a in [
+                A::DecryptMany {
+                    items: vec![],
+                    prompt,
+                },
+                A::CopyDecrypted {
+                    item: item(),
+                    prompt,
+                },
+                A::Totp {
+                    item: item(),
+                    prompt,
+                },
+                A::CopyTotp {
+                    item: item(),
+                    prompt,
+                },
+            ] {
+                assert_eq!(super::can_prompt(&a), prompt, "{a:?}");
+            }
+        }
+        for a in [
+            A::Unlock,
+            A::Login { explicit: false },
+            A::Register,
+            A::Decrypt {
+                cipherstring: String::new(),
+                entry_key: None,
+                org_id: None,
+            },
+        ] {
+            assert!(super::can_prompt(&a), "{a:?}");
+        }
+    }
 
     #[tokio::test]
     async fn coalesces_events_during_a_running_sync() {

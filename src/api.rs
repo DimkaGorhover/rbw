@@ -481,7 +481,7 @@ struct ConnectErrorRes {
         rename = "SsoEmail2faSessionToken",
         alias = "ssoEmail2faSessionToken"
     )]
-    sso_email_2fa_session_token: Option<String>,
+    sso_email_2fa_session_token: Option<Redacted<String>>,
 }
 
 impl ConnectErrorRes {
@@ -526,7 +526,7 @@ struct ConnectRefreshTokenRes {
     refresh_token: Option<String>,
 }
 
-#[derive(serde::Serialize, Debug)]
+#[derive(serde::Serialize)]
 struct SendEmailLoginReq {
     email: String,
     #[serde(rename = "DeviceIdentifier", alias = "deviceIdentifier")]
@@ -562,21 +562,23 @@ struct SyncResUserDecryption {
     web_authn_prf_options: Option<Vec<crate::db::PrfOption>>,
 }
 
-// one provider id this client does not know must not fail the whole reply
-fn lenient_providers<'de, D>(
+// one element this client does not understand must not fail the whole reply
+fn lenient_list<'de, D, T>(
     d: D,
-) -> std::result::Result<Option<Vec<TwoFactorProviderType>>, D::Error>
+    what: &str,
+) -> std::result::Result<Option<Vec<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
 {
     let raw: Option<Vec<serde_json::Value>> =
         serde::Deserialize::deserialize(d)?;
     Ok(raw.map(|raw| {
         raw.into_iter()
             .filter_map(|v| match serde_json::from_value(v) {
-                Ok(p) => Some(p),
+                Ok(x) => Some(x),
                 Err(e) => {
-                    log::warn!("skipping unknown two factor provider: {e}");
+                    log::warn!("skipping {what}: {e}");
                     None
                 }
             })
@@ -584,28 +586,22 @@ where
     }))
 }
 
-// one malformed option must not fail the whole sync
+fn lenient_providers<'de, D>(
+    d: D,
+) -> std::result::Result<Option<Vec<TwoFactorProviderType>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    lenient_list(d, "unknown two factor provider")
+}
+
 fn lenient_prf_options<'de, D>(
     d: D,
 ) -> std::result::Result<Option<Vec<crate::db::PrfOption>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let raw: Option<Vec<serde_json::Value>> =
-        serde::Deserialize::deserialize(d)?;
-    Ok(raw.map(|raw| {
-        raw.into_iter()
-            .filter_map(|v| match serde_json::from_value(v) {
-                Ok(o) => Some(o),
-                Err(e) => {
-                    log::warn!(
-                        "skipping malformed passkey unlock option: {e}"
-                    );
-                    None
-                }
-            })
-            .collect()
-    }))
+    lenient_list(d, "malformed passkey unlock option")
 }
 
 // one item in an unknown shape must not fail the whole sync
@@ -1851,7 +1847,10 @@ async fn start_sso_callback_server(
         // the browser reply is best effort; the code is already in hand
         let _ = conn.write_all(resp.as_bytes()).await;
         let _ = conn.shutdown().await;
-        return result;
+        // a stray request must not end the wait for the real callback
+        if result.is_ok() {
+            return result;
+        }
     }
 }
 
@@ -2221,7 +2220,7 @@ mod test {
                 panic!("expected two-factor challenge");
             };
             assert_eq!(
-                sso_email_2fa_session_token.as_deref(),
+                sso_email_2fa_session_token.map(|t| t.0).as_deref(),
                 Some("sso-session")
             );
         }
@@ -2646,14 +2645,50 @@ mod test {
     }
 
     #[tokio::test]
-    async fn test_sso_callback_bad_state() {
-        let (res, resp) = sso_roundtrip(
-            &["GET /?code=XYZ&state=bad HTTP/1.1\r\nHost: x\r\n\r\n"],
-            "abc",
+    async fn sso_callback_ignores_a_stray_request() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            start_sso_callback_server(listener, "abc").await
+        });
+        let mut bad = tokio::net::TcpStream::connect(addr).await.unwrap();
+        bad.write_all(
+            b"GET /?code=x&state=wrong HTTP/1.1\r\nHost: x\r\n\r\n",
         )
-        .await;
-        assert!(res.is_err());
+        .await
+        .unwrap();
+        let mut resp = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            bad.read_to_string(&mut resp),
+        )
+        .await
+        .expect("no reply to the stray request")
+        .unwrap();
         assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let mut good = tokio::net::TcpStream::connect(addr).await.unwrap();
+        good.write_all(
+            b"GET /?code=good&state=abc_identifier=foo HTTP/1.1\r\nHost: x\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let res =
+            tokio::time::timeout(std::time::Duration::from_secs(5), server)
+                .await
+                .expect("server kept waiting")
+                .unwrap();
+        assert_eq!(res.unwrap(), "good");
+    }
+
+    #[test]
+    fn connect_error_debug_hides_sso_token() {
+        let res: ConnectErrorRes = serde_json::from_str(
+            r#"{"error":"invalid_grant","error_description":"x","SsoEmail2faSessionToken":"s3cr3t-9f"}"#,
+        )
+        .unwrap();
+        assert!(!format!("{res:?}").contains("s3cr3t-9f"));
     }
 
     #[tokio::test]
