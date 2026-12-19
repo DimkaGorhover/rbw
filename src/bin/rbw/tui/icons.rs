@@ -27,6 +27,7 @@ pub(super) const ICONS: &[(&str, &str, &str)] = &[
     // detail labels
     ("Email", "📧 ", "\u{f0e0} "),
     ("Phone", "📞 ", "\u{f095} "),
+    ("Company", "🏠 ", "\u{f015} "),
     ("Address", "🏠 ", "\u{f015} "),
     ("City", "🏠 ", "\u{f015} "),
     ("State", "🏠 ", "\u{f015} "),

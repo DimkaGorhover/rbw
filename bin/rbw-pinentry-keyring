@@ -133,7 +133,8 @@ function getpin() {
                     if [[ $err == 1 ]]; then
                         ask rbw "Master Password" "Please enter the master password for '$rbw_profile'" "$@"
                         if [ -n "$secret_value" ]; then
-                            printf '%s' "$secret_value" | secret-tool store --label="$rbw_profile master password" application rbw profile "$rbw_profile" type master_password >/dev/null 2>&1
+                            printf '%s' "$secret_value" | secret-tool store --label="$rbw_profile master password" application rbw profile "$rbw_profile" type master_password >/dev/null 2>&1 ||
+                                echo 'rbw-pinentry-keyring: could not save the password in the keyring' >&2
                         fi
                     fi
                 else

@@ -237,6 +237,7 @@ pub fn details(
             first_name,
             middle_name,
             last_name,
+            company,
             address1,
             address2,
             address3,
@@ -258,6 +259,7 @@ pub fn details(
             add("Username", username, false);
             add("Email", email, false);
             add("Phone", phone, false);
+            add("Company", company, false);
             add("Address", address1, false);
             add("Address", address2, false);
             add("Address", address3, false);
@@ -506,7 +508,6 @@ mod test {
             ty: Some(rbw::api::FieldType::Text),
             name: name.map(str::to_string),
             value: value.map(str::to_string),
-            linked_id: None,
         }
     }
 
@@ -603,7 +604,6 @@ mod test {
             ty: Some(rbw::api::FieldType::Text),
             name: Some("a-fieldname".to_string()),
             value: Some("a-fieldvalue".to_string()),
-            linked_id: None,
         }];
         let db = db(vec![entry]);
         let log = std::cell::RefCell::new(vec![]);
@@ -678,6 +678,7 @@ mod test {
             first_name: s("i-first"),
             middle_name: None,
             last_name: s("i-last"),
+            company: None,
             address1: None,
             address2: None,
             address3: None,

@@ -27,7 +27,7 @@ cat >"$T/bin/secret-tool" <<'EOS'
 #!/bin/bash
 case "$1" in
     lookup) if [[ -e "$T/secret" ]]; then cat "$T/secret"; else exit 1; fi ;;
-    store) cat >"$T/secret" ;;
+    store) [[ -n "${STORE_RC:-}" ]] && exit "$STORE_RC"; cat >"$T/secret" ;;
 esac
 EOS
 cat >"$T/bin/pinentry" <<'EOS'
@@ -97,6 +97,12 @@ export PINENTRY_RC=1
 keyring_run "$(lines "$MASTER" GETPIN BYE)" -
 unset PINENTRY_RC
 check keyring_pinentry_dies "$(lines OK OK 'ERR 1 no answer from pinentry')" "$out"
+
+export STORE_RC=1
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - 'D pw' OK 2>"$T/stderr"
+unset STORE_RC
+check keyring_store_fails_still_answers "$(lines OK OK 'D pw' OK)|none|0" "$out|$(secret)|$rc"
+check keyring_store_fails_says_so 1 "$(grep -c 'could not save the password' "$T/stderr")"
 
 help_out="$(env -u XDG_CONFIG_HOME HOME=/h "$ROOT/bin/rbw-pinentry-keyring" --help)"
 help_rc=$?
@@ -187,7 +193,13 @@ cat >"$T/bin/pass" <<'EOS'
 #!/bin/bash
 case "$1" in
     git) shift; git -C "$T/store" "$@" ;;
-    show) printf 'pw-%s\n' "$2" ;;
+    show)
+        case "$2" in
+            web/empty) ;;
+            web/notes) printf '\nonly notes\n' ;;
+            *) printf 'pw-%s\n' "$2" ;;
+        esac
+        ;;
 esac
 EOS
 chmod +x "$T/bin/pass"
@@ -218,6 +230,10 @@ check pass_top_level_no_user "add email == " "$(grep -o 'add email == ' <<<"$log
 check pass_folder_and_uri "add --uri site.com --folder Work site.com me == " \
     "$(grep -o 'add --uri site.com --folder Work site.com me == ' <<<"$log")"
 
+pass_run web/a.gpg web/empty.gpg web/notes.gpg web/z.gpg
+check pass_empty_entry_skipped "0|3" "$rc|$(grep -c '^add$' "$T/rbw.log")"
+check pass_notes_only_entry_kept 1 "$(grep -cx notes "$T/rbw.log")"
+
 pass_run web/ok.gpg $'a\nb.gpg'
 check pass_newline_name_stops "1|" "$([[ $rc -ne 0 ]] && echo 1)|$log"
 
@@ -244,6 +260,32 @@ bash_complete() {
         # shellcheck source=/dev/null
         source "$COMPL/rbw.bash"
         _rbw() { echo _rbw; }
+        COMP_WORDS=("$@")
+        COMP_CWORD=$(($# - 1))
+        i=mine
+        _rbw_wrapper
+        printf '%s\n' "$i" >"$T/i"
+        printf '%s\n' "${COMPREPLY[@]}"
+    )
+}
+
+# ptof PREFIX ; COMP_POINT for a cursor after PREFIX: bytes before bash 4.3, characters since
+ptof() {
+    if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 403)); then printf '%s' "$1" | wc -c | tr -d ' '; else echo "${#1}"; fi
+}
+
+# bash_complete_line LINE WORD... ; like bash_complete, with the typed line, the cursor ($PT, else the end) and COMP_WORDBREAKS ($WB, else bash's default $d) set
+bash_complete_line() {
+    # shellcheck disable=SC2034,SC2329 # the stubs are called by the sourced file
+    (
+        set +u
+        # shellcheck source=/dev/null
+        source "$COMPL/rbw.bash"
+        _rbw() { echo _rbw; }
+        COMP_LINE="$1"
+        COMP_POINT=${PT-$(ptof "$1")}
+        COMP_WORDBREAKS="${WB-$d}"
+        shift
         COMP_WORDS=("$@")
         COMP_CWORD=$(($# - 1))
         i=mine
@@ -293,5 +335,27 @@ fi
 
 : >"$T/rbw.map"
 check bash_no_items "" "$(bash_complete rbw get '' 2>&1)"
+
+d=$' \t\n"\'@><=;|&(:'
+printf '%s\n' \
+    'list --fields name,folder|0|github\t\nme@example.com\t\na:b\t\nMy Bank:1\t\né:b\t' \
+    'list --fields name,folder,user|0|github\t\talice@corp.com\ngithub\t\talice@home.org' \
+    >"$T/rbw.map"
+check bash_at_user "$(lines alice@corp.com alice@home.org)" "$(bash_complete_line 'rbw get github al' rbw get github al)"
+check bash_at_split @corp.com "$(bash_complete_line 'rbw get github alice@c' rbw get github alice @ c)"
+check bash_at_joined @corp.com "$(bash_complete_line 'rbw get github alice@c' rbw get github alice@c)"
+check bash_at_name_split @example.com "$(bash_complete_line 'rbw get me@e' rbw get me @ e)"
+check bash_at_name_bare @example.com "$(bash_complete_line 'rbw get me@' rbw get me @)"
+check bash_colon_split b "$(bash_complete_line 'rbw get a:' rbw get a :)"
+check bash_colon_joined b "$(bash_complete_line 'rbw get a:' rbw get a:)"
+check bash_colon_not_break a:b "$(WB="${d%:}" bash_complete_line 'rbw get a:' rbw get a:)"
+check bash_colon_space_name 1 "$(bash_complete_line 'rbw get My\ Bank:' rbw get 'My\ Bank' :)"
+check bash_get_archived --archived "$(bash_complete_line 'rbw get --arch' rbw get --arch)"
+check bash_cursor_before_at 'me@example.com' "$(PT=10 bash_complete_line 'rbw get me@e' rbw get me @ e)"
+check bash_cursor_before_colon 'a:b' "$(PT=9 bash_complete_line 'rbw get a:b' rbw get a : b)"
+check bash_cursor_in_user "$(lines alice@corp.com alice@home.org)" "$(PT=17 bash_complete_line 'rbw get github alice@corp.com' rbw get github alice @ corp.com)"
+check bash_cursor_utf8 b "$(bash_complete_line 'rbw get é:' rbw get é :)"
+check bash_cursor_utf8_before_at 'me@example.com' "$(PT=$(ptof 'rbw get -é me') bash_complete_line 'rbw get -é me@e' rbw get -é me @ e)"
+check bash_line_keeps_i mine "$(cat "$T/i")"
 
 exit "$failed"

@@ -507,7 +507,8 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
         let code = match &app.totp {
             Some((code, remaining, at)) => format!(
                 "{code} ({}s)",
-                remaining.saturating_sub(at.elapsed().as_secs())
+                at.elapsed()
+                    .map_or(0, |e| remaining.saturating_sub(e.as_secs()))
             ),
             None => MASK.to_string(),
         };

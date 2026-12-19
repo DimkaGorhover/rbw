@@ -145,6 +145,7 @@ pub enum EntryData {
         first_name: Option<String>,
         middle_name: Option<String>,
         last_name: Option<String>,
+        company: Option<String>,
         address1: Option<String>,
         address2: Option<String>,
         address3: Option<String>,
@@ -174,7 +175,6 @@ pub struct Field {
     pub ty: Option<crate::api::FieldType>,
     pub name: Option<String>,
     pub value: Option<String>,
-    pub linked_id: Option<crate::api::LinkedIdType>,
 }
 
 #[derive(
@@ -285,7 +285,7 @@ impl Db {
         remove_at(&crate::dirs::db_file(server, email))
     }
 
-    fn configured() -> Result<(crate::config::Config, String)> {
+    pub fn configured() -> Result<(crate::config::Config, String)> {
         let config = crate::config::Config::load()?;
         let email = config.email.clone().ok_or(Error::ConfigMissingEmail)?;
         Ok((config, email))
@@ -488,6 +488,15 @@ mod test {
         assert!(!json.contains("revision_date"));
         let loaded: Entry = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.revision_date, None);
+    }
+
+    #[test]
+    fn test_identity_without_company_loads() {
+        let data: EntryData = serde_json::from_str(
+            r#"{"Identity":{"title":null,"first_name":"a","middle_name":null,"last_name":null,"address1":null,"address2":null,"address3":null,"city":null,"state":null,"postal_code":null,"country":null,"phone":null,"email":null,"ssn":null,"license_number":null,"passport_number":null,"username":null}}"#,
+        )
+        .unwrap();
+        assert!(matches!(data, EntryData::Identity { company: None, .. }));
     }
 
     #[cfg(unix)]

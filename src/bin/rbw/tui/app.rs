@@ -44,6 +44,8 @@ pub trait Backend {
     fn lock(&self) -> anyhow::Result<()>;
     fn open_url(&self, url: &str) -> anyhow::Result<()>;
     fn reload(&self) -> anyhow::Result<rbw::db::Db>;
+    /// starts the background folder download
+    fn prefetch_folders(&self);
     /// when the db file last changed
     fn db_mtime(&self) -> Option<std::time::SystemTime>;
     fn record_usage(&self, id: &str);
@@ -194,7 +196,7 @@ pub struct App {
     /// one value per `FieldValue::Secret` in `details`, in order
     pub revealed: Option<Vec<Zeroizing<String>>>,
     /// code, its remaining seconds, and when it was fetched
-    pub totp: Option<(String, u64, std::time::Instant)>,
+    pub totp: Option<(String, u64, std::time::SystemTime)>,
     /// `tick` fetches no TOTP until the next ^R/^T or selection change
     pub totp_paused: bool,
     pub status: Option<(StatusKind, String)>,
@@ -221,6 +223,9 @@ pub struct App {
     // the user cancelled an unlock from `on_select` or `reload`; they do
     // not prompt again until an unlock succeeds
     unlock_declined: bool,
+    // set by a reload; the download starts after the key is handled, since
+    // it and the key's own request would spend the same one-time refresh token
+    folders_due: bool,
 }
 
 // what a lock or a failed unlock says when it drops `form`
@@ -359,6 +364,7 @@ impl App {
             stale: false,
             seen_mtime: None,
             unlock_declined: false,
+            folders_due: false,
         };
         app.refilter(b)?;
         Ok(app)
@@ -398,9 +404,10 @@ impl App {
                 self.visible.iter().position(|&i| self.entries[i].id == id)
             })
             .unwrap_or(0);
+        self.folders_due = true;
         self.on_select(b)?;
         // on_select resets the cursor: put it back on the field the user saw
-        if let (true, Some((label, n))) =
+        if let (true, Some((label, n, _))) =
             (self.current().map(|e| &e.id) == id.as_ref(), cursor)
         {
             // the same occurrence of the label, wherever it moved to
@@ -418,15 +425,17 @@ impl App {
         Ok(())
     }
 
-    /// The label under `field_cursor` and how many fields before it have
-    /// the same label.
-    fn cursor_field(&self) -> Option<(String, usize)> {
+    /// The label under `field_cursor`, how many fields before it have the
+    /// same label, and how many fields have it (a changed count means the
+    /// occurrence may have shifted).
+    fn cursor_field(&self) -> Option<(String, usize, usize)> {
         let label = &self.details.get(self.field_cursor)?.label;
         let n = self.details[..self.field_cursor]
             .iter()
             .filter(|f| &f.label == label)
             .count();
-        Some((label.clone(), n))
+        let all = self.details.iter().filter(|f| &f.label == label).count();
+        Some((label.clone(), n, all))
     }
 
     /// Whether the selection or the field under the cursor is no longer
@@ -434,7 +443,7 @@ impl App {
     fn moved(
         &self,
         id: Option<&String>,
-        field: Option<&(String, usize)>,
+        field: Option<&(String, usize, usize)>,
     ) -> bool {
         self.current().map(|e| &e.id) != id
             || field.is_some_and(|f| Some(f) != self.cursor_field().as_ref())
@@ -757,6 +766,7 @@ impl App {
     /// and keeps the live TOTP code fresh; never suspends, unlocks or
     /// prompts.
     pub fn tick(&mut self, b: &dyn Backend) {
+        self.start_folders_if_due(b);
         let form_open = match &self.popup {
             Some(Popup::Form { form, .. }) => Some(discarded(form)),
             _ => None,
@@ -790,7 +800,10 @@ impl App {
             return;
         }
         if let Some((_, remaining, at)) = &self.totp {
-            if at.elapsed().as_secs() < (*remaining).max(1) {
+            if at
+                .elapsed()
+                .is_ok_and(|e| e.as_secs() < (*remaining).max(1))
+            {
                 return;
             }
         }
@@ -800,7 +813,7 @@ impl App {
         // an error means outside the reprompt grace: masked until the
         // user asks
         if let Ok((code, remaining)) = b.totp(item, false) {
-            self.totp = Some((code, remaining, std::time::Instant::now()));
+            self.totp = Some((code, remaining, std::time::SystemTime::now()));
         } else {
             self.totp = None;
             self.totp_paused = true;
@@ -1210,12 +1223,19 @@ impl App {
         Ok(())
     }
 
+    fn start_folders_if_due(&mut self, b: &dyn Backend) {
+        if std::mem::take(&mut self.folders_due) {
+            b.prefetch_folders();
+        }
+    }
+
     /// The folders the form offers: sorted by name, "No folder" last.
     /// Offline, the folders of the listed entries.
     fn folder_choices(
         &mut self,
         b: &dyn Backend,
     ) -> Vec<(Option<String>, String)> {
+        self.start_folders_if_due(b);
         let mut list: Vec<_> = if let Ok(folders) = b.folders() {
             folders
                 .into_iter()
@@ -1507,7 +1527,7 @@ impl App {
             match code {
                 Ok(code) => {
                     self.totp = code.map(|(code, remaining)| {
-                        (code, remaining, std::time::Instant::now())
+                        (code, remaining, std::time::SystemTime::now())
                     });
                 }
                 Err(e) => {
@@ -1585,6 +1605,8 @@ pub mod test_support {
         pub copy_fails: bool,
         pub folders: Vec<(String, String)>,
         pub folders_fail: bool,
+        /// log `folders` calls, for tests that check the order
+        pub log_folders: bool,
         pub generator: rbw::pwgen::Options,
         pub generator_fails: bool,
         pub saved_generator: RefCell<Option<rbw::pwgen::Options>>,
@@ -1788,7 +1810,13 @@ pub mod test_support {
                 changed: !self.update_unchanged,
             })
         }
+        fn prefetch_folders(&self) {
+            self.calls.borrow_mut().push("prefetch_folders".to_string());
+        }
         fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
+            if self.log_folders {
+                self.calls.borrow_mut().push("folders".to_string());
+            }
             anyhow::ensure!(!self.folders_fail, "folders failed");
             Ok(self.folders.clone())
         }
@@ -1859,7 +1887,6 @@ pub mod test_support {
                         ty: Some(rbw::api::FieldType::Text),
                         name: Some(name.clone()),
                         value: Some(format!("{}-{name}-value", e.id)),
-                        linked_id: None,
                     })
                     .collect(),
                 notes: Some(format!("{}-notes", e.id)),
@@ -1916,6 +1943,7 @@ pub mod test_support {
             stale: false,
             seen_mtime: None,
             unlock_declined: false,
+            folders_due: false,
         };
         app.refilter(&FakeBackend::default()).unwrap();
         app
@@ -2068,6 +2096,39 @@ mod tests {
         assert_eq!(calls(&b), ["totp(false)"]);
         assert!(app.totp.is_none());
         assert!(app.totp_paused);
+    }
+
+    fn totp_stamped(
+        delta: std::time::Duration,
+        back: bool,
+    ) -> (App, FakeBackend) {
+        let mut app = app_with(vec![ListEntry {
+            has_totp: true,
+            ..login("a", "a")
+        }]);
+        let b = FakeBackend::default();
+        app.totp_paused = false;
+        let now = std::time::SystemTime::now();
+        let at = if back { now - delta } else { now + delta };
+        app.totp = Some(("111111".into(), 25, at));
+        calls(&b);
+        (app, b)
+    }
+
+    #[test]
+    fn totp_refreshes_after_sleep() {
+        let (mut app, b) =
+            totp_stamped(std::time::Duration::from_secs(600), true);
+        app.tick(&b);
+        assert_eq!(calls(&b), ["totp(false)"]);
+    }
+
+    #[test]
+    fn totp_refreshes_when_clock_goes_back() {
+        let (mut app, b) =
+            totp_stamped(std::time::Duration::from_secs(600), false);
+        app.tick(&b);
+        assert_eq!(calls(&b), ["totp(false)"]);
     }
 
     #[test]
@@ -2540,7 +2601,6 @@ mod tests {
             ty: Some(rbw::api::FieldType::Text),
             name: Some("Password".to_string()),
             value: Some("a-custom".to_string()),
-            linked_id: None,
         });
         app.on_select(&b).unwrap();
         press(&mut app, &b, &[ctrl('p')]);
@@ -2725,6 +2785,24 @@ mod tests {
     }
 
     #[test]
+    fn stale_shifted_same_label_drops_key() {
+        let names = |n: usize| ListEntry {
+            field_names: vec!["code".into(); n],
+            ..login("a", "a")
+        };
+        let mut app = app_with(vec![names(3)]);
+        let b = FakeBackend {
+            entries: vec![names(2)],
+            ..FakeBackend::default()
+        };
+        cursor_on(&mut app, "code", 1);
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert!(!calls(&b).iter().any(|c| c.starts_with("copy")));
+        assert_eq!(status(&app), Some(CHANGED));
+    }
+
+    #[test]
     fn stale_unrelated_change_key_acts() {
         let mut app = app_with(vec![login("a", "Alpha"), login("b", "Beta")]);
         let b = FakeBackend {
@@ -2740,6 +2818,50 @@ mod tests {
         app.mark_stale();
         press(&mut app, &b, &[ctrl('p')]);
         assert!(calls(&b).contains(&"copy b-password(false)".to_string()));
+    }
+
+    #[test]
+    fn folder_download_starts_on_tick_after_a_reload() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend::default();
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::F(1))]);
+        assert_eq!(calls(&b), ["reload"]);
+        app.tick(&b);
+        assert_eq!(calls(&b), ["prefetch_folders"]);
+        app.tick(&b);
+        assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn folder_download_starts_after_edit_open_and_before_folders() {
+        let b = FakeBackend {
+            log_folders: true,
+            ..edit_fake()
+        };
+        let mut app = app_with(b.entries.clone());
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::F(2))]);
+        assert_eq!(
+            calls(&b),
+            ["reload", "edit_open(false)", "prefetch_folders", "folders"]
+        );
+        app.tick(&b);
+        assert_eq!(calls(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn failed_reload_starts_no_folder_download() {
+        let mut app = app_with(vec![login("a", "a")]);
+        let b = FakeBackend {
+            reload_fails: std::cell::Cell::new(true),
+            ..FakeBackend::default()
+        };
+        app.mark_stale();
+        press(&mut app, &b, &[key(KeyCode::F(1))]);
+        calls(&b);
+        app.tick(&b);
+        assert_eq!(calls(&b), Vec::<String>::new());
     }
 
     #[test]
@@ -2904,7 +3026,6 @@ mod tests {
             ty: Some(rbw::api::FieldType::Text),
             name: Some("Key".to_string()),
             value: Some(lines.join("\n")),
-            linked_id: None,
         });
         app.on_select(&b).unwrap();
         press(

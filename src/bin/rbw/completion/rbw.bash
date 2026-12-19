@@ -23,8 +23,37 @@ _rbw_unquote() {
 }
 
 _rbw_wrapper() {
-  local cur prev folder res name user i o q
+  local cur prev folder res name user i o q w c pre="" typed="" line=$COMP_LINE n=-1 cw=0
+  local -a words=()
   COMPREPLY=()
+
+  if [[ "${COMP_WORDS[1]}" == "get" && -n $COMP_LINE ]]; then
+    # bash splits words at @ and :, so join the pieces that touch in the typed line
+    for (( i=0; i < ${#COMP_WORDS[@]}; i++ )); do
+      w=${COMP_WORDS[i]}
+      c=""
+      [[ $n -ge 0 ]] && c=${words[n]: -1}
+      if [[ $n -ge 0 && -n $w && $line != [[:space:]]* \
+        && ( ( $w == [@:]* && $COMP_WORDBREAKS == *"${w:0:1}"* ) || ( $c == [@:] && $COMP_WORDBREAKS == *"$c"* ) ) ]]; then
+        words[n]+=$w
+      else
+        words[++n]=$w
+        line=${line#"${line%%[![:space:]]*}"}
+      fi
+      line=${line#"$w"}
+      if [[ $i -eq $COMP_CWORD ]]; then
+        cw=$n typed=${words[n]}
+        # COMP_POINT counts bytes before bash 4.3 (pcomplete.c "Post bash-4.2"), characters since
+        c=${COMP_LINE:0:COMP_POINT}
+        (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 403 )) && c=$(LC_ALL=C; printf '%s' "${COMP_LINE:0:COMP_POINT}")
+        o=$(( ${#COMP_LINE} - ${#line} - ${#c} ))
+        [[ $o -gt 0 && $o -le ${#typed} ]] && typed=${typed:0:${#typed}-o}
+      fi
+    done
+    words[cw]=$typed
+    local -a COMP_WORDS=("${words[@]}")
+    local COMP_CWORD=$cw
+  fi
 
   if [[ "${COMP_WORDS[1]}" == "get" ]] && [[ $COMP_CWORD -gt 1 ]]; then
     for (( i=2; i < COMP_CWORD; i++ )); do
@@ -98,14 +127,19 @@ _rbw_wrapper() {
     fi
 
     if [[ "$cur" == -* ]]; then
-      res=$(printf '%s\n' -f --field --full --raw --clipboard -i --ignorecase -h --help)$'\n'"$res"
+      res=$(printf '%s\n' -f --field --full --raw --clipboard -c -l --list-fields --archived -i --ignorecase -h --help)$'\n'"$res"
       if [ -z "$folder" ]; then
         res="--folder"$'\n'"$res"
       fi
     fi
 
+    # readline replaces only the text after the last word break; it keeps an @ in that text
+    [[ $COMP_WORDBREAKS == *:* && $cur == *:* ]] && pre=${cur%"${cur##*:}"}
+    [[ $COMP_WORDBREAKS == *@* && ${cur#"$pre"} == *@* ]] && pre=${cur%@*}
+    [[ -n $pre ]] && printf -v pre '%q' "$pre"
+
     # Match on the raw name and quote it: compgen -W would expand $(...) in entry names.
-    while IFS= read -r o; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("$q"); done <<< "$res"
+    while IFS= read -r o; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("${q#"$pre"}"); done <<< "$res"
     return 0
   else
     _rbw "$@"

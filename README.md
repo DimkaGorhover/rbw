@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.7"
+rbw = "tag:v1.26.8"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.7 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.8 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -104,11 +104,11 @@ configuration, local vault, and agent.
 ## Usage
 
 Commands can generally be used directly, and will handle logging in or
-unlocking as necessary. For instance, running `rbw ls` will run `rbw unlock` to
-unlock the password database before generating the list of entries (but will
-not attempt to log in to the server), `rbw sync` will automatically run `rbw
-login` to log in to the server before downloading the password database (but
-will not unlock the database), and `rbw add` will do both.
+unlocking as necessary. For instance, running `rbw ls` will first run `rbw
+login` if you are not logged in (for example after `rbw purge`), then `rbw
+unlock` to unlock the password database before generating the list of entries.
+`rbw sync` will run `rbw login` if needed before downloading the password
+database, but will not unlock the database.
 
 Logging into the server and unlocking the database will only be done as
 necessary, so running `rbw login` when you are already logged in will do
@@ -174,12 +174,13 @@ asks first.
 
 F2 fetches the selected item from the server and fills the same form; it asks
 for the master password once for a protected item. In the edit form the
-password, TOTP, the note and every Text or Hidden field value stays masked until Ctrl+R.
-Ctrl+S sends only what changed; a changed password goes to the password
-history. Cards, identities, SSH keys, read-only items and items whose
-password is hidden from you are refused, and so is a protected item changed
-elsewhere since the last sync, until you sync (Ctrl+S). If the item changed on the server,
-the save fails: discard the form (Esc twice) and press F2 again.
+password, TOTP, the note and every Text or Hidden field value stays masked
+until Ctrl+R. Ctrl+S sends only what changed; a changed password, and a
+changed or removed hidden field, go to the password history. Cards, identities,
+SSH keys, read-only items and items whose password is hidden from you are
+refused, and so is a protected item changed elsewhere since the last sync,
+until you sync (Ctrl+S). If the item changed on the server, the save fails:
+discard the form (Esc twice) and press F2 again.
 
 ### Editing keys
 

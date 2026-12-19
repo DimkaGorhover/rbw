@@ -69,7 +69,13 @@ pub fn run() -> anyhow::Result<()> {
     app.icons = icons_mode(cfg.as_ref());
     // fetched now so that ^N opens at once
     real.prefetch_folders();
+    let result = run_terminal(&mut app, &real);
+    // the terminal is restored on every path out of `run_terminal`
+    real.wait_for_folders(std::time::Duration::from_secs(2));
+    result
+}
 
+fn run_terminal(app: &mut App, real: &Real) -> anyhow::Result<()> {
     // installs a panic hook that restores the terminal first
     let mut term = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let ratatui_hook = std::panic::take_hook();
@@ -107,7 +113,7 @@ pub fn run() -> anyhow::Result<()> {
             ratatui::restore();
         }
     };
-    run_with(&mut term, &mut app, &real, events, restore)?;
+    run_with(&mut term, app, real, events, restore)?;
     err.map_or(Ok(()), |e| Err(e.into()))
 }
 
@@ -231,8 +237,17 @@ enum FolderFetch {
 }
 
 impl Real {
-    fn prefetch_folders(&self) {
-        *self.folders.borrow_mut() = Some(start_fetch());
+    // the fetch may hold a renewed token that only its thread can save
+    // shortcut: a token renewal slower than 2 s, or one in a replaced download, is lost; save tokens in the agent if users hit it
+    fn wait_for_folders(&self, max: std::time::Duration) {
+        let end = std::time::Instant::now() + max;
+        while matches!(
+            &*self.folders.borrow(),
+            Some(FolderFetch::Running(h)) if !h.is_finished()
+        ) && std::time::Instant::now() < end
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
@@ -423,10 +438,7 @@ impl Backend for Real {
     // the agent is running and unlocked: `commands::sync` could log in and
     // open pinentry over the TUI
     fn sync(&self) -> anyhow::Result<()> {
-        crate::actions::sync()?;
-        // a folder made elsewhere shows up after a sync
-        self.prefetch_folders();
-        Ok(())
+        crate::actions::sync()
     }
 
     fn lock(&self) -> anyhow::Result<()> {
@@ -447,6 +459,10 @@ impl Backend for Real {
 
     fn reload(&self) -> anyhow::Result<rbw::db::Db> {
         crate::commands::load_db()
+    }
+
+    fn prefetch_folders(&self) {
+        *self.folders.borrow_mut() = Some(start_fetch());
     }
 
     fn db_mtime(&self) -> Option<std::time::SystemTime> {

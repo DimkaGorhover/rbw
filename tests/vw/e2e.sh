@@ -347,8 +347,8 @@ EOF2
   check "edit" "saved" "$(rbw debug-edit "${id}" <<<"${edit2}")"
   rbw sync
   check "  password" "p2" "$(rbw get edit-me)"
-  check "  history keeps the old one" "p1" \
-    "$(rbw history edit-me | awk '{print $NF}')"
+  check "  history keeps the old ones" "$(printf 'h: hv\np1')" \
+    "$(rbw history edit-me | sed 's/^[^ ]* //')"
   check "  hidden field" "hv2" "$(rbw get edit-me --field h)"
   check "  removed field" '["t","h"]' \
     "$(rbw get --raw edit-me | jq -c '[.fields[].name]')"
@@ -368,7 +368,7 @@ EOF2
   check "  without a prompt" "${before}" "$(prompts)"
 
   check "edit again" "no changes" "$(rbw debug-edit "${id}" <<<"${edit2}")"
-  check "  history unchanged" 1 "$(rbw history edit-me | wc -l | tr -d ' ')"
+  check "  history unchanged" 2 "$(rbw history edit-me | wc -l | tr -d ' ')"
 }
 
 main() {

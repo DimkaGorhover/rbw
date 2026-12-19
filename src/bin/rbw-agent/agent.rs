@@ -382,6 +382,8 @@ async fn dispatch(
                     }
                 }
             }
+            // exit runs no destructors, so TermOnDrop would not close these
+            rbw::pinentry::terminate_all();
             std::process::exit(0)
         }
         rbw::protocol::Action::Version => {

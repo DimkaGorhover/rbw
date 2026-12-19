@@ -69,6 +69,7 @@ enum Field {
     Name,
     Email,
     Address,
+    Company,
     Address1,
     Address2,
     Address3,
@@ -109,6 +110,7 @@ impl std::str::FromStr for Field {
             "brand" | "type" => Self::Brand,
             "name" => Self::Name,
             "email" => Self::Email,
+            "company" => Self::Company,
             "address1" => Self::Address1,
             "address2" => Self::Address2,
             "address3" => Self::Address3,
@@ -150,6 +152,7 @@ impl Field {
             Self::Brand => "brand",
             Self::Name => "name",
             Self::Email => "email",
+            Self::Company => "company",
             Self::Address1 => "address1",
             Self::Address2 => "address2",
             Self::Address3 => "address3",
@@ -494,6 +497,7 @@ impl DecryptedCipher {
                 first_name,
                 middle_name,
                 last_name,
+                company,
                 address1,
                 address2,
                 address3,
@@ -516,6 +520,7 @@ impl DecryptedCipher {
                 Ok(Field::FirstName) => first_name.clone(),
                 Ok(Field::MiddleName) => middle_name.clone(),
                 Ok(Field::LastName) => last_name.clone(),
+                Ok(Field::Company) => company.clone(),
                 Ok(Field::Address1) => address1.clone(),
                 Ok(Field::Address2) => address2.clone(),
                 Ok(Field::Address3) => address3.clone(),
@@ -581,21 +586,17 @@ impl DecryptedCipher {
                 ..
             } => {
                 let mut displayed = shown;
-                displayed |=
-                    display_field("Username", username.as_deref(), false);
-                displayed |=
-                    display_field("TOTP Secret", totp.as_deref(), false);
+                displayed |= display_field("Username", username.as_deref());
+                displayed |= display_field("TOTP Secret", totp.as_deref());
 
                 if let Some(uris) = uris {
                     for uri in uris {
-                        displayed |=
-                            display_field("URI", Some(&uri.uri), false);
+                        displayed |= display_field("URI", Some(&uri.uri));
                         let match_type =
                             uri.match_type.map(|ty| format!("{ty}"));
                         displayed |= display_field(
                             "Match type",
                             match_type.as_deref(),
-                            false,
                         );
                     }
                 }
@@ -622,14 +623,15 @@ impl DecryptedCipher {
                     );
                     displayed = true;
                 }
-                displayed |= display_field("CVV", code.as_deref(), false);
+                displayed |= display_field("CVV", code.as_deref());
                 displayed |=
-                    display_field("Name", cardholder_name.as_deref(), false);
-                displayed |= display_field("Brand", brand.as_deref(), false);
+                    display_field("Name", cardholder_name.as_deref());
+                displayed |= display_field("Brand", brand.as_deref());
 
                 displayed
             }
             DecryptedData::Identity {
+                company,
                 address1,
                 address2,
                 address3,
@@ -647,44 +649,31 @@ impl DecryptedCipher {
             } => {
                 let mut displayed = shown;
 
+                displayed |= display_field("Company", company.as_deref());
+                displayed |= display_field("Address", address1.as_deref());
+                displayed |= display_field("Address", address2.as_deref());
+                displayed |= display_field("Address", address3.as_deref());
+                displayed |= display_field("City", city.as_deref());
+                displayed |= display_field("State", state.as_deref());
                 displayed |=
-                    display_field("Address", address1.as_deref(), false);
+                    display_field("Postcode", postal_code.as_deref());
+                displayed |= display_field("Country", country.as_deref());
+                displayed |= display_field("Phone", phone.as_deref());
+                displayed |= display_field("Email", email.as_deref());
+                displayed |= display_field("SSN", ssn.as_deref());
                 displayed |=
-                    display_field("Address", address2.as_deref(), false);
+                    display_field("License", license_number.as_deref());
                 displayed |=
-                    display_field("Address", address3.as_deref(), false);
-                displayed |= display_field("City", city.as_deref(), false);
-                displayed |= display_field("State", state.as_deref(), false);
-                displayed |=
-                    display_field("Postcode", postal_code.as_deref(), false);
-                displayed |=
-                    display_field("Country", country.as_deref(), false);
-                displayed |= display_field("Phone", phone.as_deref(), false);
-                displayed |= display_field("Email", email.as_deref(), false);
-                displayed |= display_field("SSN", ssn.as_deref(), false);
-                displayed |= display_field(
-                    "License",
-                    license_number.as_deref(),
-                    false,
-                );
-                displayed |= display_field(
-                    "Passport",
-                    passport_number.as_deref(),
-                    false,
-                );
-                displayed |=
-                    display_field("Username", username.as_deref(), false);
+                    display_field("Passport", passport_number.as_deref());
+                displayed |= display_field("Username", username.as_deref());
 
                 displayed
             }
             DecryptedData::SecureNote => shown,
             DecryptedData::SshKey { fingerprint, .. } => {
                 let mut displayed = shown;
-                displayed |= display_field(
-                    "Fingerprint",
-                    fingerprint.as_deref(),
-                    false,
-                );
+                displayed |=
+                    display_field("Fingerprint", fingerprint.as_deref());
 
                 displayed
             }
@@ -694,7 +683,6 @@ impl DecryptedCipher {
             displayed |= display_field(
                 field.name.as_deref().unwrap_or("(null)"),
                 Some(field.value.as_deref().unwrap_or("")),
-                false,
             );
         }
 
@@ -764,6 +752,7 @@ impl DecryptedCipher {
             }
 
             DecryptedData::Identity {
+                company,
                 address1,
                 address2,
                 address3,
@@ -795,6 +784,7 @@ impl DecryptedCipher {
                     (first_name.is_some(), Field::FirstName),
                     (middle_name.is_some(), Field::MiddleName),
                     (last_name.is_some(), Field::LastName),
+                    (company.is_some(), Field::Company),
                     (address1.is_some(), Field::Address1),
                     (address2.is_some(), Field::Address2),
                     (address3.is_some(), Field::Address3),
@@ -844,13 +834,16 @@ impl DecryptedCipher {
             DecryptedData::SshKey {
                 fingerprint,
                 public_key,
-                ..
+                private_key,
             } => {
                 if fingerprint.is_some() {
                     println!("{}", Field::Fingerprint);
                 }
                 if public_key.is_some() {
                     println!("{}", Field::PublicKey);
+                }
+                if private_key.is_some() {
+                    println!("{}", Field::PrivateKey);
                 }
             }
         }
@@ -984,6 +977,7 @@ enum DecryptedData {
         first_name: Option<String>,
         middle_name: Option<String>,
         last_name: Option<String>,
+        company: Option<String>,
         address1: Option<String>,
         address2: Option<String>,
         address3: Option<String>,
@@ -1742,6 +1736,9 @@ pub fn add(
     let contents = rbw::edit::edit("", HELP_PW, false)?;
     let (password, notes) = parse_editor(&contents, HELP_PW);
     check_not_empty(password.as_deref(), notes.as_deref())?;
+    // the vault may have locked while the editor was open, and the text
+    // exists only here
+    unlock()?;
 
     create_login(
         name,
@@ -1966,6 +1963,9 @@ pub fn edit(
         }
     }
 
+    // the vault may have locked while the editor was open, and the text
+    // exists only here
+    unlock()?;
     let updated = update(&entry.id, &opened.cipher, old, &new)
         .map_err(with_edit_hint)?;
     if !updated.changed {
@@ -2082,9 +2082,11 @@ pub fn history(
             .with_context(|| format!("couldn't find entry for '{desc}'"))?;
     for history in decrypted.history {
         println!(
-            "{}: {}",
-            history.last_used_date,
-            for_terminal(&history.password)
+            "{}",
+            for_terminal(&format!(
+                "{}: {}",
+                history.last_used_date, history.password
+            ))
         );
     }
 
@@ -2790,6 +2792,7 @@ fn cipher_items(
             first_name,
             middle_name,
             last_name,
+            company,
             address1,
             address2,
             address3,
@@ -2808,6 +2811,7 @@ fn cipher_items(
             (Field::FirstName, first_name),
             (Field::MiddleName, middle_name),
             (Field::LastName, last_name),
+            (Field::Company, company),
             (Field::Address1, address1),
             (Field::Address2, address2),
             (Field::Address3, address3),
@@ -2948,6 +2952,7 @@ fn fill_cipher(
             first_name: get(Field::FirstName),
             middle_name: get(Field::MiddleName),
             last_name: get(Field::LastName),
+            company: get(Field::Company),
             address1: get(Field::Address1),
             address2: get(Field::Address2),
             address3: get(Field::Address3),
@@ -3089,10 +3094,10 @@ fn remove_db() -> anyhow::Result<()> {
     rbw::db::Db::remove_configured().map_err(anyhow::Error::new)
 }
 
-fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
+fn display_field(name: &str, field: Option<&str>) -> bool {
     field.map_or_else(
         || false,
-        |field| val_display_or_store(clipboard, &format!("{name}: {field}")),
+        |field| val_display_or_store(false, &format!("{name}: {field}")),
     )
 }
 
@@ -3574,6 +3579,7 @@ mod test {
                 first_name: Some("Ann".to_string()),
                 middle_name: None,
                 last_name: None,
+                company: Some("ACME".to_string()),
                 address1: None,
                 address2: Some("Apt 2".to_string()),
                 address3: None,
@@ -3595,6 +3601,23 @@ mod test {
         assert!(cipher.display_field("first_name", false).unwrap());
         assert!(cipher.display_field("address2", false).unwrap());
         assert!(!cipher.display_field("middle_name", false).unwrap());
+        assert_eq!(
+            cipher.field_value("company").unwrap().as_deref(),
+            Some("ACME")
+        );
+        let mut cipher = cipher;
+        if let DecryptedData::Identity { company, .. } = &mut cipher.data {
+            *company = None;
+        }
+        cipher.fields = vec![DecryptedField {
+            name: Some("company".to_string()),
+            value: Some("c".to_string()),
+            ty: None,
+        }];
+        assert_eq!(
+            cipher.field_value("company").unwrap().as_deref(),
+            Some("c")
+        );
     }
 
     #[test]
@@ -5303,13 +5326,11 @@ mod test {
                 ty: Some(rbw::api::FieldType::Text),
                 name: None,
                 value: Some("enc-text".to_string()),
-                linked_id: None,
             },
             rbw::db::Field {
                 ty: Some(rbw::api::FieldType::Hidden),
                 name: None,
                 value: Some("enc-hidden".to_string()),
-                linked_id: None,
             },
         ];
         assert_eq!(
@@ -5375,6 +5396,7 @@ mod test {
             first_name: None,
             middle_name: None,
             last_name: None,
+            company: Some("enc-company".to_string()),
             address1: None,
             address2: None,
             address3: None,
@@ -5403,7 +5425,6 @@ mod test {
             ty: Some(rbw::api::FieldType::Text),
             name: None,
             value: Some("enc-field".to_string()),
-            linked_id: None,
         }];
         entry.history = vec![rbw::db::HistoryEntry {
             last_used_date: "2020-01-01".to_string(),
@@ -5498,6 +5519,7 @@ mod test {
             first_name: enc("first"),
             middle_name: enc("middle"),
             last_name: enc("last"),
+            company: enc("company"),
             address1: enc("a1"),
             address2: enc("a2"),
             address3: enc("a3"),
@@ -5517,12 +5539,11 @@ mod test {
             ty: None,
             name: enc("field name"),
             value: enc("field value"),
-            linked_id: None,
         }];
         entry.key = Some("enc-key".to_string());
         let (items, slots) = cipher_items(&entry);
-        assert_eq!(items.len(), 22);
-        assert_eq!(slots.len(), 22);
+        assert_eq!(items.len(), 23);
+        assert_eq!(slots.len(), 23);
         // folders belong to the user, never to an entry key or org
         let folder = items
             .iter()
@@ -5535,7 +5556,7 @@ mod test {
             *ssn = None;
         }
         entry.notes = None;
-        assert_eq!(cipher_items(&entry).0.len(), 20);
+        assert_eq!(cipher_items(&entry).0.len(), 21);
     }
 
     #[test]

@@ -15,6 +15,7 @@ fi
 pass git ls-files -z | tr '\0' '\n' | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry; do
     printf '%s\n' "$entry"
     pw=$(pass show "$entry" </dev/null)
+    [ -n "$pw" ] || { echo "pass-import: skipped empty entry $entry" >&2; continue; }
 
     case "$entry" in
         */*) user="${entry##*/}" full_name="${entry%/*}" ;;

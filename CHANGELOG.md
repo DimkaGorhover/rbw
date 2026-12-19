@@ -1,5 +1,65 @@
 # Changelog
 
+## [1.26.8] - 2026-12-19
+
+## 🔒 Security
+
+* 👥 Switching accounts or servers while a sync runs no longer mixes the two.
+  The sync could store one account's vault as the other's, and send its login
+  token to the other server.
+* 🪟 `rbw stop-agent` closes a password window that is still open. It used to
+  stay on the screen with no agent behind it.
+
+## 🐛 Fixed
+
+* ✏️ `rbw add` and `rbw edit` ask to unlock again when the vault locked while
+  the editor was open. The text you typed used to be lost. Cancelling that
+  prompt still loses it.
+* 🔑 `rbw-pinentry-keyring` returns the password you typed when it can't save
+  it in the keyring, and prints a warning. Unlocking used to fail.
+* 🐚 Bash completion of `rbw get` works for names and users that contain `@`
+  or `:`.
+* 🖥️ `rbw tui`:
+  * a key no longer acts on the wrong field when a sync removed one of several
+    fields with the same name;
+  * a one-time code from before the machine slept is replaced after waking up.
+* 🧼 `rbw history` removes terminal control characters from the dates too.
+* 📋 `rbw get --list-fields` lists the `private_key` of an SSH key.
+* 📖 `rbw search --help` names the `type` field.
+
+## 🔄 Changed
+
+* 🚫 When the extra master password prompt of a protected item is cancelled or
+  gets a wrong password, the command fails with an error. It used to leave out
+  the protected values and exit 0. This also applies to fields that need no
+  extra password, such as `rbw get -f username`, and to `rbw tui` when it asks
+  while starting.
+* 🕘 A hidden custom field that you change, rename or remove in `rbw edit` or
+  the TUI goes to the item's password history, as in the official clients.
+* 👀 An item with a URL match type, field type or re-prompt value that `rbw`
+  doesn't know is shown. It used to be missing after a sync. An unknown
+  re-prompt value means the item is protected, and an unknown field type means
+  the field is hidden.
+* 🏢 The company of an identity is shown by `rbw get -f company`, by
+  `rbw get --raw` and in the TUI. It appears after the next sync.
+* 📥 `pass-import` skips an empty entry with a message and goes on. It used to
+  stop there.
+* 📁 `rbw tui` downloads the folder list again after each reload, so a folder
+  made elsewhere shows up after Ctrl+S. Until the download ends, the status
+  line says `folders: offline list`.
+* 🚪 Quitting `rbw tui` waits up to 2 seconds for a running folder download.
+  Quitting too early could log you out on servers that replace the login
+  token.
+* 🧹 The target of a "linked" custom field is no longer kept in the local
+  database, where nothing read it.
+* ⌨️ Bash and zsh completion of `rbw get` offer `-c`, `-l`, `--list-fields` and
+  `--archived`.
+
+## 📚 Documentation
+
+* 📖 README: `rbw ls` logs in first when needed and then unlocks. `rbw sync`
+  logs in when needed but doesn't unlock.
+
 ## [1.26.7] - 2026-12-12
 
 ## 🔒 Security

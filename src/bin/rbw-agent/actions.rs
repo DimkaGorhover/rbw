@@ -1266,7 +1266,10 @@ pub async fn sync(
 ) -> anyhow::Result<()> {
     let guard = SYNC.lock().await;
 
-    let db = load_db()?;
+    // read once: a `config set` during the sync must not mix two accounts
+    let (config, email) = rbw::db::Db::configured()?;
+    let server = config.server_name();
+    let db = rbw::db::Db::load(&server, &email)?;
 
     let access_token = if let Some(access_token) = &db.access_token {
         access_token.clone()
@@ -1284,14 +1287,23 @@ pub async fn sync(
     }
     // the old refresh token may already be consumed, so save the new ones
     // before the download. reload so a concurrent CLI save is not undone
-    let (_, res) =
-        rbw::actions::sync(&access_token, &refresh_token, |tokens| {
-            Box::pin(rbw::db::Db::update_configured_async(false, move |db| {
-                tokens.store(db);
-                rbw::db::Update::Save(())
-            }))
-        })
-        .await;
+    let (_, res) = rbw::actions::sync(
+        &config,
+        &access_token,
+        &refresh_token,
+        |tokens| {
+            Box::pin(rbw::db::Db::update_async(
+                server.clone(),
+                email.clone(),
+                false,
+                move |db| {
+                    tokens.store(db);
+                    rbw::db::Update::Save(())
+                },
+            ))
+        },
+    )
+    .await;
     let data = match res {
         Ok(res) => res,
         // the server will never accept this refresh token again, so
@@ -1305,13 +1317,18 @@ pub async fn sync(
             // a concurrent sync may have rotated the token while this
             // request was in flight, in which case the stored one is still
             // valid, so only mark it if it is still the one we sent
-            rbw::db::Db::update_configured_async(false, move |db| {
-                if mark_rejected(db, &refresh_token) {
-                    rbw::db::Update::Save(())
-                } else {
-                    rbw::db::Update::Skip(())
-                }
-            })
+            rbw::db::Db::update_async(
+                server.clone(),
+                email.clone(),
+                false,
+                move |db| {
+                    if mark_rejected(db, &refresh_token) {
+                        rbw::db::Update::Save(())
+                    } else {
+                        rbw::db::Update::Skip(())
+                    }
+                },
+            )
             .await?;
             return Err(rbw::error::Error::RefreshTokenInvalid)
                 .context("failed to sync database from server");
@@ -1327,14 +1344,19 @@ pub async fn sync(
     // reload: the CLI may have rotated the tokens while the request was in
     // flight, and saving the early copy would undo that
     let (protected_private_key, protected_org_keys) =
-        rbw::db::Db::update_configured_async(false, |db| {
-            let keys = (
-                data.protected_private_key.clone(),
-                data.protected_org_keys.clone(),
-            );
-            apply_sync(db, data);
-            rbw::db::Update::Save(keys)
-        })
+        rbw::db::Db::update_async(
+            server.clone(),
+            email.clone(),
+            false,
+            |db| {
+                let keys = (
+                    data.protected_private_key.clone(),
+                    data.protected_org_keys.clone(),
+                );
+                apply_sync(db, data);
+                rbw::db::Update::Save(keys)
+            },
+        )
         .await?;
     // an unlocked agent must pick up the keys of a newly joined
     // organization without a lock and unlock
@@ -1636,14 +1658,24 @@ pub async fn decrypt(
     Ok(())
 }
 
-// a cancelled prompt or a wrong master password stops the batch from opening
-// another prompt: the rest of the items that would prompt fail instead
+// a cancelled prompt or a wrong master password fails the whole request, so an
+// item can't look empty
 fn stops_batch(e: &anyhow::Error) -> bool {
     e.downcast_ref::<PromptCancelled>().is_some()
         || matches!(
             e.downcast_ref::<rbw::error::Error>(),
             Some(rbw::error::Error::IncorrectPassword { .. })
         )
+}
+
+fn batch_item(
+    res: anyhow::Result<zeroize::Zeroizing<String>>,
+) -> anyhow::Result<Result<String, String>> {
+    match res {
+        Ok(p) => Ok(Ok(p.to_string())),
+        Err(e) if stops_batch(&e) => Err(e),
+        Err(e) => Ok(Err(format!("{e:#}"))),
+    }
 }
 
 pub async fn decrypt_many(
@@ -1659,20 +1691,11 @@ pub async fn decrypt_many(
         ));
     }
 
-    let mut cancelled = false;
     let mut plaintexts = Vec::with_capacity(items.len());
     for item in items {
-        let res = decrypt_item(
-            state.clone(),
-            environment,
-            item,
-            prompt && !cancelled,
-        )
-        .await;
-        plaintexts.push(res.map(|p| p.to_string()).map_err(|e| {
-            cancelled |= stops_batch(&e);
-            format!("{e:#}")
-        }));
+        let res =
+            decrypt_item(state.clone(), environment, item, prompt).await;
+        plaintexts.push(batch_item(res)?);
     }
     sock.send(&rbw::protocol::Response::DecryptMany { plaintexts })
         .await?;
@@ -2481,6 +2504,39 @@ mod tests {
         assert!(stops_batch(&anyhow::Error::new(wrong())));
         assert!(stops_batch(&anyhow::Error::new(wrong()).context("c")));
         assert!(!stops_batch(&anyhow::anyhow!("other")));
+    }
+
+    #[test]
+    fn batch_item_stops_on_cancel() {
+        use super::batch_item;
+        let e =
+            Err(anyhow::anyhow!("pinentry failed").context(PromptCancelled));
+        let e = batch_item(e).unwrap_err();
+        assert!(
+            format!("{e:#}").starts_with("master password prompt cancelled")
+        );
+    }
+
+    #[test]
+    fn batch_item_stops_on_wrong_password() {
+        use super::batch_item;
+        let e = rbw::error::Error::IncorrectPassword {
+            message: "x".into(),
+        };
+        assert!(batch_item(Err(anyhow::Error::new(e))).is_err());
+    }
+
+    #[test]
+    fn batch_item_keeps_other_errors() {
+        use super::batch_item;
+        assert_eq!(
+            batch_item(Err(anyhow::anyhow!("other"))).unwrap(),
+            Err("other".to_string())
+        );
+        assert_eq!(
+            batch_item(Ok(zeroize::Zeroizing::new("v".to_string()))).unwrap(),
+            Ok("v".to_string())
+        );
     }
 
     #[tokio::test]

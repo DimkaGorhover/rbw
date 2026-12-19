@@ -218,6 +218,7 @@ pub fn prf_unlock<S: std::hash::BuildHasher>(
 // on_tokens gets the rotated tokens before the /sync request, so the
 // caller can save them: the old refresh token may already be consumed
 pub async fn sync<H>(
+    config: &crate::config::Config,
     access_token: &str,
     refresh_token: &str,
     on_tokens: H,
@@ -229,16 +230,15 @@ where
         access_token,
         refresh_token,
         |access_token| {
+            let client = client_for(config);
             let access_token = access_token.to_string();
-            Box::pin(async move {
-                let (client, _) = api_client()?;
-                client.sync(&access_token).await
-            })
+            Box::pin(async move { client.sync(&access_token).await })
         },
         |refresh_token| {
+            let client = client_for(config);
             let refresh_token = refresh_token.to_string();
             Box::pin(async move {
-                exchange_refresh_token_async(&refresh_token).await
+                exchange_refresh_token_async(&client, &refresh_token).await
             })
         },
         on_tokens,
@@ -456,9 +456,9 @@ fn exchange_refresh_token(refresh_token: &str) -> Result<RefreshedTokens> {
 }
 
 async fn exchange_refresh_token_async(
+    client: &crate::api::Client,
     refresh_token: &str,
 ) -> Result<RefreshedTokens> {
-    let (client, _) = api_client()?;
     let (access_token, refresh_token) =
         client.exchange_refresh_token_async(refresh_token).await?;
     Ok(RefreshedTokens {
@@ -469,13 +469,16 @@ async fn exchange_refresh_token_async(
 
 fn api_client() -> Result<(crate::api::Client, crate::config::Config)> {
     let config = crate::config::Config::load()?;
-    let client = crate::api::Client::new(
+    Ok((client_for(&config), config))
+}
+
+fn client_for(config: &crate::config::Config) -> crate::api::Client {
+    crate::api::Client::new(
         &config.base_url(),
         &config.identity_url(),
         &config.ui_url(),
         config.client_cert_path(),
-    );
-    Ok((client, config))
+    )
 }
 
 #[cfg(test)]
@@ -759,6 +762,63 @@ mod tests {
         assert_eq!(log, ["handoff"]);
         assert_eq!(tokens.unwrap().access_token, "new-access");
         assert!(matches!(res, Err(Error::RequestUnauthorized)));
+    }
+
+    #[tokio::test]
+    async fn sync_uses_the_given_config() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{
+            AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _,
+        };
+
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let server_paths = paths.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let path = line.split(' ').nth(1).unwrap().to_string();
+                let (status, body) = if path == "/api/sync" {
+                    ("401 Unauthorized", "")
+                } else {
+                    ("400 Bad Request", r#"{"error":"invalid_grant"}"#)
+                };
+                server_paths.lock().unwrap().push(path);
+                let res = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(res.as_bytes()).await.unwrap();
+                // closing with unread input could reset the connection
+                let _ = stream.read_to_end(&mut Vec::new()).await;
+            }
+        });
+
+        let config = crate::config::Config {
+            base_url: Some(format!("http://127.0.0.1:{port}")),
+            ..Default::default()
+        };
+        let (tokens, res) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            sync(&config, "access", "refresh", |_| {
+                Box::pin(async { Ok(()) })
+            }),
+        )
+        .await
+        .unwrap();
+        server.abort();
+
+        assert!(tokens.is_none());
+        assert!(matches!(res, Err(Error::RefreshTokenInvalid)));
+        assert_eq!(
+            *paths.lock().unwrap(),
+            ["/api/sync", "/identity/connect/token"]
+        );
     }
 
     fn blocking_run(

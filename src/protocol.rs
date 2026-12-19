@@ -200,7 +200,8 @@ pub enum Action {
         entry_key: Option<String>,
         org_id: Option<String>,
     },
-    // many cipherstrings in one round trip; each item fails on its own
+    // many cipherstrings in one round trip; each item fails on its own, except
+    // that a cancelled or wrong re-prompt fails the whole request
     // prompt: false never opens pinentry: an item that needs the master
     // password fails with `MASTER_PASSWORD_REQUIRED`
     DecryptMany {

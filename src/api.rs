@@ -258,11 +258,13 @@ impl serde::Serialize for KdfType {
     Debug,
     Copy,
     Clone,
+    Default,
     PartialEq,
     Eq,
 )]
 #[repr(u8)]
 pub enum CipherRepromptType {
+    #[default]
     None = 0,
     Password = 1,
 }
@@ -679,7 +681,12 @@ struct SyncResCipher {
     favorite: bool,
     #[serde(rename = "Key", alias = "key")]
     key: Option<String>,
-    #[serde(rename = "Reprompt", alias = "reprompt")]
+    #[serde(
+        rename = "Reprompt",
+        alias = "reprompt",
+        default,
+        deserialize_with = "lenient_reprompt"
+    )]
     reprompt: CipherRepromptType,
 }
 
@@ -756,6 +763,7 @@ impl SyncResCipher {
                 first_name: identity.first_name.clone(),
                 middle_name: identity.middle_name.clone(),
                 last_name: identity.last_name.clone(),
+                company: identity.company.clone(),
                 address1: identity.address1.clone(),
                 address2: identity.address2.clone(),
                 address3: identity.address3.clone(),
@@ -788,7 +796,6 @@ impl SyncResCipher {
                     ty: field.ty,
                     name: field.name.clone(),
                     value: field.value.clone(),
-                    linked_id: field.linked_id,
                 })
                 .collect()
         });
@@ -853,7 +860,12 @@ struct CipherLogin {
 struct CipherLoginUri {
     #[serde(rename = "Uri", alias = "uri")]
     uri: Option<String>,
-    #[serde(rename = "Match", alias = "match")]
+    #[serde(
+        rename = "Match",
+        alias = "match",
+        default,
+        deserialize_with = "lenient_match"
+    )]
     match_type: Option<UriMatchType>,
 }
 
@@ -883,6 +895,8 @@ struct CipherIdentity {
     middle_name: Option<String>,
     #[serde(rename = "LastName", alias = "lastName")]
     last_name: Option<String>,
+    #[serde(rename = "Company", alias = "company")]
+    company: Option<String>,
     #[serde(rename = "Address1", alias = "address1")]
     address1: Option<String>,
     #[serde(rename = "Address2", alias = "address2")]
@@ -938,56 +952,66 @@ pub enum FieldType {
     Linked = 3,
 }
 
-#[derive(
-    serde_repr::Serialize_repr,
-    serde_repr::Deserialize_repr,
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-)]
-#[repr(u16)]
-pub enum LinkedIdType {
-    LoginUsername = 100,
-    LoginPassword = 101,
-    CardCardholderName = 300,
-    CardExpMonth = 301,
-    CardExpYear = 302,
-    CardCode = 303,
-    CardBrand = 304,
-    CardNumber = 305,
-    IdentityTitle = 400,
-    IdentityMiddleName = 401,
-    IdentityAddress1 = 402,
-    IdentityAddress2 = 403,
-    IdentityAddress3 = 404,
-    IdentityCity = 405,
-    IdentityState = 406,
-    IdentityPostalCode = 407,
-    IdentityCountry = 408,
-    IdentityCompany = 409,
-    IdentityEmail = 410,
-    IdentityPhone = 411,
-    IdentitySsn = 412,
-    IdentityUsername = 413,
-    IdentityPassportNumber = 414,
-    IdentityLicenseNumber = 415,
-    IdentityFirstName = 416,
-    IdentityLastName = 417,
-    IdentityFullName = 418,
+// a number from a newer server must not cost the user the whole item
+fn lenient_match<'de, D>(
+    d: D,
+) -> std::result::Result<Option<UriMatchType>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+// unknown fails closed, as `draft::check_open` does
+fn lenient_reprompt<'de, D>(
+    d: D,
+) -> std::result::Result<CipherRepromptType, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match v {
+        None | Some(serde_json::Value::Null) => CipherRepromptType::None,
+        Some(serde_json::Value::Number(n)) if n.as_u64() == Some(0) => {
+            CipherRepromptType::None
+        }
+        Some(_) => CipherRepromptType::Password,
+    })
+}
+
+// unknown becomes Hidden, as search skips only hidden fields
+fn lenient_field_type<'de, D>(
+    d: D,
+) -> std::result::Result<Option<FieldType>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match v {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => {
+            Some(serde_json::from_value(v).unwrap_or(FieldType::Hidden))
+        }
+    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 struct CipherField {
-    #[serde(rename = "Type", alias = "type")]
+    #[serde(
+        rename = "Type",
+        alias = "type",
+        default,
+        deserialize_with = "lenient_field_type"
+    )]
     ty: Option<FieldType>,
     #[serde(rename = "Name", alias = "name")]
     name: Option<String>,
     #[serde(rename = "Value", alias = "value")]
     value: Option<String>,
-    #[serde(rename = "LinkedId", alias = "linkedId")]
-    linked_id: Option<LinkedIdType>,
 }
 
 // this is just a name and some notes, both of which are already on the cipher
@@ -1080,7 +1104,6 @@ fn add_request(
                 ty: f.ty,
                 name: f.name.clone(),
                 value: f.value.clone(),
-                linked_id: None,
             })
             .collect()
     });
@@ -1195,6 +1218,10 @@ impl Client {
             .connect_timeout(std::time::Duration::from_secs(30))
             // per-read, not whole-request, so a big /sync on a slow link survives
             .read_timeout(std::time::Duration::from_secs(60));
+        // loopback tests must not go through a developer's proxy
+        if cfg!(test) {
+            builder = builder.no_proxy();
+        }
         if let Some(id) = self.identity()? {
             builder = builder.identity(id);
         }
@@ -2070,13 +2097,11 @@ mod test {
                 ty: Some(FieldType::Text),
                 name: Some("n1".into()),
                 value: Some("v1".into()),
-                linked_id: None,
             },
             crate::db::Field {
                 ty: Some(FieldType::Boolean),
                 name: Some("n2".into()),
                 value: Some("true".into()),
-                linked_id: None,
             },
         ];
         let req = add_request("nm", &login_data(), &fields, None, None, None)
@@ -2087,8 +2112,8 @@ mod test {
         assert_eq!(
             v["fields"],
             serde_json::json!([
-                {"Type":0,"Name":"n1","Value":"v1","LinkedId":null},
-                {"Type":2,"Name":"n2","Value":"true","LinkedId":null},
+                {"Type":0,"Name":"n1","Value":"v1"},
+                {"Type":2,"Name":"n2","Value":"true"},
             ])
         );
         assert!(v.get("secureNote").is_none());
@@ -2128,6 +2153,7 @@ mod test {
                 first_name: None,
                 middle_name: None,
                 last_name: None,
+                company: None,
                 address1: None,
                 address2: None,
                 address3: None,
@@ -2361,13 +2387,72 @@ mod test {
     fn test_sync_skips_unparsable_cipher() {
         let res: SyncRes = serde_json::from_str(
             r#"{"ciphers":[
-            {"id":"a","name":"2.a|b|c","login":{"uris":[{"uri":null,"match":6}]},"reprompt":0},
+            {"id":"a","login":{"uris":[]},"reprompt":0},
             {"Id":"b","name":"2.a|b|c","login":{"uris":[]},"reprompt":0}],
             "folders":[],"profile":{"key":"k","privateKey":"p","organizations":[]}}"#,
         )
         .unwrap();
         assert_eq!(res.ciphers.len(), 1);
         assert_eq!(res.ciphers[0].id, "b");
+    }
+
+    #[test]
+    fn sync_keeps_items_with_unknown_numbers() {
+        let item = |id: &str, rest: &str| {
+            format!(r#"{{"id":"{id}","name":"2.a|b|c"{rest}}}"#)
+        };
+        let login = |id: &str, uri: &str| {
+            item(id, &format!(r#","login":{{"uris":[{uri}]}}"#))
+        };
+        let note = |id: &str, rest: &str| {
+            item(id, &format!(r#","secureNote":{{"type":0}}{rest}"#))
+        };
+        let items = [
+            login("m6", r#"{"uri":"u","match":6}"#),
+            login("mnone", r#"{"uri":"u"}"#),
+            login("mnull", r#"{"uri":"u","match":null}"#),
+            login("m1", r#"{"uri":"u","match":1}"#),
+            note("r8", r#","reprompt":8"#),
+            note("rstr", r#","reprompt":"1""#),
+            note("rstr0", r#","reprompt":"0""#),
+            note("rmissing", ""),
+            note("rnull", r#","reprompt":null"#),
+            note("r0", r#","reprompt":0"#),
+            note("f9", r#","fields":[{"type":9,"name":"n"}]"#),
+            note("fmissing", r#","fields":[{"name":"n"}]"#),
+            note("fnull", r#","fields":[{"type":null,"name":"n"}]"#),
+            note("f3", r#","fields":[{"type":3,"linkedId":0}]"#),
+        ]
+        .join(",");
+        let res: SyncRes = serde_json::from_str(&format!(
+            r#"{{"ciphers":[{items}],"folders":[],"profile":{{"key":"k","privateKey":"p","organizations":[]}}}}"#
+        ))
+        .unwrap();
+        let get = |id: &str| res.ciphers.iter().find(|c| c.id == id).unwrap();
+        let m = |id: &str| {
+            get(id).login.as_ref().unwrap().uris.as_ref().unwrap()[0]
+                .match_type
+        };
+        assert_eq!(res.ciphers.len(), 14);
+        assert_eq!(m("m6"), None);
+        assert_eq!(m("mnone"), None);
+        assert_eq!(m("mnull"), None);
+        assert_eq!(m("m1"), Some(UriMatchType::Host));
+        for id in ["r8", "rstr", "rstr0"] {
+            assert_eq!(
+                get(id).reprompt,
+                CipherRepromptType::Password,
+                "{id}"
+            );
+        }
+        for id in ["rmissing", "rnull", "r0"] {
+            assert_eq!(get(id).reprompt, CipherRepromptType::None, "{id}");
+        }
+        let ty = |id: &str| get(id).fields.as_ref().unwrap()[0].ty;
+        assert_eq!(ty("f9"), Some(FieldType::Hidden));
+        assert_eq!(ty("fmissing"), None);
+        assert_eq!(ty("fnull"), None);
+        assert_eq!(ty("f3"), Some(FieldType::Linked));
     }
 
     fn sync_res_prf(user_decryption: &str) -> Vec<crate::db::PrfOption> {

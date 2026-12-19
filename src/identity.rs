@@ -3,7 +3,6 @@ use crate::prelude::*;
 use sha1::Digest as _;
 
 pub struct Identity {
-    pub email: String,
     pub keys: crate::locked::Keys,
     pub master_password_hash: crate::locked::PasswordHash,
 }
@@ -113,7 +112,6 @@ impl Identity {
         let master_password_hash = crate::locked::PasswordHash::new(hash);
 
         Ok(Self {
-            email: email.clone(),
             keys,
             master_password_hash,
         })

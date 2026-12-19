@@ -12,7 +12,7 @@ pub async fn getpin(
     environment: &crate::protocol::Environment,
     grab: bool,
 ) -> Result<crate::locked::Password> {
-    let (mut child, mut term) = spawn(pinentry, environment, grab)?;
+    let (mut child, term) = spawn(pinentry, environment, grab)?;
     // unwrap is safe because we specified stdin as piped in the command opts
     // above
     let mut stdin = child.stdin.take().unwrap();
@@ -67,7 +67,7 @@ pub async fn getpin(
         .wait()
         .await
         .map_err(|source| Error::PinentryWait { source })?;
-    term.0 = None;
+    term.done();
 
     Ok(crate::locked::Password::new(buf))
 }
@@ -119,8 +119,39 @@ fn spawn(
     }
 
     let child = opts.spawn().map_err(|source| Error::Spawn { source })?;
-    let term = TermOnDrop(child.id());
-    Ok((child, term))
+    let pid = child.id();
+    prompts().extend(pid);
+    Ok((child, TermOnDrop(pid)))
+}
+
+// process groups of the open prompts; a pid is removed and signalled under one
+// lock, so a cancel can't signal a pid after it left the list. A small gap
+// remains between `wait()` reaping the child and `done()` removing its pid:
+// the pid could be reused there and `terminate_all` would signal its group
+static PROMPTS: std::sync::Mutex<Vec<u32>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn prompts() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    PROMPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Closes every open prompt, for an exit that runs no destructors.
+pub fn terminate_all() {
+    for &pid in prompts().iter() {
+        term_group(pid);
+    }
+}
+
+fn term_group(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: kill has no memory effects; the pid is our unreaped
+        // child, which leads its own group since spawn
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+    }
 }
 
 // SIGTERM, not kill_on_drop's SIGKILL: pinentry-curses restores the tty on
@@ -129,14 +160,22 @@ fn spawn(
 // group is told.
 struct TermOnDrop(Option<u32>);
 
+impl TermOnDrop {
+    /// The prompt has exited and was reaped: forget it without a signal.
+    /// Until this runs the reaped pid is still listed (see `PROMPTS`).
+    fn done(mut self) {
+        if let Some(pid) = self.0.take() {
+            prompts().retain(|&p| p != pid);
+        }
+    }
+}
+
 impl Drop for TermOnDrop {
     fn drop(&mut self) {
-        if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
-            // SAFETY: kill has no memory effects; the pid is our unreaped
-            // child, which leads its own group since spawn
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
+        if let Some(pid) = self.0 {
+            let mut prompts = prompts();
+            prompts.retain(|&p| p != pid);
+            term_group(pid);
         }
     }
 }
@@ -152,7 +191,7 @@ pub async fn confirm(
 ) -> Result<bool> {
     // declared after child in spawn's tuple, so dropped first: the pid is
     // not yet reaped
-    let (mut child, mut term) = spawn(pinentry, environment, false)?;
+    let (mut child, term) = spawn(pinentry, environment, false)?;
     // unwrap is safe because we specified stdin as piped in spawn
     let mut stdin = child.stdin.take().unwrap();
     for cmd in [
@@ -175,7 +214,7 @@ pub async fn confirm(
         .wait()
         .await
         .map_err(|source| Error::PinentryWait { source })?;
-    term.0 = None;
+    term.done();
     Ok(answer)
 }
 
@@ -471,6 +510,35 @@ mod tests {
         .await
         .expect("the grandchild outlived the prompt");
         assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
+    }
+
+    fn listed(pid: u32) -> bool {
+        prompts().contains(&pid)
+    }
+
+    #[tokio::test]
+    async fn open_prompt_is_listed_until_dropped() {
+        let (_dir, path) = script("exec sleep 60\n");
+        let (child, term) =
+            spawn(&path, &crate::protocol::Environment::default(), true)
+                .unwrap();
+        let pid = child.id().unwrap();
+        assert!(listed(pid));
+        drop(term);
+        assert!(!listed(pid));
+    }
+
+    #[tokio::test]
+    async fn finished_prompt_is_unlisted() {
+        let (_dir, path) = script("exit 0\n");
+        let (mut child, term) =
+            spawn(&path, &crate::protocol::Environment::default(), true)
+                .unwrap();
+        let pid = child.id().unwrap();
+        assert!(listed(pid));
+        child.wait().await.unwrap();
+        term.done();
+        assert!(!listed(pid));
     }
 
     #[tokio::test]

@@ -115,7 +115,6 @@ pub fn encrypt_draft(
             ty: Some(f.ty),
             name: opt(&f.name)?,
             value: opt(value)?,
-            linked_id: None,
         });
     }
 
@@ -279,6 +278,23 @@ pub fn apply_edit(
             .zip(&old.fields)
             .all(|(a, b)| a.origin == b.origin && same(a, b))
     {
+        // a hidden field that is gone, changed or no longer hidden keeps
+        // its old secret in the history, as the official client does
+        for o in &old.fields {
+            if o.ty == FieldType::Hidden
+                && !o.name.is_empty()
+                && !o.value.is_empty()
+                && !new.fields.iter().any(|f| {
+                    f.ty == FieldType::Hidden
+                        && f.name == o.name
+                        && f.value == o.value
+                })
+            {
+                let text =
+                    Zeroizing::new(format!("{}: {}", *o.name, *o.value));
+                push_history(cipher, serde_json::json!(encrypt(&text)?), now);
+            }
+        }
         let json = cipher["fields"].as_array().cloned().unwrap_or_default();
         let mut used = std::collections::HashSet::new();
         let mut fields = vec![];
@@ -752,16 +768,24 @@ pub fn set_password(
     cipher["login"]["password"] = new;
     cipher["login"]["passwordRevisionDate"] = serde_json::json!(now);
     if !old.is_null() {
-        let history = &mut cipher["passwordHistory"];
-        if !history.is_array() {
-            *history = serde_json::Value::Array(vec![]);
-        }
-        // unwrap is safe because of the check above
-        history.as_array_mut().unwrap().insert(
-            0,
-            serde_json::json!({"lastUsedDate": now, "password": old}),
-        );
+        push_history(cipher, old, now);
     }
+}
+
+// puts `password` at the front of the history, creating the list if needed
+fn push_history(
+    cipher: &mut serde_json::Value,
+    password: serde_json::Value,
+    now: &str,
+) {
+    let history = &mut cipher["passwordHistory"];
+    if !history.is_array() {
+        *history = serde_json::Value::Array(vec![]);
+    }
+    let mut entry = serde_json::json!({"lastUsedDate": now});
+    entry["password"] = password;
+    // unwrap is safe because of the check above
+    history.as_array_mut().unwrap().insert(0, entry);
 }
 
 #[cfg(test)]
@@ -885,7 +909,6 @@ mod tests {
             ty: Some(ty),
             name,
             value,
-            linked_id: None,
         };
         assert_eq!(
             e.fields,
@@ -1272,6 +1295,89 @@ mod tests {
         );
     }
 
+    fn hist(c: &serde_json::Value) -> Vec<String> {
+        c["passwordHistory"].as_array().map_or(vec![], |a| {
+            a.iter()
+                .map(|e| e["password"].as_str().unwrap().into())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn hidden_change_goes_to_history() {
+        let (c, old) = fixture();
+        let mut new = old.clone();
+        new.fields[1].value = z("hv2");
+        let (_, after) = apply(&c, &old, &new).unwrap();
+        assert_eq!(hist(&after), ["E(h: hv)"]);
+        assert_eq!(after["passwordHistory"][0]["lastUsedDate"], "T");
+    }
+
+    #[test]
+    fn hidden_removal_goes_to_history() {
+        let (c, old) = fixture();
+        let mut new = old.clone();
+        new.fields.remove(1);
+        let (_, after) = apply(&c, &old, &new).unwrap();
+        assert_eq!(hist(&after), ["E(h: hv)"]);
+        assert_eq!(after["passwordHistory"][0]["lastUsedDate"], "T");
+    }
+
+    #[test]
+    fn hidden_rename_goes_to_history() {
+        let (c, old) = fixture();
+        let mut new = old.clone();
+        new.fields[1].name = z("k");
+        let (_, after) = apply(&c, &old, &new).unwrap();
+        assert_eq!(hist(&after), ["E(h: hv)"]);
+    }
+
+    #[test]
+    fn hidden_to_text_goes_to_history() {
+        let (c, old) = fixture();
+        let mut new = old.clone();
+        new.fields[1].ty = FieldType::Text;
+        let (_, after) = apply(&c, &old, &new).unwrap();
+        assert_eq!(hist(&after), ["E(h: hv)"]);
+    }
+
+    #[test]
+    fn hidden_reorder_adds_no_history() {
+        let (mut c, mut old) = fixture();
+        c["fields"] = serde_json::json!([
+            {"type": 1, "name": "E(h)", "value": "E(hv)"},
+            {"type": 1, "name": "E(g)", "value": "E(gv)"}
+        ]);
+        old.fields = vec![
+            ofield(FieldType::Hidden, "h", "hv", 0),
+            ofield(FieldType::Hidden, "g", "gv", 1),
+        ];
+        let mut new = old.clone();
+        new.fields.swap(0, 1);
+        let (changed, after) = apply(&c, &old, &new).unwrap();
+        assert!(changed);
+        assert!(after["passwordHistory"].is_null());
+    }
+
+    #[test]
+    fn text_change_adds_no_history() {
+        let (c, old) = fixture();
+        let mut new = old.clone();
+        new.fields[0].value = z("tv2");
+        let (_, after) = apply(&c, &old, &new).unwrap();
+        assert!(after["passwordHistory"].is_null());
+    }
+
+    #[test]
+    fn password_and_hidden_change() {
+        let (c, old) = fixture();
+        let mut new = old.clone();
+        new.password = z("p2");
+        new.fields[1].value = z("hv2");
+        let (_, after) = apply(&c, &old, &new).unwrap();
+        assert_eq!(hist(&after), ["E(h: hv)", "E(p)"]);
+    }
+
     #[test]
     fn test_apply_field_type_to_boolean() {
         let (c, old) = fixture();
@@ -1592,7 +1698,6 @@ mod tests {
                 ty: Some(FieldType::Text),
                 name: None,
                 value: some("V"),
-                linked_id: None,
             }],
             notes: some("NO"),
             history: vec![],
