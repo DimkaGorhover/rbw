@@ -1499,7 +1499,12 @@ impl Client {
                 + "&codeChallenge="
                 + code_challenge.as_str()
                 + "&identifier="
-                + sso_id,
+                + percent_encoding::utf8_percent_encode(
+                    sso_id,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string()
+                .as_str(),
         )
         .map_err(|e| Error::FailedToOpenWebBrowser { err: e })?;
         // TODO: probably it'd be better to display the URL in the console if the automatic

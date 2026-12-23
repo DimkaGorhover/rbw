@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.26.9] - 2026-12-23
+
+## 🐛 Fixed
+
+* 🔑 `git-credential-rbw` asks only once when you cancel the unlock window. It
+  used to ask a second time when git named a user. Cancelling the extra
+  password prompt of a protected item can still ask twice.
+* 📥 `pass-import` imports entries whose name or username starts with `-`. It
+  used to stop there.
+* 🐚 Bash and zsh completion of `rbw get --archived` offer archived items, their
+  users and folders. They used to offer only items that are not archived.
+* 🌐 The SSO login link keeps an organization identifier with special
+  characters, such as `&` or a space, whole. It used to be cut or broken.
+* 🖥️ `rbw tui`:
+  * the one-time code of a login with many or long fields can be scrolled into
+    view;
+  * the password generator shows a long password in full. It used to cut the
+    preview after 46 characters.
+
+## 🔄 Changed
+
+* 🔒 When the vault locks while a command is still decrypting, the command fails
+  with an error. `rbw get --raw` could print an empty password and `rbw list` a
+  short list, both with exit code 0. `rbw tui` ends with an error when this
+  happens while it starts, and otherwise asks to unlock.
+* 📁 `rbw add` and `rbw generate` refuse a blank `--folder`. It used to be sent
+  to the server as a folder without a name.
+* 🗂️ While `rbw tui` downloads the folder list again, or when that fails, the
+  form offers the list from the last download and the status line says
+  `folders: last downloaded list`. It used to offer only the folders of the
+  listed items. `folders: offline list` now means that no list was downloaded
+  yet.
+
+## 📚 Documentation
+
+* 📖 README: the `client_cert_path` option is described.
+
 ## [1.26.8] - 2026-12-19
 
 ## 🔒 Security

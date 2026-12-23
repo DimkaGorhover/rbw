@@ -23,7 +23,7 @@ _rbw_unquote() {
 }
 
 _rbw_wrapper() {
-  local cur prev folder res name user i o q w c pre="" typed="" line=$COMP_LINE n=-1 cw=0
+  local cur prev folder archived res name user i o q w c pre="" typed="" line=$COMP_LINE n=-1 cw=0
   local -a words=()
   COMPREPLY=()
 
@@ -82,6 +82,7 @@ _rbw_wrapper() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     for (( i=2; i < ${#COMP_WORDS[@]}; i++ )); do
+      [[ "${COMP_WORDS[i]}" == "--archived" ]] && archived=1
       if [[ "${COMP_WORDS[i-2]}" == "--folder" ]] && [[ "${COMP_WORDS[i-1]}" == "=" ]]; then
         folder="${COMP_WORDS[i]}"
         if [[ $i -eq $COMP_CWORD ]]; then
@@ -104,20 +105,20 @@ _rbw_wrapper() {
     if [[ "$prev" == --folder ]]; then
       # rbw get --folder $cur
       res=$(
-        rbw list --fields folder 2>/dev/null \
+        rbw list ${archived:+--archived} --fields folder 2>/dev/null \
           | awk -F'\t' 'NF && !a[$1]++ {print $1}' 2>/dev/null
       )
     elif [[ "$prev" != --field && "$prev" != -f ]]; then
       if [ -z "$name" ]; then
         # rbw get ... $cur
         res=$(
-          rbw list --fields name,folder 2>/dev/null \
+          rbw list ${archived:+--archived} --fields name,folder 2>/dev/null \
             | folder="$folder" awk -F'\t' '$1 && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $1}' 2>/dev/null
         )
       elif [ -z "$user" ]; then
         # rbw get ... name $cur
         res=$(
-          rbw list --fields name,folder,user 2>/dev/null \
+          rbw list ${archived:+--archived} --fields name,folder,user 2>/dev/null \
             | folder="$folder" name="$name" awk -F'\t' '$1 == ENVIRON["name"] && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $3}' 2>/dev/null
         )
       fi

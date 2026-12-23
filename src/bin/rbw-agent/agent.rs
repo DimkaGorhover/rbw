@@ -275,14 +275,11 @@ async fn dispatch(
             entry_key,
             org_id,
         } => {
-            let cipherstring = cipherstring.clone();
-            let entry_key = entry_key.clone();
-            let org_id = org_id.clone();
             crate::actions::decrypt(
                 sock,
                 state.clone(),
                 environment,
-                &cipherstring,
+                cipherstring,
                 entry_key.as_deref(),
                 org_id.as_deref(),
             )

@@ -74,8 +74,9 @@ pub trait Backend {
         old: &crate::draft::Draft,
         new: &crate::draft::Draft,
     ) -> anyhow::Result<crate::draft::Updated>;
-    /// `(id, decrypted name)` of every folder
-    fn folders(&self) -> anyhow::Result<Vec<(String, String)>>;
+    /// `(id, decrypted name)` of every folder; the flag is true for a list
+    /// from an earlier download
+    fn folders(&self) -> anyhow::Result<(Vec<(String, String)>, bool)>;
     fn generator(&self) -> anyhow::Result<rbw::pwgen::Options>;
     fn save_generator(
         &self,
@@ -156,10 +157,12 @@ const CHOICES: [crate::draft::DraftKind; 2] = [
 
 /// what Ctrl+N opens over the panes
 pub enum Popup {
-    /// the type chooser; `folders` is snapshotted for the form
+    /// the type chooser; `folders` and their warning are snapshotted for the
+    /// form
     Chooser {
         selected: usize,
         folders: Vec<(Option<String>, String)>,
+        warning: Option<(StatusKind, String)>,
     },
     Form {
         form: Box<Form>,
@@ -511,9 +514,15 @@ impl App {
             KeyCode::F(3) => self.cycle_sort(),
             KeyCode::Char('n') if ctrl => {
                 let folders = self.folder_choices(b);
+                // not a failed reload's error, which may be there instead
+                let warning = self
+                    .status
+                    .clone()
+                    .filter(|(_, s)| s.starts_with("folders: "));
                 self.popup = Some(Popup::Chooser {
                     selected: 0,
                     folders,
+                    warning,
                 });
             }
             KeyCode::Char('p') if ctrl => {
@@ -880,7 +889,14 @@ impl App {
             }
             _ if quits => return Ok(self.quit()),
             (KeyCode::Char('l'), _) if ctrl => return Ok(self.lock(b)),
-            (code, Some(Popup::Chooser { selected, folders })) => {
+            (
+                code,
+                Some(Popup::Chooser {
+                    selected,
+                    folders,
+                    warning,
+                }),
+            ) => {
                 match code {
                     KeyCode::Up => *selected = 0,
                     KeyCode::Down => *selected = CHOICES.len() - 1,
@@ -888,6 +904,10 @@ impl App {
                     KeyCode::Enter => {
                         let form =
                             Form::new(CHOICES[*selected], folders.clone());
+                        // this key's own status (a failed reload) wins
+                        if self.status.is_none() {
+                            self.status.clone_from(warning);
+                        }
                         self.popup = Some(Popup::Form {
                             form: Box::new(form),
                             generator: None,
@@ -1236,7 +1256,13 @@ impl App {
         b: &dyn Backend,
     ) -> Vec<(Option<String>, String)> {
         self.start_folders_if_due(b);
-        let mut list: Vec<_> = if let Ok(folders) = b.folders() {
+        let mut list: Vec<_> = if let Ok((folders, old)) = b.folders() {
+            if old {
+                self.status = Some((
+                    StatusKind::Warn,
+                    "folders: last downloaded list".to_string(),
+                ));
+            }
             folders
                 .into_iter()
                 .map(|(id, name)| (Some(id), feed::one_line(&name)))
@@ -1605,6 +1631,8 @@ pub mod test_support {
         pub copy_fails: bool,
         pub folders: Vec<(String, String)>,
         pub folders_fail: bool,
+        /// `folders` returns a list from an earlier download
+        pub folders_old: bool,
         /// log `folders` calls, for tests that check the order
         pub log_folders: bool,
         pub generator: rbw::pwgen::Options,
@@ -1813,12 +1841,12 @@ pub mod test_support {
         fn prefetch_folders(&self) {
             self.calls.borrow_mut().push("prefetch_folders".to_string());
         }
-        fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
+        fn folders(&self) -> anyhow::Result<(Vec<(String, String)>, bool)> {
             if self.log_folders {
                 self.calls.borrow_mut().push("folders".to_string());
             }
             anyhow::ensure!(!self.folders_fail, "folders failed");
-            Ok(self.folders.clone())
+            Ok((self.folders.clone(), self.folders_old))
         }
         fn generator(&self) -> anyhow::Result<rbw::pwgen::Options> {
             anyhow::ensure!(!self.generator_fails, "generator failed");
@@ -4203,6 +4231,38 @@ mod tests {
     }
 
     #[test]
+    fn form_keeps_the_folder_warning() {
+        let cases = [
+            (true, false, Some("folders: last downloaded list")),
+            (false, true, Some("folders: offline list")),
+            (false, false, None),
+        ];
+        for (folders_old, folders_fail, want) in cases {
+            let mut app = app_with(vec![]);
+            let b = FakeBackend {
+                folders_fail,
+                folders_old,
+                ..FakeBackend::default()
+            };
+            press(&mut app, &b, &[ctrl('n'), key(KeyCode::Enter)]);
+            assert!(matches!(app.popup, Some(Popup::Form { .. })));
+            assert_eq!(status(&app), want.map(|w| (StatusKind::Warn, w)));
+        }
+
+        // a reload that fails on the Enter keeps its own error
+        let mut app = app_with(vec![]);
+        let b = FakeBackend {
+            folders_old: true,
+            ..FakeBackend::default()
+        };
+        press(&mut app, &b, &[ctrl('n')]);
+        app.stale = true;
+        b.reload_fails.set(true);
+        press(&mut app, &b, &[key(KeyCode::Enter)]);
+        assert_eq!(status(&app), Some((StatusKind::Err, "disk")));
+    }
+
+    #[test]
     fn test_folder_choices() {
         let mut app = app_with(vec![]);
         let b = FakeBackend {
@@ -4222,6 +4282,19 @@ mod tests {
         assert_eq!(got[0].0.as_deref(), Some("a-id"));
         assert_eq!(got[3].0, None);
         assert!(app.status.is_none());
+
+        let b = FakeBackend {
+            folders: vec![("a-id".into(), "alpha".into())],
+            folders_old: true,
+            ..FakeBackend::default()
+        };
+        let got = app.folder_choices(&b);
+        let names: Vec<_> = got.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(names, ["alpha", "No folder"]);
+        assert_eq!(
+            status(&app),
+            Some((StatusKind::Warn, "folders: last downloaded list"))
+        );
 
         // offline: the folders of the listed entries
         let entries = vec![

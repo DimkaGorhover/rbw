@@ -114,7 +114,7 @@ pub fn decrypt(
 }
 
 // one round trip; an item the agent can't decrypt is an `Err` of its own,
-// except that a cancelled or wrong re-prompt fails the whole request
+// except that a cancelled or wrong re-prompt or a midway lock fails it all
 // prompt: false never prompts: an item that needs the master password is
 // an `Err` of "master password required"
 pub fn decrypt_many(

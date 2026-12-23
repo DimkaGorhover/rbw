@@ -9,6 +9,7 @@ mod query;
 mod sidebar;
 mod sort;
 
+use anyhow::Context as _;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -222,7 +223,8 @@ fn real_db_mtime() -> Option<std::time::SystemTime> {
         .ok()
 }
 
-type Folders = anyhow::Result<Vec<(String, String)>>;
+type FolderList = Vec<(String, String)>;
+type Folders = anyhow::Result<FolderList>;
 
 struct Real {
     /// the TUI holds the alternate screen and raw mode
@@ -232,8 +234,22 @@ struct Real {
 }
 
 enum FolderFetch {
-    Running(std::thread::JoinHandle<Folders>),
-    Done(Vec<(String, String)>),
+    /// the running download, and the last list before it
+    Running(std::thread::JoinHandle<Folders>, Option<FolderList>),
+    Done(FolderList),
+}
+
+impl FolderFetch {
+    /// the newest list downloaded so far; never waits
+    fn last(self) -> Option<FolderList> {
+        match self {
+            Self::Done(list) => Some(list),
+            Self::Running(h, old) if h.is_finished() => {
+                h.join().ok().and_then(Result::ok).or(old)
+            }
+            Self::Running(_, old) => old,
+        }
+    }
 }
 
 impl Real {
@@ -243,7 +259,7 @@ impl Real {
         let end = std::time::Instant::now() + max;
         while matches!(
             &*self.folders.borrow(),
-            Some(FolderFetch::Running(h)) if !h.is_finished()
+            Some(FolderFetch::Running(h, _)) if !h.is_finished()
         ) && std::time::Instant::now() < end
         {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -251,8 +267,8 @@ impl Real {
     }
 }
 
-fn start_fetch() -> FolderFetch {
-    FolderFetch::Running(std::thread::spawn(fetch_folders))
+fn start_fetch(old: Option<FolderList>) -> FolderFetch {
+    FolderFetch::Running(std::thread::spawn(fetch_folders), old)
 }
 
 // (id, decrypted name) of every folder
@@ -351,36 +367,37 @@ impl Backend for Real {
         crate::commands::update(id, cipher, old, new)
     }
 
-    fn folders(&self) -> anyhow::Result<Vec<(String, String)>> {
+    fn folders(&self) -> anyhow::Result<(FolderList, bool)> {
         let mut slot = self.folders.borrow_mut();
-        // never block the UI thread: an unfinished fetch is an error now,
-        // and a failed one is not kept, so the next ^N tries again
+        // never block the UI thread: an unfinished fetch gives the old list,
+        // and a failed one is started again
         match slot.take() {
             Some(FolderFetch::Done(list)) => {
                 *slot = Some(FolderFetch::Done(list.clone()));
-                Ok(list)
+                Ok((list, false))
             }
-            Some(FolderFetch::Running(h)) if !h.is_finished() => {
-                *slot = Some(FolderFetch::Running(h));
-                anyhow::bail!("folders are loading")
+            Some(FolderFetch::Running(h, old)) if !h.is_finished() => {
+                *slot = Some(FolderFetch::Running(h, old.clone()));
+                let old = old.context("folders are loading")?;
+                Ok((old, true))
             }
-            Some(FolderFetch::Running(h)) => {
+            Some(FolderFetch::Running(h, old)) => {
                 match h
                     .join()
                     .map_err(|_| anyhow::anyhow!("folder fetch panicked"))
                 {
                     Ok(Ok(list)) => {
                         *slot = Some(FolderFetch::Done(list.clone()));
-                        Ok(list)
+                        Ok((list, false))
                     }
                     Ok(Err(e)) | Err(e) => {
-                        *slot = Some(start_fetch());
-                        Err(e)
+                        *slot = Some(start_fetch(old.clone()));
+                        old.map(|list| (list, true)).ok_or(e)
                     }
                 }
             }
             None => {
-                *slot = Some(start_fetch());
+                *slot = Some(start_fetch(None));
                 anyhow::bail!("folders are loading")
             }
         }
@@ -462,7 +479,9 @@ impl Backend for Real {
     }
 
     fn prefetch_folders(&self) {
-        *self.folders.borrow_mut() = Some(start_fetch());
+        let mut slot = self.folders.borrow_mut();
+        let old = slot.take().and_then(FolderFetch::last);
+        *slot = Some(start_fetch(old));
     }
 
     fn db_mtime(&self) -> Option<std::time::SystemTime> {
@@ -501,6 +520,7 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                     Ok(vec![])
                 }),
+                None,
             ))),
         };
         let start = std::time::Instant::now();
@@ -508,8 +528,63 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_millis(100));
         assert!(matches!(
             *real.folders.borrow(),
-            Some(FolderFetch::Running(_))
+            Some(FolderFetch::Running(..))
         ));
+    }
+
+    fn list(name: &str) -> FolderList {
+        vec![("id".to_string(), name.to_string())]
+    }
+
+    fn fetch(
+        old: Option<FolderList>,
+        download: impl FnOnce() -> Folders + Send + 'static,
+    ) -> FolderFetch {
+        FolderFetch::Running(std::thread::spawn(download), old)
+    }
+
+    fn finished(
+        old: Option<FolderList>,
+        download: impl FnOnce() -> Folders + Send + 'static,
+    ) -> FolderFetch {
+        let f = fetch(old, download);
+        while matches!(&f, FolderFetch::Running(h, _) if !h.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        f
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // it stands in for a download
+    fn slow() -> Folders {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        Ok(list("new"))
+    }
+
+    #[test]
+    fn fetch_keeps_the_last_list() {
+        let o = || Some(list("old"));
+        assert_eq!(
+            finished(o(), || Ok(list("new"))).last(),
+            Some(list("new"))
+        );
+        assert_eq!(finished(o(), || anyhow::bail!("x")).last(), o());
+        assert_eq!(finished(o(), || panic!("x")).last(), o());
+        assert_eq!(fetch(o(), slow).last(), o());
+        assert_eq!(fetch(None, slow).last(), None);
+        assert_eq!(FolderFetch::Done(list("new")).last(), Some(list("new")));
+    }
+
+    #[test]
+    fn folders_offers_the_old_list_while_loading() {
+        let real = Real {
+            screen: Cell::new(false),
+            folders: RefCell::new(Some(fetch(Some(list("old")), slow))),
+        };
+        let start = std::time::Instant::now();
+        for _ in 0..2 {
+            assert_eq!(real.folders().unwrap(), (list("old"), true));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

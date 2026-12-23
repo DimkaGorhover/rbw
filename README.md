@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.8"
+rbw = "tag:v1.26.9"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.8 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.9 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -72,6 +72,8 @@ configuration options:
   or `https://notifications.bitwarden.com/` if no `base_url` is set. The
   official `https://api.bitwarden.com` and `https://api.bitwarden.eu` hosts
   use the matching `notifications.` host instead.
+* `client_cert_path`: A PEM file with a client certificate and its private
+  key, for servers that ask for one. Unset by default.
 * `lock_timeout`: The number of seconds to keep the master keys in memory for
   before requiring the password to be entered again. Defaults to `3600` (one
   hour).

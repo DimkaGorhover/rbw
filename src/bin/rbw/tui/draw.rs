@@ -460,7 +460,8 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
         entry.name.as_str(),
         Style::new().bold(),
     ))];
-    // the cursor field's first and past-the-end line
+    // the cursor field's first and past-the-end line; the last field's
+    // takes in the TOTP row
     let mut cursor = None;
     // each field's first and past-the-end line
     let mut spans = Vec::with_capacity(app.details.len());
@@ -519,6 +520,9 @@ fn draw_details(f: &mut ratatui::Frame, area: Rect, app: &App) {
             ),
             Span::raw(code),
         ]));
+        if app.field_cursor + 1 == app.details.len() {
+            cursor = cursor.map(|(first, _)| (first, lines.len()));
+        }
     }
     let totals = row_totals(&lines, Some(area.width.saturating_sub(2)));
     let height = usize::from(area.height.saturating_sub(2));
@@ -805,7 +809,7 @@ fn draw_generator(
     g: &super::generator::Generator,
     mode: TuiIcons,
 ) -> PopupRows {
-    let [body, keys] = popup(f, area, (48, 14), 2, "Generate password");
+    let [body, keys] = popup(f, area, (48, 16), 2, "Generate password");
     let rows = g.rows();
     let mut lines: Vec<Line> = rows
         .iter()
@@ -1107,6 +1111,41 @@ mod tests {
             }
         }
         assert!(h.fields.iter().any(|f| f.2 == 27));
+    }
+
+    fn totp_app(values: impl IntoIterator<Item = String>) -> App {
+        let mut app = app_with(vec![ListEntry {
+            has_totp: true,
+            ..login("a", "a")
+        }]);
+        app.details = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| Field {
+                label: format!("f{i}"),
+                custom: false,
+                value: FieldValue::Plain(v),
+            })
+            .collect();
+        app.focus = Focus::Details;
+        app
+    }
+
+    #[test]
+    fn totp_row_shows_at_the_last_field() {
+        let mut app = totp_app((0..30).map(|i| format!("v{i}")));
+        app.field_cursor = 29;
+        assert!(render(&app, 100, 24).contains("TOTP: "));
+        app.field_cursor = 28;
+        let shown = render(&app, 100, 24);
+        assert!(shown.contains("f28: ") && !shown.contains("TOTP: "));
+    }
+
+    #[test]
+    fn totp_row_shows_below_a_tall_field() {
+        let app = totp_app([vec!["x"; 60].join("\n")]);
+        app.details_scroll.set(1000);
+        assert!(render(&app, 100, 24).contains("TOTP: "));
     }
 
     #[test]
@@ -1601,6 +1640,7 @@ mod tests {
         app.popup = Some(Popup::Chooser {
             selected: 0,
             folders: vec![],
+            warning: None,
         });
         let shown = render(&app, 80, 20);
         assert!(shown.contains("Login") && shown.contains("Secure note"));
@@ -1762,6 +1802,20 @@ mod tests {
             assert!(render(&app, 100, 30).contains(hint), "{hint}");
         }
         render(&app, 12, 5);
+    }
+
+    #[test]
+    fn generator_shows_the_longest_password() {
+        let mut app = app_with(vec![]);
+        let mut g = Generator::new(rbw::pwgen::Options::default());
+        g.preview = "§".repeat(128).into();
+        g.reveal = true;
+        app.popup = Some(Popup::Form {
+            form: Box::new(Form::new(DraftKind::Login, vec![])),
+            generator: Some(g),
+            edit: None,
+        });
+        assert_eq!(render(&app, 100, 30).matches('§').count(), 128);
     }
 
     fn edit_popup(app: &mut App, kind: DraftKind) {
@@ -1998,6 +2052,7 @@ mod tests {
         app.popup = Some(Popup::Chooser {
             selected: 0,
             folders: vec![],
+            warning: None,
         });
         assert!(!term(&app, 80, 24).backend().cursor_visible());
         open_form(&mut app);

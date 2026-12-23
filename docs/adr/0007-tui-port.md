@@ -65,7 +65,8 @@ protected cipherstring to its entry. Effects, on purpose also on the CLI:
   matches name, user, URIs, folder) and does not prompt for protected
   entries.
 - `DecryptMany` asks at most once per protected entry in the batch. A cancelled
-  or wrong re-prompt fails the whole `DecryptMany`, so no item looks empty.
+  or wrong re-prompt fails the whole `DecryptMany`, so no item looks empty. A
+  vault that locks midway fails the whole `DecryptMany` too.
 - A changed or removed hidden field goes to the password history as
   `name: value`, like a changed password.
 - No-prompt mode: `DecryptMany`, `CopyDecrypted`, `Totp` and `CopyTotp`
@@ -152,12 +153,13 @@ Accepted:
 - The folder list is fetched in a background thread when the TUI starts and
   after each list reload while unlocked, so Ctrl+N opens at once. A reload only
   marks the download as due: it starts after the key is handled (`App::tick`),
-  or when the new-item or edit form asks for the folders, because the reload
-  and the key's own request would otherwise spend the same one-time refresh
-  token. Ctrl+N never waits for the fetch: if the download is not in yet
-  (still running, or failed), the form opens at once with the folders of the
-  listed entries and a "folders: offline list" status. A failed fetch is
-  restarted on that Ctrl+N, so the next one can use the downloaded list.
+  or when the new-item or edit form asks for the folders, because the reload and
+  the key's own request would otherwise spend the same one-time refresh token.
+  Ctrl+N never waits for the fetch: while a download runs, or after it failed,
+  the form opens at once with the last downloaded list and the status "folders:
+  last downloaded list"; without one, with the folders of the listed entries and
+  "folders: offline list". A failed fetch is restarted on that Ctrl+N, so the
+  next one can use the downloaded list.
 - Older builds ignore `password_generator`, but their `rbw config set` drops
   it.
 - A token refresh that fails with a 5xx or timeout cannot be told apart from

@@ -134,6 +134,7 @@ cat >"$T/bin/rbw" <<'EOS'
 #!/bin/bash
 printf '%s\n' "$@" "==" >>"$T/rbw.log"
 [[ "$1" == add ]] && cat >/dev/null && exit 0 # an add always works; its password is on stdin
+[[ "$1" == unlock ]] && exit "${UNLOCK_RC:-0}"
 args=()
 for a in "$@"; do [[ "$a" == -- ]] || args+=("$a"); done
 while IFS='|' read -r want rc reply; do
@@ -189,11 +190,18 @@ check git_env_user_ignored "$(lines password=pw username=alice)|0" "$out|$(grep 
 git_run - "get $U|0|pw" "get -f username $U|0|alice"
 check git_no_user_asked "$(lines password=pw username=alice)" "$out"
 
+export UNLOCK_RC=1
+git_run bob "get $U|0|pw" "get --list-fields $U|0|password"
+rc=$?
+unset UNLOCK_RC
+check git_cancelled_unlock_asks_once "1||1" "$rc|$out|$(grep -cx '==' "$T/rbw.log")"
+
 cat >"$T/bin/pass" <<'EOS'
 #!/bin/bash
 case "$1" in
     git) shift; git -C "$T/store" "$@" ;;
     show)
+        if [[ "$2" == -- ]]; then shift; elif [[ "$2" == -* ]]; then exit 1; fi # as the real pass does
         case "$2" in
             web/empty) ;;
             web/notes) printf '\nonly notes\n' ;;
@@ -210,7 +218,7 @@ pass_run() {
     git init -q "$T/store"
     local f
     for f in "$@"; do
-        mkdir -p "$T/store/$(dirname "$f")"
+        mkdir -p "$T/store/$(dirname -- "$f")"
         : >"$T/store/$f"
     done
     git -C "$T/store" add -A
@@ -226,9 +234,9 @@ stored="$(git -C "$T/store" ls-files -z 'web/caf*' | tr -d '\0')"
 stored="${stored#web/}"
 check pass_nonascii 1 "$(grep -cxF "${stored%.gpg}" "$T/rbw.log")"
 check pass_quote 1 "$(grep -cxF 'a"b' "$T/rbw.log")"
-check pass_top_level_no_user "add email == " "$(grep -o 'add email == ' <<<"$log")"
-check pass_folder_and_uri "add --uri site.com --folder Work site.com me == " \
-    "$(grep -o 'add --uri site.com --folder Work site.com me == ' <<<"$log")"
+check pass_top_level_no_user "add -- email == " "$(grep -o 'add -- email == ' <<<"$log")"
+check pass_folder_and_uri "add --uri=site.com --folder=Work -- site.com me == " \
+    "$(grep -o 'add --uri=site.com --folder=Work -- site.com me == ' <<<"$log")"
 
 pass_run web/a.gpg web/empty.gpg web/notes.gpg web/z.gpg
 check pass_empty_entry_skipped "0|3" "$rc|$(grep -c '^add$' "$T/rbw.log")"
@@ -236,6 +244,11 @@ check pass_notes_only_entry_kept 1 "$(grep -cx notes "$T/rbw.log")"
 
 pass_run web/ok.gpg $'a\nb.gpg'
 check pass_newline_name_stops "1|" "$([[ $rc -ne 0 ]] && echo 1)|$log"
+
+pass_run site.com/-bob.gpg -x.gpg
+check pass_leading_dash 0 "$rc"
+check pass_leading_dash_user 1 "$(grep -o 'add --uri=site.com -- site.com -bob == ' <<<"$log" | wc -l | tr -d ' ')"
+check pass_leading_dash_name 1 "$(grep -o 'add -- -x == ' <<<"$log" | wc -l | tr -d ' ')"
 
 # a store without .git must be refused, not imported as empty
 rm -rf "$T/store" "$T/rbw.log"
@@ -357,5 +370,22 @@ check bash_cursor_in_user "$(lines alice@corp.com alice@home.org)" "$(PT=17 bash
 check bash_cursor_utf8 b "$(bash_complete_line 'rbw get é:' rbw get é :)"
 check bash_cursor_utf8_before_at 'me@example.com' "$(PT=$(ptof 'rbw get -é me') bash_complete_line 'rbw get -é me@e' rbw get -é me @ e)"
 check bash_line_keeps_i mine "$(cat "$T/i")"
+
+printf '%s\n' 'list --archived --fields folder|0|Attic' \
+    'list --archived --fields name,folder|0|old\tAttic' \
+    'list --archived --fields name,folder,user|0|old\tAttic\tann' \
+    'list --fields folder|0|Work' 'list --fields name,folder|0|new\tWork' >"$T/rbw.map"
+check bash_archived_name old "$(bash_complete rbw get --archived '')"
+check bash_archived_user ann "$(bash_complete rbw get --archived old '')"
+check bash_archived_after_name ann "$(bash_complete rbw get old --archived '')"
+check bash_archived_folder Attic "$(bash_complete rbw get --archived --folder '')"
+check bash_not_archived_name new "$(bash_complete rbw get '')"
+if command -v zsh >/dev/null; then
+    check zsh_archived_name old "$(zsh_complete rbw get --archived '')"
+    check zsh_archived_user ann "$(zsh_complete rbw get --archived old '')"
+    check zsh_archived_after_name ann "$(zsh_complete rbw get old --archived '')"
+    check zsh_archived_folder Attic "$(zsh_complete rbw get --archived --folder '')"
+    check zsh_not_archived_name new "$(zsh_complete rbw get '')"
+fi
 
 exit "$failed"

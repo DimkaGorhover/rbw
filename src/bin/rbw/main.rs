@@ -530,64 +530,27 @@ fn main() {
         Opt::GenCompletions { shell } => {
             match shell {
                 CompletionShell::Bash => {
-                    clap_complete::generate(
-                        clap_complete::Shell::Bash,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
+                    completions(clap_complete::Shell::Bash);
                     println!("{}", include_str!("completion/rbw.bash"));
                 }
                 CompletionShell::Fish => {
-                    clap_complete::generate(
-                        clap_complete::Shell::Fish,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
+                    completions(clap_complete::Shell::Fish);
                     println!("{}", include_str!("completion/rbw.fish"));
                 }
                 CompletionShell::Zsh => {
-                    clap_complete::generate(
-                        clap_complete::Shell::Zsh,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
+                    completions(clap_complete::Shell::Zsh);
                     println!("{}", include_str!("completion/rbw.zsh"));
                 }
                 CompletionShell::Powershell => {
-                    clap_complete::generate(
-                        clap_complete::Shell::PowerShell,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
+                    completions(clap_complete::Shell::PowerShell);
                 }
                 CompletionShell::Elvish => {
-                    clap_complete::generate(
-                        clap_complete::Shell::Elvish,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
+                    completions(clap_complete::Shell::Elvish);
                 }
                 CompletionShell::Nushell => {
-                    clap_complete::generate(
-                        clap_complete_nushell::Nushell,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
+                    completions(clap_complete_nushell::Nushell);
                 }
-                CompletionShell::Fig => {
-                    clap_complete::generate(
-                        clap_complete_fig::Fig,
-                        &mut Opt::command(),
-                        "rbw",
-                        &mut std::io::stdout(),
-                    );
-                }
+                CompletionShell::Fig => completions(clap_complete_fig::Fig),
             }
             Ok(())
         }
@@ -598,6 +561,15 @@ fn main() {
         eprintln!("{}", commands::strip_unprintable(&format!("{e:#}")));
         std::process::exit(1);
     }
+}
+
+fn completions(generator: impl clap_complete::Generator) {
+    clap_complete::generate(
+        generator,
+        &mut Opt::command(),
+        "rbw",
+        &mut std::io::stdout(),
+    );
 }
 
 #[cfg(debug_assertions)]

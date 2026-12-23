@@ -14,7 +14,7 @@ fi
 
 pass git ls-files -z | tr '\0' '\n' | grep '\.gpg$' | sed 's/\.gpg$//' | while IFS= read -r entry; do
     printf '%s\n' "$entry"
-    pw=$(pass show "$entry" </dev/null)
+    pw=$(pass show -- "$entry" </dev/null)
     [ -n "$pw" ] || { echo "pass-import: skipped empty entry $entry" >&2; continue; }
 
     case "$entry" in
@@ -30,15 +30,15 @@ pass git ls-files -z | tr '\0' '\n' | grep '\.gpg$' | sed 's/\.gpg$//' | while I
     fi
     if printf '%s\n' "$name" | grep -q '\.'; then
         if [ -z "$folder" ]; then
-            printf '%s\n' "$pw" | rbw add --uri "$name" "$name" ${user:+"$user"}
+            printf '%s\n' "$pw" | rbw add --uri="$name" -- "$name" ${user:+"$user"}
         else
-            printf '%s\n' "$pw" | rbw add --uri "$name" --folder "$folder" "$name" ${user:+"$user"}
+            printf '%s\n' "$pw" | rbw add --uri="$name" --folder="$folder" -- "$name" ${user:+"$user"}
         fi
     else
         if [ -z "$folder" ]; then
-            printf '%s\n' "$pw" | rbw add "$name" ${user:+"$user"}
+            printf '%s\n' "$pw" | rbw add -- "$name" ${user:+"$user"}
         else
-            printf '%s\n' "$pw" | rbw add --folder "$folder" "$name" ${user:+"$user"}
+            printf '%s\n' "$pw" | rbw add --folder="$folder" -- "$name" ${user:+"$user"}
         fi
     fi
 done

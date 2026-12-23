@@ -1677,6 +1677,13 @@ pub fn login_draft(
     }
 }
 
+fn check_folder(folder: Option<&str>) -> anyhow::Result<()> {
+    if folder.is_some_and(|f| f.trim().is_empty()) {
+        anyhow::bail!("folder name is required");
+    }
+    Ok(())
+}
+
 fn check_name(name: &str) -> anyhow::Result<()> {
     if name.trim().is_empty() {
         anyhow::bail!("name is required");
@@ -1731,6 +1738,7 @@ pub fn add(
     folder: Option<&str>,
 ) -> anyhow::Result<()> {
     check_name(name)?;
+    check_folder(folder)?;
     unlock()?;
 
     let contents = rbw::edit::edit("", HELP_PW, false)?;
@@ -1867,6 +1875,7 @@ pub fn generate(
 ) -> anyhow::Result<()> {
     if let Some(name) = name {
         check_name(name)?;
+        check_folder(folder)?;
         unlock()?;
     }
 
@@ -3677,6 +3686,16 @@ mod test {
     #[test]
     fn piped_notes_replace() {
         assert_eq!(merged_notes(Some("n2".into()), "n1", true), "n2");
+    }
+
+    #[test]
+    fn test_check_folder() {
+        assert!(check_folder(None).is_ok());
+        assert!(check_folder(Some("work")).is_ok());
+        for f in ["", " ", "\t "] {
+            let e = check_folder(Some(f)).unwrap_err();
+            assert_eq!(e.to_string(), "folder name is required");
+        }
     }
 
     #[test]

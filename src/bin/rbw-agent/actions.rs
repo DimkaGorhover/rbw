@@ -614,10 +614,7 @@ async fn login_success(
 
     match res {
         Ok((keys, org_keys)) => {
-            let mut state = state.lock().await;
-            state.priv_key = Some(keys);
-            state.org_keys = Some(org_keys);
-            state.set_timeout();
+            unlock_success(state, keys, org_keys).await;
         }
         Err(e) => return Err(e).context("failed to unlock database"),
     }
@@ -956,7 +953,7 @@ async fn try_key_unlock(
             .ok()
         })
         .context("the security key could not unlock this vault")?;
-    unlock_success(state, keys, org_keys).await?;
+    unlock_success(state, keys, org_keys).await;
     Ok(())
 }
 
@@ -1094,7 +1091,8 @@ async fn finish_passkey_login(
             .await?
         }
     };
-    unlock_success(state, keys, org_keys).await
+    unlock_success(state, keys, org_keys).await;
+    Ok(())
 }
 
 async fn unlock_state(
@@ -1198,7 +1196,7 @@ async fn unlock_state(
             None,
         )
         .await?;
-        unlock_success(state, keys, org_keys).await?;
+        unlock_success(state, keys, org_keys).await;
     }
 
     Ok(())
@@ -1224,12 +1222,11 @@ async fn unlock_success(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     keys: rbw::locked::Keys,
     org_keys: std::collections::HashMap<String, rbw::locked::Keys>,
-) -> anyhow::Result<()> {
+) {
     let mut state = state.lock().await;
     state.priv_key = Some(keys);
     state.org_keys = Some(org_keys);
     state.set_timeout();
-    Ok(())
 }
 
 pub async fn lock(
@@ -1653,13 +1650,14 @@ pub async fn decrypt(
     let plaintext =
         decrypt_cipher(state, environment, cipherstring, entry_key, org_id)
             .await?;
-    respond_decrypt(sock, plaintext.to_string()).await?;
+    sock.send(&rbw::protocol::Response::Decrypt {
+        plaintext: plaintext.to_string(),
+    })
+    .await?;
 
     Ok(())
 }
 
-// a cancelled prompt or a wrong master password fails the whole request, so an
-// item can't look empty
 fn stops_batch(e: &anyhow::Error) -> bool {
     e.downcast_ref::<PromptCancelled>().is_some()
         || matches!(
@@ -1668,12 +1666,15 @@ fn stops_batch(e: &anyhow::Error) -> bool {
         )
 }
 
+// a cancelled prompt, a wrong master password or a vault that locked midway
+// fails the whole request, so an item can't look empty
 fn batch_item(
     res: anyhow::Result<zeroize::Zeroizing<String>>,
+    locked: bool,
 ) -> anyhow::Result<Result<String, String>> {
     match res {
         Ok(p) => Ok(Ok(p.to_string())),
-        Err(e) if stops_batch(&e) => Err(e),
+        Err(e) if locked || stops_batch(&e) => Err(e),
         Err(e) => Ok(Err(format!("{e:#}"))),
     }
 }
@@ -1695,7 +1696,8 @@ pub async fn decrypt_many(
     for item in items {
         let res =
             decrypt_item(state.clone(), environment, item, prompt).await;
-        plaintexts.push(batch_item(res)?);
+        let locked = res.is_err() && state.lock().await.needs_unlock();
+        plaintexts.push(batch_item(res, locked)?);
     }
     sock.send(&rbw::protocol::Response::DecryptMany { plaintexts })
         .await?;
@@ -1874,7 +1876,8 @@ pub async fn encrypt(
     // Release the lock before the socket write, which a stalled client can block.
     drop(state);
 
-    respond_encrypt(sock, cipherstring).await?;
+    sock.send(&rbw::protocol::Response::Encrypt { cipherstring })
+        .await?;
 
     Ok(())
 }
@@ -1952,26 +1955,6 @@ pub async fn version(sock: &mut crate::sock::Sock) -> anyhow::Result<()> {
 
 async fn respond_ack(sock: &mut crate::sock::Sock) -> anyhow::Result<()> {
     sock.send(&rbw::protocol::Response::Ack).await?;
-
-    Ok(())
-}
-
-async fn respond_decrypt(
-    sock: &mut crate::sock::Sock,
-    plaintext: String,
-) -> anyhow::Result<()> {
-    sock.send(&rbw::protocol::Response::Decrypt { plaintext })
-        .await?;
-
-    Ok(())
-}
-
-async fn respond_encrypt(
-    sock: &mut crate::sock::Sock,
-    cipherstring: String,
-) -> anyhow::Result<()> {
-    sock.send(&rbw::protocol::Response::Encrypt { cipherstring })
-        .await?;
 
     Ok(())
 }
@@ -2363,8 +2346,7 @@ mod tests {
             keys,
             std::collections::HashMap::new(),
         )
-        .await
-        .unwrap();
+        .await;
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
             timer_r.recv(),
@@ -2507,11 +2489,22 @@ mod tests {
     }
 
     #[test]
+    fn batch_item_stops_when_locked() {
+        use super::batch_item;
+        let bad = || Err(anyhow::anyhow!("no keys"));
+        assert!(batch_item(bad(), true).is_err());
+        assert_eq!(batch_item(bad(), false).unwrap(), Err("no keys".into()));
+        let ok = || Ok(zeroize::Zeroizing::new("v".to_string()));
+        assert_eq!(batch_item(ok(), true).unwrap(), Ok("v".into()));
+        assert_eq!(batch_item(ok(), false).unwrap(), Ok("v".into()));
+    }
+
+    #[test]
     fn batch_item_stops_on_cancel() {
         use super::batch_item;
         let e =
             Err(anyhow::anyhow!("pinentry failed").context(PromptCancelled));
-        let e = batch_item(e).unwrap_err();
+        let e = batch_item(e, false).unwrap_err();
         assert!(
             format!("{e:#}").starts_with("master password prompt cancelled")
         );
@@ -2523,18 +2516,19 @@ mod tests {
         let e = rbw::error::Error::IncorrectPassword {
             message: "x".into(),
         };
-        assert!(batch_item(Err(anyhow::Error::new(e))).is_err());
+        assert!(batch_item(Err(anyhow::Error::new(e)), false).is_err());
     }
 
     #[test]
     fn batch_item_keeps_other_errors() {
         use super::batch_item;
         assert_eq!(
-            batch_item(Err(anyhow::anyhow!("other"))).unwrap(),
+            batch_item(Err(anyhow::anyhow!("other")), false).unwrap(),
             Err("other".to_string())
         );
         assert_eq!(
-            batch_item(Ok(zeroize::Zeroizing::new("v".to_string()))).unwrap(),
+            batch_item(Ok(zeroize::Zeroizing::new("v".to_string())), false)
+                .unwrap(),
             Ok("v".to_string())
         );
     }

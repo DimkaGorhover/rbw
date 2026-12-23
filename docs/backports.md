@@ -123,3 +123,4 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | pschmitt | 78b5c17e | Edits drop item fields rbw doesn't model | P1 | skipped | — | Covered by 6604982: edit changes only the fields it owns in the server's JSON ([ADR 0003](adr/0003-raw-cipher-edit.md)) |
 | neumannt | ae179b4 | Cargo `--locked`, actions pinned by SHA, read-only CI token | P1 | skipped | — | CI removed ([ADR 0005](adr/0005-source-only-distribution.md)), so no workflows to pin; `--locked` is not in `mise.toml` either |
 | own | audit 2026-12-19 | Audit 10 fixes: see the 1.26.8 section of the changelog | P0 | taken | 919e28f..89abf36 | [audit](superpowers/specs/2026-12-19-repo-audit-10.md) |
+| own | audit 2026-12-23 | Audit 11 fixes: see the 1.26.9 section of the changelog | P0 | taken | c120376..27c975f | [audit](superpowers/specs/2026-12-23-repo-audit-11.md) |
