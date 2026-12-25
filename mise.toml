@@ -94,8 +94,9 @@ run = "trivy fs --scanners vuln,misconfig,secret --skip-dirs target,.worktrees -
 description = "build docs with warnings as errors and run doc tests"
 dir = "{{config_root}}"
 env = { RUSTDOCFLAGS = "-Dwarnings" }
+# --no-deps: only our docs matter here, and rustdoc under mbx fails on the full set
 run = [
-    "cargo doc --all-features",
+    "cargo doc --all-features --no-deps",
     "cargo test --doc --all-features",
 ]
 
