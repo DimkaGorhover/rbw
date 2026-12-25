@@ -1,4 +1,4 @@
-use std::{fmt::Write as _, io::Write as _, os::unix::ffi::OsStrExt as _};
+use std::{fmt::Write as _, os::unix::ffi::OsStrExt as _};
 
 use anyhow::Context as _;
 
@@ -861,7 +861,10 @@ impl DecryptedCipher {
     fn display_json(&self, desc: &str) -> anyhow::Result<()> {
         let json = serde_json::to_string_pretty(&self)
             .context(format!("failed to write entry '{desc}' to stdout"))?;
-        println!("{}", raw_json(&json, stdout_is_terminal()));
+        write_line(
+            &mut std::io::stdout(),
+            &raw_json(&json, stdout_is_terminal()),
+        )?;
 
         Ok(())
     }
@@ -1210,8 +1213,11 @@ fn config_or_new(
     }
 }
 
-pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
-    let mut config = config_or_new(rbw::config::Config::load())?;
+fn set_key(
+    config: &mut rbw::config::Config,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<()> {
     match key {
         "email" => config.email = Some(value.to_string()),
         "sso_id" => config.sso_id = Some(value.to_string()),
@@ -1229,11 +1235,11 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
             let timeout = value
                 .parse()
                 .context("failed to parse value for lock_timeout")?;
-            if timeout == 0 {
-                log::error!("lock_timeout must be greater than 0");
-            } else {
-                config.lock_timeout = timeout;
-            }
+            anyhow::ensure!(
+                timeout != 0,
+                "lock_timeout must be greater than 0"
+            );
+            config.lock_timeout = timeout;
         }
         "sync_interval" => {
             let interval = value
@@ -1259,6 +1265,44 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
         }
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
     }
+
+    Ok(())
+}
+
+fn unset_key(
+    config: &mut rbw::config::Config,
+    key: &str,
+) -> anyhow::Result<()> {
+    match key {
+        "email" => config.email = None,
+        "sso_id" => config.sso_id = None,
+        "base_url" => config.base_url = None,
+        "identity_url" => config.identity_url = None,
+        "ui_url" => config.ui_url = None,
+        "notifications_url" => config.notifications_url = None,
+        "client_cert_path" => config.client_cert_path = None,
+        "lock_timeout" => {
+            config.lock_timeout = rbw::config::default_lock_timeout();
+        }
+        "sync_interval" => {
+            config.sync_interval = rbw::config::default_sync_interval();
+        }
+        "pinentry" => config.pinentry = rbw::config::default_pinentry(),
+        "fido2_unlock" => config.fido2_unlock = false,
+        "tui_icons" => config.tui_icons = rbw::config::TuiIcons::default(),
+        "tui_sort" => config.tui_sort = rbw::config::TuiSort::default(),
+        _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
+    }
+
+    Ok(())
+}
+
+fn change_config(
+    key: &str,
+    change: impl FnOnce(&mut rbw::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut config = config_or_new(rbw::config::Config::load())?;
+    change(&mut config)?;
     config.save()?;
 
     // drop in-memory keys, since they will be different if the email or url
@@ -1273,37 +1317,12 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
+    change_config(key, |config| set_key(config, key, value))
+}
+
 pub fn config_unset(key: &str) -> anyhow::Result<()> {
-    let mut config = config_or_new(rbw::config::Config::load())?;
-    match key {
-        "email" => config.email = None,
-        "sso_id" => config.sso_id = None,
-        "base_url" => config.base_url = None,
-        "identity_url" => config.identity_url = None,
-        "ui_url" => config.ui_url = None,
-        "notifications_url" => config.notifications_url = None,
-        "client_cert_path" => config.client_cert_path = None,
-        "lock_timeout" => {
-            config.lock_timeout = rbw::config::default_lock_timeout();
-        }
-        "pinentry" => config.pinentry = rbw::config::default_pinentry(),
-        "fido2_unlock" => config.fido2_unlock = false,
-        "tui_icons" => config.tui_icons = rbw::config::TuiIcons::default(),
-        "tui_sort" => config.tui_sort = rbw::config::TuiSort::default(),
-        _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
-    }
-    config.save()?;
-
-    // drop in-memory keys, since they will be different if the email or url
-    // changed. not using lock() because we don't want to require the agent to
-    // be running (since this may be the user running `rbw config set
-    // base_url` as the first operation), and stop_agent() already handles the
-    // agent not running case gracefully.
-    if stops_agent(key) {
-        stop_agent()?;
-    }
-
-    Ok(())
+    change_config(key, |config| unset_key(config, key))
 }
 
 fn clipboard_store(val: &str) -> anyhow::Result<()> {
@@ -1468,6 +1487,17 @@ fn list_row(entry: &DecryptedListCipher, fields: &[ListField]) -> String {
     values.join("\t")
 }
 
+fn write_line(
+    w: &mut impl std::io::Write,
+    line: &str,
+) -> std::io::Result<()> {
+    // a reader that closes the pipe early is not an error
+    match writeln!(w, "{line}") {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        res => res,
+    }
+}
+
 fn print_entry_list(
     entries: &[DecryptedListCipher],
     fields: &[ListField],
@@ -1476,21 +1506,16 @@ fn print_entry_list(
     if raw {
         let json = serde_json::to_string_pretty(&entries)
             .context("failed to write entries to stdout".to_string())?;
-        println!("{}", raw_json(&json, stdout_is_terminal()));
+        write_line(
+            &mut std::io::stdout(),
+            &raw_json(&json, stdout_is_terminal()),
+        )?;
     } else {
         for entry in entries {
-            // write to stdout but don't panic when pipe get's closed
-            // this happens when piping stdout in a shell
-            match writeln!(
+            write_line(
                 &mut std::io::stdout(),
-                "{}",
-                for_terminal(&list_row(entry, fields))
-            ) {
-                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
-                    Ok(())
-                }
-                res => res,
-            }?;
+                &for_terminal(&list_row(entry, fields)),
+            )?;
         }
     }
 
@@ -3115,6 +3140,26 @@ mod test {
     use super::*;
 
     #[test]
+    fn test_write_line_ignores_only_a_closed_pipe() {
+        struct Fails(std::io::ErrorKind);
+        impl std::io::Write for Fails {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        use std::io::ErrorKind::{BrokenPipe, StorageFull};
+        assert!(write_line(&mut Fails(BrokenPipe), "x").is_ok());
+        let e = write_line(&mut Fails(StorageFull), "x").unwrap_err();
+        assert_eq!(e.kind(), StorageFull);
+        let mut out = vec![];
+        write_line(&mut out, "[]").unwrap();
+        assert_eq!(out, b"[]\n");
+    }
+
+    #[test]
     fn sync_warning_names_the_error() {
         let w =
             sync_warning(Err(anyhow::anyhow!("net\x1b[31m down"))).unwrap();
@@ -3410,6 +3455,54 @@ mod test {
             file,
         }))
         .is_err());
+    }
+
+    #[test]
+    fn test_every_config_key_sets_and_unsets() {
+        let json = |c: &rbw::config::Config| serde_json::to_value(c).unwrap();
+        let values = [
+            ("email", "a@b.c"),
+            ("sso_id", "org"),
+            ("base_url", "https://b.example"),
+            ("identity_url", "https://i.example"),
+            ("ui_url", "https://u.example"),
+            ("notifications_url", "https://n.example"),
+            ("client_cert_path", "/c.pem"),
+            ("lock_timeout", "60"),
+            ("sync_interval", "0"),
+            ("pinentry", "pinentry-x"),
+            ("fido2_unlock", "true"),
+            ("tui_icons", "nerd"),
+            ("tui_sort", "usage"),
+        ];
+        let default = json(&rbw::config::Config::new());
+        // the keys come from the config itself: a new serialized field
+        // can't be forgotten
+        for key in default.as_object().unwrap().keys() {
+            let value = values
+                .iter()
+                .find(|(k, _)| k == key)
+                .unwrap_or_else(|| panic!("no test value for {key}"))
+                .1;
+            let mut c = rbw::config::Config::new();
+            set_key(&mut c, key, value).unwrap();
+            assert_ne!(json(&c)[key], default[key], "{key}");
+            unset_key(&mut c, key).unwrap();
+            assert_eq!(json(&c), default, "{key}");
+        }
+    }
+
+    #[test]
+    fn test_config_key_errors() {
+        let mut c = rbw::config::Config::new();
+        set_key(&mut c, "lock_timeout", "60").unwrap();
+        let e = set_key(&mut c, "lock_timeout", "0").unwrap_err();
+        assert_eq!(e.to_string(), "lock_timeout must be greater than 0");
+        assert!(set_key(&mut c, "lock_timeout", "abc").is_err());
+        assert!(set_key(&mut c, "lock_timeout", "-1").is_err());
+        assert_eq!(c.lock_timeout, 60);
+        assert!(set_key(&mut c, "nope", "x").is_err());
+        assert!(unset_key(&mut c, "nope").is_err());
     }
 
     #[test]

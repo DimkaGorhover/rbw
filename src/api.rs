@@ -46,6 +46,25 @@ impl std::fmt::Display for UriMatchType {
     }
 }
 
+fn number_or_text<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: TryFrom<u64, Error = Error> + std::str::FromStr<Err = Error>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Code {
+        Number(u64),
+        Text(String),
+    }
+
+    match serde::Deserialize::deserialize(d)? {
+        Code::Number(n) => T::try_from(n),
+        Code::Text(s) => s.parse(),
+    }
+    .map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum TwoFactorProviderType {
     Authenticator = 0,
@@ -87,40 +106,7 @@ impl<'de> serde::Deserialize<'de> for TwoFactorProviderType {
     where
         D: serde::Deserializer<'de>,
     {
-        struct TwoFactorProviderTypeVisitor;
-        impl serde::de::Visitor<'_> for TwoFactorProviderTypeVisitor {
-            type Value = TwoFactorProviderType;
-
-            fn expecting(
-                &self,
-                formatter: &mut std::fmt::Formatter,
-            ) -> std::fmt::Result {
-                formatter.write_str("two factor provider id")
-            }
-
-            fn visit_str<E>(
-                self,
-                value: &str,
-            ) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                value.parse().map_err(serde::de::Error::custom)
-            }
-
-            fn visit_u64<E>(
-                self,
-                value: u64,
-            ) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                std::convert::TryFrom::try_from(value)
-                    .map_err(serde::de::Error::custom)
-            }
-        }
-
-        deserializer.deserialize_any(TwoFactorProviderTypeVisitor)
+        number_or_text(deserializer)
     }
 }
 
@@ -148,17 +134,12 @@ impl std::str::FromStr for TwoFactorProviderType {
     type Err = Error;
 
     fn from_str(ty: &str) -> Result<Self> {
-        match ty {
-            "0" => Ok(Self::Authenticator),
-            "1" => Ok(Self::Email),
-            "2" => Ok(Self::Duo),
-            "3" => Ok(Self::Yubikey),
-            "4" => Ok(Self::U2f),
-            "5" => Ok(Self::Remember),
-            "6" => Ok(Self::OrganizationDuo),
-            "7" => Ok(Self::WebAuthn),
-            _ => Err(Error::InvalidTwoFactorProvider { ty: ty.to_string() }),
-        }
+        ty.parse::<u64>()
+            .ok()
+            .and_then(|n| Self::try_from(n).ok())
+            .ok_or_else(|| Error::InvalidTwoFactorProvider {
+                ty: ty.to_string(),
+            })
     }
 }
 
@@ -173,40 +154,7 @@ impl<'de> serde::Deserialize<'de> for KdfType {
     where
         D: serde::Deserializer<'de>,
     {
-        struct KdfTypeVisitor;
-        impl serde::de::Visitor<'_> for KdfTypeVisitor {
-            type Value = KdfType;
-
-            fn expecting(
-                &self,
-                formatter: &mut std::fmt::Formatter,
-            ) -> std::fmt::Result {
-                formatter.write_str("kdf id")
-            }
-
-            fn visit_str<E>(
-                self,
-                value: &str,
-            ) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                value.parse().map_err(serde::de::Error::custom)
-            }
-
-            fn visit_u64<E>(
-                self,
-                value: u64,
-            ) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                std::convert::TryFrom::try_from(value)
-                    .map_err(serde::de::Error::custom)
-            }
-        }
-
-        deserializer.deserialize_any(KdfTypeVisitor)
+        number_or_text(deserializer)
     }
 }
 
@@ -228,11 +176,10 @@ impl std::str::FromStr for KdfType {
     type Err = Error;
 
     fn from_str(ty: &str) -> Result<Self> {
-        match ty {
-            "0" => Ok(Self::Pbkdf2),
-            "1" => Ok(Self::Argon2id),
-            _ => Err(Error::InvalidKdfType { ty: ty.to_string() }),
-        }
+        ty.parse::<u64>()
+            .ok()
+            .and_then(|n| Self::try_from(n).ok())
+            .ok_or_else(|| Error::InvalidKdfType { ty: ty.to_string() })
     }
 }
 
@@ -1471,11 +1418,11 @@ impl Client {
         let code_challenge =
             crate::base64::encode_url_safe_no_pad(hasher.finalize());
 
-        let port = find_free_port(8065, 8070).await?;
-
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .map_err(|e| Error::CreateSSOCallbackServer { err: e })?;
+        let listener = bind_free_port(8065, 8070).await?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| Error::CreateSSOCallbackServer { err: e })?
+            .port();
 
         let callback_server =
             start_sso_callback_server(listener, state.as_str());
@@ -1483,7 +1430,8 @@ impl Client {
         let callback_url =
             "http://localhost:".to_string() + port.to_string().as_str();
 
-        open::that(
+        // open::that may wait for the browser and block the callback
+        open::that_detached(
             self.ui_url.clone()
                 + "/#/sso?clientId="
                 + "cli"
@@ -1784,13 +1732,15 @@ fn apikey_str(bytes: &[u8]) -> Result<String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| Error::IncorrectApiKey)
 }
 
-async fn find_free_port(bottom: u16, top: u16) -> Result<u16> {
+async fn bind_free_port(
+    bottom: u16,
+    top: u16,
+) -> Result<tokio::net::TcpListener> {
     for port in bottom..=top {
-        if tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .is_ok()
+        if let Ok(listener) =
+            tokio::net::TcpListener::bind(("127.0.0.1", port)).await
         {
-            return Ok(port);
+            return Ok(listener);
         }
     }
 
@@ -2807,9 +2757,39 @@ mod test {
             .await
             .unwrap();
         let p = l.local_addr().unwrap().port();
-        assert!(find_free_port(p, p).await.is_err());
+        assert!(bind_free_port(p, p).await.is_err());
         drop(l);
         // an exclusive p..p range would be empty, so this proves the top is inclusive
-        assert_eq!(find_free_port(p, p).await.unwrap(), p);
+        let l = bind_free_port(p, p).await.unwrap();
+        assert_eq!(l.local_addr().unwrap().port(), p);
+    }
+
+    #[test]
+    fn type_codes_read_from_number_or_text() {
+        fn read<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
+            serde_json::from_str(json).ok()
+        }
+        for json in ["7", "\"7\""] {
+            let got = read::<TwoFactorProviderType>(json);
+            assert_eq!(got, Some(TwoFactorProviderType::WebAuthn), "{json}");
+        }
+        for json in ["1", "\"1\""] {
+            assert_eq!(read(json), Some(KdfType::Argon2id), "{json}");
+        }
+        let huge = format!("\"{}\"", "9".repeat(40));
+        for json in ["8", "\"8\"", "\"x\"", "\"\"", "-1", "null", &huge] {
+            assert_eq!(read::<TwoFactorProviderType>(json), None, "{json}");
+            assert_eq!(read::<KdfType>(json), None, "{json}");
+        }
+        for kdf in [KdfType::Pbkdf2, KdfType::Argon2id] {
+            let text = serde_json::to_string(&kdf).unwrap();
+            assert_eq!(read(&text), Some(kdf), "{text}");
+        }
+        let e = "x".parse::<KdfType>().unwrap_err();
+        assert!(matches!(e, Error::InvalidKdfType { ty } if ty == "x"));
+        let e = "8".parse::<TwoFactorProviderType>().unwrap_err();
+        assert!(
+            matches!(e, Error::InvalidTwoFactorProvider { ty } if ty == "8")
+        );
     }
 }

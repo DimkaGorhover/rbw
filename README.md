@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.9"
+rbw = "tag:v1.26.10"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.9 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.10 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -65,8 +65,10 @@ configuration options:
   `https://identity.bitwarden.com/` if no `base_url` is set. The official
   `https://api.bitwarden.com` and `https://api.bitwarden.eu` hosts use the
   matching `identity.` host instead.
-* `ui_url`: The URL of the Bitwarden UI to use. If unset,
-  will default to `https://vault.bitwarden.com/`.
+* `ui_url`: The URL of the Bitwarden UI to use. If unset, will use the
+  configured `base_url`, or `https://vault.bitwarden.com/` if no `base_url` is
+  set. The official `https://api.bitwarden.com` and `https://api.bitwarden.eu`
+  hosts use the matching `vault.` host instead.
 * `notifications_url`: The URL of the Bitwarden notifications server to use.
   If unset, will use the `/notifications` path on the configured `base_url`,
   or `https://notifications.bitwarden.com/` if no `base_url` is set. The

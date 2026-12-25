@@ -26,7 +26,7 @@ check() {
 cat >"$T/bin/secret-tool" <<'EOS'
 #!/bin/bash
 case "$1" in
-    lookup) if [[ -e "$T/secret" ]]; then cat "$T/secret"; else exit 1; fi ;;
+    lookup) [[ -n "${LOOKUP_RC:-}" ]] && exit "$LOOKUP_RC"; if [[ -e "$T/secret" ]]; then cat "$T/secret"; else exit 1; fi ;;
     store) [[ -n "${STORE_RC:-}" ]] && exit "$STORE_RC"; cat >"$T/secret" ;;
 esac
 EOS
@@ -103,6 +103,12 @@ keyring_run "$(lines "$MASTER" GETPIN BYE)" - 'D pw' OK 2>"$T/stderr"
 unset STORE_RC
 check keyring_store_fails_still_answers "$(lines OK OK 'D pw' OK)|none|0" "$out|$(secret)|$rc"
 check keyring_store_fails_says_so 1 "$(grep -c 'could not save the password' "$T/stderr")"
+
+export LOOKUP_RC=127 STORE_RC=127
+keyring_run "$(lines "$MASTER" GETPIN BYE)" - 'D pw' OK 2>"$T/stderr"
+unset LOOKUP_RC STORE_RC
+check keyring_no_secret_tool "$(lines OK OK 'D pw' OK)|yes|0|1" \
+    "$out|$(pinentry_called)|$rc|$(grep -c 'could not save the password' "$T/stderr")"
 
 help_out="$(env -u XDG_CONFIG_HOME HOME=/h "$ROOT/bin/rbw-pinentry-keyring" --help)"
 help_rc=$?

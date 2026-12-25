@@ -124,3 +124,4 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | neumannt | ae179b4 | Cargo `--locked`, actions pinned by SHA, read-only CI token | P1 | skipped | — | CI removed ([ADR 0005](adr/0005-source-only-distribution.md)), so no workflows to pin; `--locked` is not in `mise.toml` either |
 | own | audit 2026-12-19 | Audit 10 fixes: see the 1.26.8 section of the changelog | P0 | taken | 6f02785 | [audit](superpowers/specs/2026-12-19-repo-audit-10.md) |
 | own | audit 2026-12-23 | Audit 11 fixes: see the 1.26.9 section of the changelog | P0 | taken | e90ccf0 | [audit](superpowers/specs/2026-12-23-repo-audit-11.md) |
+| own | audit 2026-12-25 | Audit 12 fixes: see the 1.26.10 section of the changelog | P0 | taken | c1c30a4^..d499f5e | [audit](superpowers/specs/2026-12-25-repo-audit-12.md) |

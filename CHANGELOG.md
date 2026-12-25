@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.26.10] - 2026-12-25
+
+## 🐛 Fixed
+
+* 🌐 SSO login:
+  * on Linux it no longer waits for the browser to close when `rbw` had to start
+    the browser itself;
+  * it no longer fails when another program takes the local port just before the
+    browser opens.
+* ⚙️ `rbw config unset sync_interval` works. It used to say
+  `invalid config key`.
+* 📤 `rbw list --raw`, `rbw search --raw` and `rbw get --raw` no longer crash when
+  the reader stops early, as in `rbw list --raw | head -1`.
+* 🔑 `rbw-pinentry-keyring` asks for the master password when `secret-tool` is not
+  installed. It used to send an empty password first.
+
+## 🔄 Changed
+
+* ⏱️ `rbw config set lock_timeout 0` fails with an error and changes nothing. It
+  used to print the error, lock the vault and exit with code 0.
+* 🌐 When the program that opens the browser fails only after a moment, SSO login
+  ends after the 5-minute limit. It used to fail at once.
+
+## 📚 Documentation
+
+* 📖 README: `ui_url` follows `base_url` when that is set.
+
 ## [1.26.9] - 2026-12-23
 
 ## 🐛 Fixed
