@@ -1409,6 +1409,13 @@ fn apply_sync(db: &mut rbw::db::Db, data: rbw::api::SyncData) {
     db.protected_org_keys = data.protected_org_keys;
     db.entries = data.entries;
     db.prf_options = data.prf_options;
+    // the key is wrapped with these settings, so they change together
+    if let Some(kdf) = data.kdf {
+        db.kdf = Some(kdf.kdf);
+        db.iterations = Some(kdf.iterations);
+        db.memory = kdf.memory;
+        db.parallelism = kdf.parallelism;
+    }
     db.archive_aware = true;
     db.favorites_synced = true;
 }
@@ -2429,6 +2436,55 @@ mod tests {
         assert!(db.refresh_token_rejected);
     }
 
+    fn sync_data() -> rbw::api::SyncData {
+        rbw::api::SyncData {
+            protected_key: "k".to_string(),
+            protected_private_key: "p".to_string(),
+            protected_org_keys: std::collections::HashMap::new(),
+            entries: vec![],
+            prf_options: vec![],
+            kdf: None,
+        }
+    }
+
+    #[test]
+    fn sync_replaces_kdf_settings() {
+        let settings = |db: &rbw::db::Db| {
+            (db.kdf, db.iterations, db.memory, db.parallelism)
+        };
+        let argon = (
+            Some(rbw::api::KdfType::Argon2id),
+            Some(4),
+            Some(64),
+            Some(3),
+        );
+        let mut db = rbw::db::Db {
+            kdf: argon.0,
+            iterations: argon.1,
+            memory: argon.2,
+            parallelism: argon.3,
+            ..rbw::db::Db::default()
+        };
+        apply_sync(&mut db, sync_data());
+        assert_eq!(settings(&db), argon);
+        apply_sync(
+            &mut db,
+            rbw::api::SyncData {
+                kdf: Some(rbw::api::KdfSettings {
+                    kdf: rbw::api::KdfType::Pbkdf2,
+                    iterations: 700_000,
+                    memory: None,
+                    parallelism: None,
+                }),
+                ..sync_data()
+            },
+        );
+        assert_eq!(
+            settings(&db),
+            (Some(rbw::api::KdfType::Pbkdf2), Some(700_000), None, None)
+        );
+    }
+
     #[test]
     fn sync_replaces_prf_options() {
         let opt = |id: &str| rbw::db::PrfOption {
@@ -2443,11 +2499,8 @@ mod tests {
         apply_sync(
             &mut db,
             rbw::api::SyncData {
-                protected_key: "k".to_string(),
-                protected_private_key: "p".to_string(),
-                protected_org_keys: std::collections::HashMap::new(),
-                entries: vec![],
                 prf_options: vec![opt("new")],
+                ..sync_data()
             },
         );
         assert_eq!(db.prf_options, vec![opt("new")]);

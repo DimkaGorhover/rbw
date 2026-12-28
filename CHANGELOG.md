@@ -1,5 +1,51 @@
 # Changelog
 
+## [1.26.11] - 2026-12-28
+
+## 🐛 Fixed
+
+* 🔑 Changing the encryption key settings (KDF) in the web vault no longer locks
+  you out. `rbw` kept the old settings after a sync and then refused the right
+  master password.
+  * If you are locked out already, run `rbw sync` once after the update.
+  * A server that does not send these settings with a sync, such as an older
+    Vaultwarden, still needs `rbw purge` and a new login.
+* 📝 `rbw add` and `rbw edit` no longer save the help text of the editor as the
+  password when you delete the empty first line.
+* 🗑️ `rbw rm` no longer fails with an outdated login token when finding the item
+  started a sync.
+* 📁 `rbw get`, `rbw code`, `rbw history`, `rbw edit`, `rbw rm` and `rbw search`
+  find an item whose folder name can't be decrypted. It counts as an item
+  without a folder, and a warning is printed.
+* 🖥️ `rbw tui` no longer shows log lines on top of the screen, for example when
+  the server answers with an error page.
+* 🐚 Shell completion of `rbw get`:
+  * zsh offers vault items on the first Tab of a new shell when the completion is
+    installed as a `_rbw` file. Create that file again after the update;
+  * bash understands `--folder=NAME` when it gets it as one word, as on macOS, and
+    no longer offers item names after `--field=`;
+  * names that look like numbers, such as `7` and `007`, are no longer mixed up,
+    and an item or folder named `0` works.
+* 🔑 The help of `rbw-pinentry-keyring` names the config file of the profile in
+  `RBW_PROFILE`.
+
+## 🔄 Changed
+
+* 👤 An empty user or `--folder ""` finds only an item without one. `rbw get`,
+  `rbw code` and `rbw history` used to accept any user or folder then, and could
+  return the password of another account. `rbw rm` and `rbw edit` used to find
+  nothing.
+* 🌐 An item saved with `http://` is found for the `https://` address when no
+  other item matches, also by `git-credential-rbw`. It is never the other way
+  round. When you name a user and there is an `https://` item without a user, the
+  `http://` items are not tried.
+
+## 📚 Documentation
+
+* 📖 README: live updates do not send the client certificate of
+  `client_cert_path`. With a server that requires it, changes arrive with the
+  regular sync.
+
 ## [1.26.10] - 2026-12-25
 
 ## 🐛 Fixed

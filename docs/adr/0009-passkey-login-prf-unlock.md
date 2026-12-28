@@ -82,4 +82,6 @@ hmac-secret), as the Bitwarden web vault does. The design is in
   cloud US with a YubiKey.
 - Several passkeys on one key may return no PRF secret; unlock then falls
   back to the password.
-- KDF settings are still not refreshed from sync (pre-existing).
+- A sync stores the KDF settings together with the key (since 1.26.11); a
+  server that doesn't send them, such as an older Vaultwarden, still needs
+  `rbw purge` and a new login after they change.

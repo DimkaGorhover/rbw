@@ -509,6 +509,49 @@ struct SyncResUserDecryption {
     )]
     #[serde(deserialize_with = "lenient_prf_options")]
     web_authn_prf_options: Option<Vec<crate::db::PrfOption>>,
+    #[serde(
+        rename = "MasterPasswordUnlock",
+        alias = "masterPasswordUnlock",
+        default
+    )]
+    #[serde(deserialize_with = "lenient_kdf")]
+    kdf: Option<KdfSettings>,
+}
+
+/// How the master password is turned into a key.
+#[derive(serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdfSettings {
+    #[serde(rename = "KdfType", alias = "kdfType")]
+    pub kdf: KdfType,
+    #[serde(rename = "Iterations", alias = "iterations")]
+    pub iterations: u32,
+    #[serde(rename = "Memory", alias = "memory")]
+    pub memory: Option<u32>,
+    #[serde(rename = "Parallelism", alias = "parallelism")]
+    pub parallelism: Option<u32>,
+}
+
+fn lenient_kdf<'de, D>(
+    d: D,
+) -> std::result::Result<Option<KdfSettings>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    struct Unlock {
+        #[serde(rename = "Kdf", alias = "kdf")]
+        kdf: Option<KdfSettings>,
+    }
+
+    let raw: serde_json::Value = serde::Deserialize::deserialize(d)?;
+    // null is normal for an account without a master password: no warning
+    Ok(match serde_json::from_value::<Option<Unlock>>(raw) {
+        Ok(unlock) => unlock.and_then(|u| u.kdf),
+        Err(e) => {
+            log::warn!("skipping malformed kdf settings: {e}");
+            None
+        }
+    })
 }
 
 // one element this client does not understand must not fail the whole reply
@@ -582,7 +625,7 @@ where
 }
 
 /// What a sync brings back: the keys, the entries and the passkey unlock
-/// options.
+/// options, and the KDF settings if the server sends them.
 #[derive(Debug)]
 pub struct SyncData {
     pub protected_key: String,
@@ -590,6 +633,7 @@ pub struct SyncData {
     pub protected_org_keys: std::collections::HashMap<String, String>,
     pub entries: Vec<crate::db::Entry>,
     pub prf_options: Vec<crate::db::PrfOption>,
+    pub kdf: Option<KdfSettings>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -1494,15 +1538,17 @@ impl Client {
                     .iter()
                     .map(|org| (org.id.clone(), org.key.clone()))
                     .collect();
+                let (prf_options, kdf) = match sync_res.user_decryption {
+                    Some(d) => (d.web_authn_prf_options, d.kdf),
+                    None => (None, None),
+                };
                 Ok(SyncData {
                     protected_key: sync_res.profile.key,
                     protected_private_key: sync_res.profile.private_key,
                     protected_org_keys: org_keys,
                     entries: ciphers,
-                    prf_options: sync_res
-                        .user_decryption
-                        .and_then(|d| d.web_authn_prf_options)
-                        .unwrap_or_default(),
+                    prf_options: prf_options.unwrap_or_default(),
+                    kdf,
                 })
             }
             reqwest::StatusCode::UNAUTHORIZED => {
@@ -2410,14 +2456,64 @@ mod test {
         assert_eq!(ty("f3"), Some(FieldType::Linked));
     }
 
-    fn sync_res_prf(user_decryption: &str) -> Vec<crate::db::PrfOption> {
-        let res: SyncRes = serde_json::from_str(&format!(
-            r#"{{"ciphers":[],"folders":[],"profile":{{"key":"k","privateKey":"p","organizations":[]}}{user_decryption}}}"#
+    fn sync_res(extra: &str) -> SyncRes {
+        serde_json::from_str(&format!(
+            r#"{{"ciphers":[],"folders":[],"profile":{{"key":"k","privateKey":"p","organizations":[]}}{extra}}}"#
         ))
-        .unwrap();
-        res.user_decryption
+        .unwrap()
+    }
+
+    fn sync_res_prf(user_decryption: &str) -> Vec<crate::db::PrfOption> {
+        sync_res(user_decryption)
+            .user_decryption
             .and_then(|d| d.web_authn_prf_options)
             .unwrap_or_default()
+    }
+
+    fn sync_res_kdf(extra: &str) -> Option<KdfSettings> {
+        sync_res(extra).user_decryption.and_then(|d| d.kdf)
+    }
+
+    #[test]
+    fn sync_kdf_settings() {
+        let argon = KdfSettings {
+            kdf: KdfType::Argon2id,
+            iterations: 4,
+            memory: Some(64),
+            parallelism: Some(3),
+        };
+        for json in [
+            r#","userDecryption":{"masterPasswordUnlock":{"kdf":{"kdfType":1,"iterations":4,"memory":64,"parallelism":3},"salt":"s"}}"#,
+            r#","UserDecryption":{"MasterPasswordUnlock":{"Kdf":{"KdfType":1,"Iterations":4,"Memory":64,"Parallelism":3},"Salt":"s"}}"#,
+        ] {
+            assert_eq!(sync_res_kdf(json), Some(argon), "{json}");
+        }
+        let pbkdf2 = r#","userDecryption":{"masterPasswordUnlock":{"kdf":{"kdfType":0,"iterations":700000,"memory":null}}}"#;
+        assert_eq!(
+            sync_res_kdf(pbkdf2),
+            Some(KdfSettings {
+                kdf: KdfType::Pbkdf2,
+                iterations: 700_000,
+                memory: None,
+                parallelism: None,
+            })
+        );
+        // the rest of the reply still parses, so these only keep the old values
+        for json in [
+            "",
+            r#","userDecryption":null"#,
+            r#","userDecryption":{}"#,
+            r#","userDecryption":{"masterPasswordUnlock":null}"#,
+            r#","userDecryption":{"masterPasswordUnlock":{}}"#,
+            r#","userDecryption":{"masterPasswordUnlock":{"kdf":null}}"#,
+            r#","userDecryption":{"masterPasswordUnlock":{"kdf":{"kdfType":9,"iterations":1}}}"#,
+            r#","userDecryption":{"masterPasswordUnlock":{"kdf":{"kdfType":0,"iterations":-1}}}"#,
+            r#","userDecryption":{"masterPasswordUnlock":{"kdf":{"kdfType":0,"iterations":"x"}}}"#,
+            r#","userDecryption":{"masterPasswordUnlock":{"kdf":{"kdfType":0,"iterations":99999999999}}}"#,
+            r#","userDecryption":{"masterPasswordUnlock":"x"}"#,
+        ] {
+            assert_eq!(sync_res_kdf(json), None, "{json}");
+        }
     }
 
     fn expected_prf() -> Vec<crate::db::PrfOption> {

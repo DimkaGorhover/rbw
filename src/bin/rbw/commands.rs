@@ -231,6 +231,7 @@ impl DecryptedSearchCipher {
         strict_folder: bool,
         exact_name: bool,
         exact_owner: bool,
+        http_for_https: bool,
     ) -> bool {
         if strict_folder && folder.is_none() && self.folder.is_some() {
             return false;
@@ -251,7 +252,7 @@ impl DecryptedSearchCipher {
             }
             Needle::Uri(given_uri) => {
                 if self.uris.iter().all(|(uri, match_type)| {
-                    !matches_url(uri, *match_type, given_uri)
+                    !matches_url(uri, *match_type, given_uri, http_for_https)
                 }) {
                     return false;
                 }
@@ -272,6 +273,10 @@ impl DecryptedSearchCipher {
     ) -> bool {
         let field_ok = |field: Option<&str>, given: Option<&str>| {
             given.is_none_or(|given| {
+                // every name contains the empty text
+                if given.is_empty() {
+                    return field.is_none_or(str::is_empty);
+                }
                 field.is_some_and(|field| {
                     match_str(field, given, ignore_case, exact_owner)
                 })
@@ -1052,6 +1057,7 @@ fn matches_url(
     url: &str,
     match_type: Option<rbw::api::UriMatchType>,
     given_url: &url::Url,
+    http_for_https: bool,
 ) -> bool {
     match match_type.unwrap_or(rbw::api::UriMatchType::Domain) {
         ty @ (rbw::api::UriMatchType::Domain
@@ -1067,7 +1073,10 @@ fn matches_url(
             };
             if let Ok(self_url) = url::Url::parse(url) {
                 if let Some(self_host_port) = host_port(&self_url) {
-                    if self_url.scheme() == given_url.scheme()
+                    if (self_url.scheme() == given_url.scheme()
+                        || (http_for_https
+                            && self_url.scheme() == "http"
+                            && given_url.scheme() == "https"))
                         && hit(&self_host_port, &given_host_port)
                     {
                         return true;
@@ -2064,7 +2073,7 @@ pub fn remove(
     refuse_uri(&name)?;
     unlock()?;
 
-    let mut db = load_db()?;
+    let db = load_db()?;
 
     let desc = entry_desc(&name, username);
 
@@ -2087,6 +2096,8 @@ pub fn remove(
         reprompt_passed(&crate::actions::decrypt_many(items, true)?)?;
     }
 
+    // decrypting may have started a sync that rotated the tokens
+    let mut db = load_db()?;
     let (access_token, refresh_token) = api_tokens(&db);
     let (tokens, res) =
         rbw::actions::remove(access_token, refresh_token, &entry.id);
@@ -2386,51 +2397,82 @@ fn find_entry_raw(
 ) -> anyhow::Result<(rbw::db::Entry, DecryptedSearchCipher)> {
     let mut matches: Vec<(rbw::db::Entry, DecryptedSearchCipher)> = vec![];
 
-    let find_matches =
-        |strict_username, strict_folder, exact_name, exact_owner| {
-            entries
-                .iter()
-                .filter(|&(_, decrypted_cipher)| {
-                    decrypted_cipher.matches(
-                        needle,
-                        username,
-                        folder,
-                        ignore_case,
-                        strict_username,
+    let find_matches = |strict_username,
                         strict_folder,
                         exact_name,
                         exact_owner,
-                    )
-                })
-                .cloned()
-                .collect()
-        };
+                        http_for_https| {
+        entries
+            .iter()
+            .filter(|&(_, decrypted_cipher)| {
+                decrypted_cipher.matches(
+                    needle,
+                    username,
+                    folder,
+                    ignore_case,
+                    strict_username,
+                    strict_folder,
+                    exact_name,
+                    exact_owner,
+                    http_for_https,
+                )
+            })
+            .cloned()
+            .collect()
+    };
 
     // rm and edit take only an exact match: the tie-breaks below prefer an
     // entry with no user or folder, which would pick one of two silently
     if exact_only {
-        matches = find_matches(false, false, true, true);
+        matches = find_matches(false, false, true, true, false);
         if matches.len() == 1 {
             return Ok(matches[0].clone());
         }
     } else {
         // an exact name beats a partial name even when only the user or
         // folder needs a partial match
-        for (exact_name, exact_owner) in
-            [(true, true), (true, false), (false, false)]
-        {
+        for (exact_name, exact_owner, http_for_https) in [
+            (true, true, false),
+            (true, false, false),
+            (false, false, false),
+            (true, true, true),
+            (true, false, true),
+        ] {
+            // an ambiguous or successful https lookup must not change because
+            // of an http item; nor may one given a user when an https item has
+            // none, because git's helper falls back to that item
+            if http_for_https
+                && !(matches!(needle, Needle::Uri(_))
+                    && matches.is_empty()
+                    && !entries.iter().any(|(_, c)| {
+                        c.matches(
+                            needle,
+                            Some(""),
+                            folder,
+                            ignore_case,
+                            false,
+                            false,
+                            true,
+                            false,
+                            false,
+                        )
+                    }))
+            {
+                break;
+            }
             // the strict lookups prefer an item without a user or folder,
             // which for a URL would silently drop the other matches
             if !matches!(needle, Needle::Uri(_)) {
-                matches = find_matches(true, true, exact_name, exact_owner);
+                matches =
+                    find_matches(true, true, exact_name, exact_owner, false);
                 if matches.len() == 1 {
                     return Ok(matches[0].clone());
                 }
 
                 let strict_folder_matches =
-                    find_matches(false, true, exact_name, exact_owner);
+                    find_matches(false, true, exact_name, exact_owner, false);
                 let strict_username_matches =
-                    find_matches(true, false, exact_name, exact_owner);
+                    find_matches(true, false, exact_name, exact_owner, false);
                 if strict_folder_matches.len() == 1
                     && strict_username_matches.len() != 1
                 {
@@ -2442,7 +2484,13 @@ fn find_entry_raw(
                 }
             }
 
-            matches = find_matches(false, false, exact_name, exact_owner);
+            matches = find_matches(
+                false,
+                false,
+                exact_name,
+                exact_owner,
+                http_for_https,
+            );
             if matches.len() == 1 {
                 return Ok(matches[0].clone());
             }
@@ -2518,8 +2566,8 @@ fn keep_decrypted<T>(
 enum Part {
     // a failure skips the entry
     Name,
-    Folder,
     // a failure drops the value with a warning
+    Folder,
     User,
     Uri(Option<rbw::api::UriMatchType>),
     Notes,
@@ -2621,7 +2669,13 @@ fn assemble_parts(
         let res = res.map_err(crate::actions::DecryptRejected);
         match part {
             Part::Name => out.name = Some(res?),
-            Part::Folder => out.folder = Some(res?),
+            Part::Folder => {
+                out.folder = res
+                    .map_err(|e| {
+                        log::warn!("failed to decrypt folder name: {e}");
+                    })
+                    .ok();
+            }
             Part::User => {
                 out.user = res
                     .map_err(|e| {
@@ -3098,15 +3152,16 @@ fn parse_editor(
     help: &str,
 ) -> (Option<String>, Option<String>) {
     let mut lines = contents.lines();
+    let is_help = |line: &str| help.lines().any(|h| h == line);
 
     let password = lines
         .next()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !is_help(line))
         .map(std::string::ToString::to_string);
 
     let mut notes: String = lines
         .skip_while(|line| line.is_empty())
-        .filter(|line| line.is_empty() || !help.lines().any(|h| h == *line))
+        .filter(|line| line.is_empty() || !is_help(line))
         .fold(String::new(), |mut notes, line| {
             notes.push_str(line);
             notes.push('\n');
@@ -3229,18 +3284,29 @@ mod test {
         let given = url::Url::parse("https://github.com/login").unwrap();
         for t in [Domain, Host] {
             for yes in ["github.com/login", "GitHub.com", "github.com?x=1"] {
-                assert!(matches_url(yes, Some(t), &given), "{t:?} {yes}");
+                assert!(
+                    matches_url(yes, Some(t), &given, false),
+                    "{t:?} {yes}"
+                );
             }
             for no in ["notgithub.com/x", "/login", ""] {
-                assert!(!matches_url(no, Some(t), &given), "{t:?} {no}");
+                assert!(
+                    !matches_url(no, Some(t), &given, false),
+                    "{t:?} {no}"
+                );
             }
             let port = url::Url::parse("https://github.com:8443/").unwrap();
-            assert!(matches_url("github.com:8443/x", Some(t), &port));
-            assert!(!matches_url("github.com:8443/x", Some(t), &given));
+            assert!(matches_url("github.com:8443/x", Some(t), &port, false));
+            assert!(!matches_url(
+                "github.com:8443/x",
+                Some(t),
+                &given,
+                false
+            ));
         }
         let gist = url::Url::parse("https://gist.github.com/").unwrap();
-        assert!(matches_url("github.com/x", Some(Domain), &gist));
-        assert!(!matches_url("github.com/x", Some(Host), &gist));
+        assert!(matches_url("github.com/x", Some(Domain), &gist, false));
+        assert!(!matches_url("github.com/x", Some(Host), &gist, false));
     }
 
     #[test]
@@ -3287,11 +3353,17 @@ mod test {
         for t in [Domain, Host] {
             for (saved, given) in yes {
                 let g = url::Url::parse(given).unwrap();
-                assert!(matches_url(saved, Some(t), &g), "{t:?} {saved}");
+                assert!(
+                    matches_url(saved, Some(t), &g, false),
+                    "{t:?} {saved}"
+                );
             }
             for (saved, given) in no {
                 let g = url::Url::parse(given).unwrap();
-                assert!(!matches_url(saved, Some(t), &g), "{t:?} {saved}");
+                assert!(
+                    !matches_url(saved, Some(t), &g, false),
+                    "{t:?} {saved}"
+                );
             }
         }
     }
@@ -3640,6 +3712,72 @@ mod test {
     }
 
     #[test]
+    fn test_empty_owner_is_no_owner() {
+        let id = |entries: &[(rbw::db::Entry, DecryptedSearchCipher)],
+                  user: Option<&str>,
+                  folder: Option<&str>,
+                  ignore_case: bool,
+                  exact_only: bool| {
+            let foo = Needle::Name("foo".into());
+            find_entry_raw(
+                entries,
+                &foo,
+                user,
+                folder,
+                ignore_case,
+                exact_only,
+            )
+            .map(|(e, _)| e.id)
+            .map_err(|e| e.to_string())
+        };
+        let plain = make_entry("foo", None, None, &[]);
+        let blank = make_entry("foo", Some(""), Some(""), &[]);
+        let alice = make_entry("foo", Some("alice"), None, &[]);
+        let work = make_entry("foo", None, Some("Work"), &[]);
+        for ic in [false, true] {
+            for exact in [false, true] {
+                for (user, folder, other) in
+                    [(Some(""), None, &alice), (None, Some(""), &work)]
+                {
+                    for one in [&plain, &blank] {
+                        for list in [
+                            [one.clone(), other.clone()],
+                            [other.clone(), one.clone()],
+                        ] {
+                            assert_eq!(
+                                id(&list, user, folder, ic, exact),
+                                Ok(one.0.id.clone())
+                            );
+                        }
+                    }
+                    let e = id(
+                        std::slice::from_ref(other),
+                        user,
+                        folder,
+                        ic,
+                        exact,
+                    );
+                    assert_eq!(e, Err("no entry found".to_string()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_assemble_parts_drops_bad_folder() {
+        let parts = assemble_parts(vec![
+            (Part::Name, Ok("n".to_string())),
+            (Part::Folder, Err("bad mac".to_string())),
+        ])
+        .unwrap();
+        assert_eq!(parts.name.as_deref(), Some("n"));
+        assert_eq!(parts.folder, None);
+        let bad = vec![(Part::Name, Err("bad mac".to_string()))];
+        let e = assemble_parts(bad).err().unwrap();
+        assert!(e.is::<crate::actions::DecryptRejected>());
+    }
+
+    #[test]
     fn test_assemble_parts_drops_bad_field_value() {
         let parts = assemble_parts(vec![
             (Part::Name, Ok("n".to_string())),
@@ -3805,6 +3943,23 @@ mod test {
         assert!(check_editable_password("ab").is_ok());
         assert!(check_editable_password("abc\r").is_err());
         assert!(check_editable_password("abc").is_ok());
+    }
+
+    #[test]
+    fn test_parse_editor_help_is_no_password() {
+        // the blank first line was deleted
+        let help = HELP_PW.trim_start_matches('\n');
+        for text in [help.to_string(), help.replace('\n', "\r\n")] {
+            assert_eq!(
+                parse_editor(&text, HELP_PW),
+                (None, None),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            parse_editor(&format!("# x\n{HELP_PW}"), HELP_PW),
+            (Some("# x".into()), None)
+        );
     }
 
     #[test]
@@ -5207,6 +5362,104 @@ mod test {
             many_matches(entries, "https://two.com/", None, None, false),
             "two"
         );
+    }
+
+    #[test]
+    fn test_find_by_url_saved_with_http() {
+        use rbw::api::UriMatchType as T;
+        let item = |user, uri, ty| make_entry("x", user, None, &[(uri, ty)]);
+        let https = "https://a.com/login";
+        for ty in [None, Some(T::Domain), Some(T::Host)] {
+            for saved in ["http://a.com", "http://a.com:80/x"] {
+                let e = &[item(None, saved, ty)];
+                assert!(one_match(e, https, None, None, 0, false), "{saved}");
+            }
+            for (saved, given) in [
+                ("https://a.com", "http://a.com"),
+                ("http://a.com:8080", https),
+                ("http://a.com:443", https),
+                ("http://a.com", "https://a.com:80"),
+                ("ftp://a.com", https),
+                ("http://b.com", https),
+            ] {
+                let e = &[item(None, saved, ty)];
+                assert!(no_matches(e, given, None, None, false), "{saved}");
+            }
+        }
+        let sub = "https://sub.a.com";
+        let e = &[item(None, "http://a.com", Some(T::Domain))];
+        assert!(one_match(e, sub, None, None, 0, false));
+        let e = &[item(None, "http://a.com", Some(T::Host))];
+        assert!(no_matches(e, sub, None, None, false));
+        for ty in [T::StartsWith, T::Exact, T::RegularExpression, T::Never] {
+            let e = &[item(None, "http://a.com/login", Some(ty))];
+            assert!(no_matches(e, https, None, None, false), "{ty:?}");
+        }
+
+        // https wins, and an ambiguity between https items stays one
+        let secure = item(Some("alice"), "https://a.com", None);
+        let plain = item(Some("bob"), "http://a.com", None);
+        let e = &[plain.clone(), secure.clone()];
+        assert!(one_match(e, https, None, None, 1, false));
+        assert!(one_match(e, https, Some("bob"), None, 0, false));
+        let carol = item(Some("carol"), "https://a.com", None);
+        let needle = parse_needle(https).unwrap();
+        let e = &[plain.clone(), secure, carol];
+        let err = find_entry_raw(e, &needle, None, None, false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("multiple entries found"), "{err}");
+        assert!(!err.contains("bob"), "{err}");
+
+        // several http items: ambiguous, and an exact user beats a partial one
+        let bobby = item(Some("bobby"), "http://a.com", None);
+        let e = &[bobby, plain];
+        assert!(many_matches(e, https, None, None, false));
+        assert!(one_match(e, https, Some("bob"), None, 1, false));
+
+        let e = &[item(None, "http://a.com:8443", None)];
+        let port = "https://a.com:8443";
+        assert!(one_match(e, port, None, None, 0, false));
+    }
+
+    #[test]
+    fn test_find_by_url_keeps_https_item_without_user() {
+        let https = "https://a.com";
+        let bob =
+            make_entry("x", Some("bob"), None, &[("http://a.com", None)]);
+        let e = std::slice::from_ref(&bob);
+        assert!(one_match(e, https, Some("bob"), None, 0, false));
+
+        // git falls back from `get URL bob` to `get URL`
+        let anon = make_entry("x", None, None, &[(https, None)]);
+        for e in [[anon.clone(), bob.clone()], [bob.clone(), anon]] {
+            assert!(no_matches(&e, https, Some("bob"), None, false));
+            let anon_idx = usize::from(e[0].1.user.is_some());
+            assert!(one_match(&e, https, None, None, anon_idx, false));
+        }
+
+        let work = make_entry("x", None, Some("Work"), &[(https, None)]);
+        let e = &[work.clone(), bob];
+        assert!(one_match(e, https, Some("bob"), Some(""), 1, false));
+
+        // the folder is matched in part, as in the lookups
+        let bob = make_entry(
+            "x",
+            Some("bob"),
+            Some("Work"),
+            &[("http://a.com", None)],
+        );
+        let e = &[work, bob];
+        assert!(no_matches(e, https, Some("bob"), Some("Wor"), false));
+    }
+
+    #[test]
+    fn test_partial_name_ambiguity_is_reported() {
+        let e = &[
+            make_entry("github-a", None, None, &[]),
+            make_entry("github-b", None, None, &[]),
+        ];
+        assert!(many_matches(e, "github", None, None, false));
     }
 
     #[track_caller]

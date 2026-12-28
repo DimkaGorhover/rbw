@@ -23,7 +23,7 @@ _rbw_unquote() {
 }
 
 _rbw_wrapper() {
-  local cur prev folder archived res name user i o q w c pre="" typed="" line=$COMP_LINE n=-1 cw=0
+  local cur prev folder archived res name user i o q w c eq="" pre="" typed="" line=$COMP_LINE n=-1 cw=0
   local -a words=()
   COMPREPLY=()
 
@@ -96,8 +96,17 @@ _rbw_wrapper() {
         fi
       elif [[ "${COMP_WORDS[i-1]}" == "--folder" ]]; then
         folder="${COMP_WORDS[i]}"
+      elif [[ "${COMP_WORDS[i]}" == --folder=* ]]; then
+        folder="${COMP_WORDS[i]#--folder=}"
+        if [[ $i -eq $COMP_CWORD ]]; then
+          prev="--folder"
+          cur=$folder
+          # without = as a word break, readline replaces the whole word
+          [[ $COMP_WORDBREAKS == *=* ]] || eq=--folder=
+        fi
       fi
     done
+    [[ $prev == = && $COMP_CWORD -gt 2 ]] && prev=${COMP_WORDS[COMP_CWORD-2]}
     # a word with an open quote has no unquoted form to match; bash falls back to its default
     [[ $cur == [\"\']* ]] || cur=$(_rbw_unquote "$cur")
     folder=$(_rbw_unquote "$folder")
@@ -113,13 +122,13 @@ _rbw_wrapper() {
         # rbw get ... $cur
         res=$(
           rbw list ${archived:+--archived} --fields name,folder 2>/dev/null \
-            | folder="$folder" awk -F'\t' '$1 && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $1}' 2>/dev/null
+            | folder="$folder" awk -F'\t' '$1 != "" && (ENVIRON["folder"] == "" || ($2 "") == ENVIRON["folder"]) {print $1}' 2>/dev/null
         )
       elif [ -z "$user" ]; then
         # rbw get ... name $cur
         res=$(
           rbw list ${archived:+--archived} --fields name,folder,user 2>/dev/null \
-            | folder="$folder" name="$name" awk -F'\t' '$1 == ENVIRON["name"] && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $3}' 2>/dev/null
+            | folder="$folder" name="$name" awk -F'\t' '($1 "") == ENVIRON["name"] && (ENVIRON["folder"] == "" || ($2 "") == ENVIRON["folder"]) {print $3}' 2>/dev/null
         )
       fi
     else
@@ -137,10 +146,10 @@ _rbw_wrapper() {
     # readline replaces only the text after the last word break; it keeps an @ in that text
     [[ $COMP_WORDBREAKS == *:* && $cur == *:* ]] && pre=${cur%"${cur##*:}"}
     [[ $COMP_WORDBREAKS == *@* && ${cur#"$pre"} == *@* ]] && pre=${cur%@*}
-    [[ -n $pre ]] && printf -v pre '%q' "$pre"
+    [[ -n $pre ]] && eq="" && printf -v pre '%q' "$pre"
 
     # Match on the raw name and quote it: compgen -W would expand $(...) in entry names.
-    while IFS= read -r o; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("${q#"$pre"}"); done <<< "$res"
+    while IFS= read -r o; do [[ -n $o && $o == "$cur"* ]] || continue; printf -v q '%q' "$o"; COMPREPLY+=("$eq${q#"$pre"}"); done <<< "$res"
     return 0
   else
     _rbw "$@"

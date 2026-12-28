@@ -125,3 +125,4 @@ Research behind the rows: [docs/research/2026-12-04/](research/2026-12-04/).
 | own | audit 2026-12-19 | Audit 10 fixes: see the 1.26.8 section of the changelog | P0 | taken | 6f02785 | [audit](superpowers/specs/2026-12-19-repo-audit-10.md) |
 | own | audit 2026-12-23 | Audit 11 fixes: see the 1.26.9 section of the changelog | P0 | taken | e90ccf0 | [audit](superpowers/specs/2026-12-23-repo-audit-11.md) |
 | own | audit 2026-12-25 | Audit 12 fixes: see the 1.26.10 section of the changelog | P0 | taken | df9185d | [audit](superpowers/specs/2026-12-25-repo-audit-12.md) |
+| own | audit 2026-12-28 | Audit 13 fixes: see the 1.26.11 section of the changelog | P0 | taken | — | [audit](superpowers/specs/2026-12-28-repo-audit-13.md) |

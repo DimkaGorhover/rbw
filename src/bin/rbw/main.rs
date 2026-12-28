@@ -538,7 +538,9 @@ fn main() {
                     println!("{}", include_str!("completion/rbw.fish"));
                 }
                 CompletionShell::Zsh => {
-                    completions(clap_complete::Shell::Zsh);
+                    let script = completion_script(clap_complete::Shell::Zsh);
+                    let script = String::from_utf8_lossy(&script);
+                    print!("{}", without_zsh_ending(&script));
                     println!("{}", include_str!("completion/rbw.zsh"));
                 }
                 CompletionShell::Powershell => {
@@ -563,13 +565,34 @@ fn main() {
     }
 }
 
-fn completions(generator: impl clap_complete::Generator) {
+fn completion_script(generator: impl clap_complete::Generator) -> Vec<u8> {
+    let mut script = Vec::new();
     clap_complete::generate(
         generator,
         &mut Opt::command(),
         "rbw",
-        &mut std::io::stdout(),
+        &mut script,
     );
+    script
+}
+
+fn completions(generator: impl clap_complete::Generator) {
+    std::io::stdout()
+        .write_all(&completion_script(generator))
+        .expect("failed to write completion script");
+}
+
+// answers the first Tab with generic matches and file names; rbw.zsh ends the script instead
+const ZSH_ENDING: &str = r#"
+if [ "$funcstack[1]" = "_rbw" ]; then
+    _rbw "$@"
+else
+    compdef _rbw rbw
+fi
+"#;
+
+fn without_zsh_ending(script: &str) -> &str {
+    script.strip_suffix(ZSH_ENDING).unwrap_or(script)
 }
 
 #[cfg(debug_assertions)]
@@ -617,5 +640,20 @@ mod tests {
         let out = format_log(log::Level::Warn, "a\x1b]0;x\x07b", Some(80));
         assert!(!out.contains('\x1b') && !out.contains('\x07'));
         assert!(out.starts_with("WARN: "));
+    }
+
+    #[test]
+    fn test_zsh_script_ending() {
+        let script = completion_script(clap_complete::Shell::Zsh);
+        let script = String::from_utf8(script).unwrap();
+        let ours = without_zsh_ending(&script);
+        assert_eq!(
+            format!("{ours}{ZSH_ENDING}"),
+            script,
+            "clap_complete changed the end of its zsh script: update ZSH_ENDING"
+        );
+        assert!(ours.starts_with("#compdef rbw"));
+        assert!(!ours.contains("compdef _rbw rbw"));
+        assert_eq!(without_zsh_ending("other"), "other");
     }
 }

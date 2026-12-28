@@ -133,6 +133,9 @@ check keyring_confirm_cancel "$(lines OK OK "$CANCEL")" "$out"
 keyring_run "$(lines 'SETDESC a\nb' CONFIRM BYE)" - OK
 check keyring_confirm_literal 'SETDESC a\nb' "$(grep -F SETDESC "$T/pinentry.log")"
 
+check keyring_help_profile "/c/rbw-work/config.json|/c/rbw/config.json" \
+    "$(XDG_CONFIG_HOME=/c RBW_PROFILE=work "$ROOT/bin/rbw-pinentry-keyring" --help | grep -o '/c/[^)]*')|$(XDG_CONFIG_HOME=/c "$ROOT/bin/rbw-pinentry-keyring" --help | grep -o '/c/[^)]*')"
+
 # Stub rbw: logs each call's arguments, one per line, ending with "==", then answers from
 # $T/rbw.map (lines "ARGS|RC|OUTPUT", ARGS without any "--", OUTPUT with \n and \t expanded);
 # an unlisted call exits 1.
@@ -377,6 +380,32 @@ check bash_cursor_utf8 b "$(bash_complete_line 'rbw get é:' rbw get é :)"
 check bash_cursor_utf8_before_at 'me@example.com' "$(PT=$(ptof 'rbw get -é me') bash_complete_line 'rbw get -é me@e' rbw get -é me @ e)"
 check bash_line_keeps_i mine "$(cat "$T/i")"
 
+printf '%s\n' 'list --fields folder|0|Home\nWork' \
+    'list --fields name,folder|0|home1\tHome\nwork1\tWork' >"$T/rbw.map"
+check bash_folder_eq_split home1 "$(bash_complete rbw get --folder = Home '')"
+check bash_folder_eq_joined home1 "$(bash_complete rbw get --folder=Home '')"
+check bash_folder_eq_split_value Home "$(bash_complete rbw get --folder = Ho)"
+check bash_folder_eq_joined_value Home "$(bash_complete_line 'rbw get --folder=Ho' rbw get --folder=Ho)"
+check bash_folder_eq_joined_empty "$(lines Home Work)" "$(bash_complete_line 'rbw get --folder=' rbw get --folder=)"
+check bash_folder_eq_not_break --folder=Home "$(WB="${d/=/}" bash_complete_line 'rbw get --folder=Ho' rbw get --folder=Ho)"
+check bash_field_eq _rbw "$(bash_complete rbw get --field = x)"
+
+printf '%s\n' 'list --fields folder|0|a:b' >"$T/rbw.map"
+check bash_folder_eq_not_break_colon b "$(WB="${d/=/}" bash_complete_line 'rbw get --folder=a:' rbw get --folder=a :)"
+
+printf '%s\n' 'list --fields name,folder|0|7\t\n007\t\n0\t\nten\t0' \
+    'list --fields name,folder,user|0|7\t\tseven\n007\t\tbond\nten\t0\ttim\n7\t0\tzoe' >"$T/rbw.map"
+check bash_number_names "$(lines 7 007 0 ten)" "$(bash_complete rbw get '')"
+check bash_number_user "$(lines seven zoe)" "$(bash_complete rbw get 7 '')"
+check bash_number_folder ten "$(bash_complete rbw get --folder 0 '')"
+check bash_number_folder_user zoe "$(bash_complete rbw get --folder 0 7 '')"
+if command -v zsh >/dev/null; then
+    check zsh_number_names "$(lines 7 007 0 ten)" "$(zsh_complete rbw get '')"
+    check zsh_number_user "$(lines seven zoe)" "$(zsh_complete rbw get 7 '')"
+    check zsh_number_folder ten "$(zsh_complete rbw get --folder 0 '')"
+    check zsh_number_folder_user zoe "$(zsh_complete rbw get --folder 0 7 '')"
+fi
+
 printf '%s\n' 'list --archived --fields folder|0|Attic' \
     'list --archived --fields name,folder|0|old\tAttic' \
     'list --archived --fields name,folder,user|0|old\tAttic\tann' \
@@ -392,6 +421,14 @@ if command -v zsh >/dev/null; then
     check zsh_archived_after_name ann "$(zsh_complete rbw get old --archived '')"
     check zsh_archived_folder Attic "$(zsh_complete rbw get --archived --folder '')"
     check zsh_not_archived_name new "$(zsh_complete rbw get '')"
+    mkdir "$T/fpath"
+    { printf '%s\n' '#compdef rbw' '_rbw() { echo generic; }'; cat "$COMPL/rbw.zsh"; } >"$T/fpath/_rbw"
+    # shellcheck disable=SC2016 # zsh expands these
+    check zsh_autoload_two_tabs "$(lines new new)" "$(zsh -f -c 'comp=_rbw; compdef() { comp=$1; }
+        compadd() { shift; printf "%s\n" "$@"; }; fpath=("$T/fpath" $fpath); autoload -Uz _rbw
+        words=(rbw get ""); CURRENT=3; $comp; $comp')"
+    # shellcheck disable=SC2016 # zsh expands these
+    check zsh_source_is_quiet "|0" "$(zsh -f -c 'compdef() { :; }; set -e; source "$T/fpath/_rbw"' 2>&1)|$?"
 fi
 
 exit "$failed"

@@ -175,7 +175,7 @@ if ! grep -qF "tag:${tag}\"" README.md || ! grep -qF -- "--tag ${tag} " README.m
   echo "README.md install pins are not ${tag}" >&2
   exit 1
 fi
-if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+if [[ -n "$(git status --porcelain)" ]]; then
   echo "working tree has uncommitted changes" >&2
   exit 1
 fi

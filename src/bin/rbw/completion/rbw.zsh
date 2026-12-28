@@ -46,13 +46,13 @@ _rbw_wrapper() {
         # rbw get ... $cur
         res=$(
           rbw list ${archived:+--archived} --fields name,folder 2>/dev/null \
-            | folder="$folder" awk -F'\t' '$1 && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $1}' 2>/dev/null
+            | folder="$folder" awk -F'\t' '$1 != "" && (ENVIRON["folder"] == "" || ($2 "") == ENVIRON["folder"]) {print $1}' 2>/dev/null
         )
       elif [ -z "$user" ]; then
         # rbw get ... name $cur
         res=$(
           rbw list ${archived:+--archived} --fields name,folder,user 2>/dev/null \
-            | folder="$folder" name="$name" awk -F'\t' '$1 == ENVIRON["name"] && (!ENVIRON["folder"] || $2 == ENVIRON["folder"]) {print $3}' 2>/dev/null
+            | folder="$folder" name="$name" awk -F'\t' '($1 "") == ENVIRON["name"] && (ENVIRON["folder"] == "" || ($2 "") == ENVIRON["folder"]) {print $3}' 2>/dev/null
         )
       fi
     else
@@ -79,3 +79,7 @@ _rbw_wrapper() {
 }
 
 compdef _rbw_wrapper rbw
+# from $fpath this file is the body of _rbw, so the first Tab must be answered here
+if [ "$funcstack[1]" = "_rbw" ]; then
+  _rbw_wrapper "$@"
+fi

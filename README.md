@@ -31,7 +31,7 @@ With [mise](https://mise.jdx.dev/), pin a release tag:
 
 ```toml
 [tools]
-rbw = "tag:v1.26.10"
+rbw = "tag:v1.26.11"
 
 [tool_alias]
 rbw = "cargo:DimkaGorhover/rbw"
@@ -40,7 +40,7 @@ rbw = "cargo:DimkaGorhover/rbw"
 ### cargo
 
 ```sh
-cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.10 rbw
+cargo install --locked --git https://github.com/DimkaGorhover/rbw --tag v1.26.11 rbw
 ```
 
 On Linux a default build needs `libudev` and `pkg-config` (`libudev-dev` and
@@ -75,7 +75,9 @@ configuration options:
   official `https://api.bitwarden.com` and `https://api.bitwarden.eu` hosts
   use the matching `notifications.` host instead.
 * `client_cert_path`: A PEM file with a client certificate and its private
-  key, for servers that ask for one. Unset by default.
+  key, for servers that ask for one. Unset by default. The live update
+  connection does not send it: with a server that requires it, changes arrive
+  with the regular sync (see `sync_interval`).
 * `lock_timeout`: The number of seconds to keep the master keys in memory for
   before requiring the password to be entered again. Defaults to `3600` (one
   hour).
@@ -126,11 +128,15 @@ functionality.
 Run `rbw get <name>` to get your passwords. If you also want to get the username
 or the note associated, you can use the flag `--full`. You can also use the flag
 `--field={field}` to get whatever default or custom field you want. The `--raw`
-flag will show the output as JSON. In addition to matching against the name,
-you can pass a UUID as the name to search for the entry with that id, or a
-URL to search for an entry with a matching website entry. If several entries
-match the URL, it is an error; add the user, or use the name or id. A user or
-`--folder` given with a UUID must match that item, or no entry is found.
+flag will show the output as JSON. In addition to matching against the name, you
+can pass a UUID as the name to search for the entry with that id, or a URL to
+search for an entry with a matching website entry. If several entries match the
+URL, it is an error; add the user, or use the name or id. An item saved with
+`http://` is found for the `https://` address when no other item matches, never
+the other way round. With a user given, `http://` items are not tried when an
+`https://` item without a user matches the address and folder. A user or
+`--folder` given with a UUID must match that item, or no entry is found. An
+empty user or `--folder ""` in `rbw get` finds only an item without one.
 
 Items in the Bitwarden archive are hidden from `rbw list`, `rbw search` and
 `rbw get`. Pass `--archived` to any of them to see only archived items. A

@@ -79,6 +79,8 @@ pub fn run() -> anyhow::Result<()> {
 fn run_terminal(app: &mut App, real: &Real) -> anyhow::Result<()> {
     // installs a panic hook that restores the terminal first
     let mut term = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
+    // a log line would be printed over the screen and stay there
+    log::set_max_level(log::LevelFilter::Off);
     let ratatui_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = mouse_off_and_flush();
